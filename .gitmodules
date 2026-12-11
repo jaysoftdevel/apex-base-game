@@ -1,0 +1,20 @@
+[submodule "game-engine"]
+	path = game-engine
+	url = https://github.com/jaysoftdevel/3d-engine.git
+	branch = main
+[submodule "apex-world"]
+	path = apex-world
+	url = https://github.com/jaysoftdevel/apex-world.git
+	branch = main
+[submodule "apex-car-models"]
+	path = apex-car-models
+	url = https://github.com/jaysoftdevel/apex-car-models.git
+	branch = main
+[submodule "game-assets"]
+	path = game-assets
+	url = https://github.com/jaysoftdevel/apex-assets.git
+	branch = main
+[submodule "car-assets"]
+	path = car-assets
+	url = https://github.com/jaysoftdevel/apex-car-assets.git
+	branch = main

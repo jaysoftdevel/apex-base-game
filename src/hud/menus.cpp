@@ -1,0 +1,314 @@
+#include "hud_detail.hpp"
+
+#include <array>
+#include <numeric>
+
+namespace relay {
+
+using namespace hud_detail;
+
+namespace {
+const std::array<std::string,3> power{"Factory", "Sport", "Race"};
+const std::array<std::string,3> aero{"Low drag", "Balanced", "High downforce"};
+const std::array<std::string,3> economy{"Sprint", "Endurance", "Economy"};
+}
+
+void Interface::recordSummary(Rect box,const EventLeaderboard* records,const RecordedRun* result) {
+    panel(box,ink,lime);
+    const float x=box.x+17.f,y=box.y+13.f,rightEdge=box.x+box.w-17.f;
+    label("EVENT RECORDS",x,y,13,lime,Mono);
+    if (result) {
+        const auto note=result->bestTime?"NEW RACE RECORD":result->bestLap?"NEW LAP RECORD":"";
+        right(note,rightEdge,y,12,lime,Mono);
+    }
+    if (!records || records->runs.empty()) {
+        label("No recorded finishes",x,y+38.f,17,muted);
+        return;
+    }
+    label("FASTEST LAP  "+recordTime(records->bestLap),x,y+24.f,12,muted,Mono);
+    if (result) right(result->rank?"LOCAL RANK "+std::to_string(result->rank):
+        "OUTSIDE TOP "+std::to_string(eventRankingSize),rightEdge,y+24.f,12,muted,Mono);
+    renderer_.rect(x,y+44.f,rightEdge-x,1.f,rule);
+    for (std::size_t i=0;i<std::min<std::size_t>(3,records->runs.size());++i) {
+        const auto& run=records->runs[i];
+        const float at=y+50.f+float(i)*23.f;
+        const auto color=i==0?lime:white;
+        mono(std::to_string(i+1),x,at,14,color);
+        label(carSpec(run.car).name,x+31.f,at-1.f,15,white);
+        right(recordTime(run.time),rightEdge,at,14,color,Mono);
+    }
+}
+
+void Interface::map(const Track& track,Rect r,Color color,const Race* race) {
+    const auto bounds=track.bounds();
+    const float width=bounds.hi.x-bounds.lo.x,height=bounds.hi.z-bounds.lo.z;
+    const float scale=std::min((r.w-16.f)/std::max(1.f,width),(r.h-16.f)/std::max(1.f,height));
+    const float x=r.x+r.w*.5f,z=r.y+r.h*.5f;
+    const auto pixel=[&](V3 p){ return V3{x+(p.x-(bounds.hi.x+bounds.lo.x)*.5f)*scale,0,z-(p.z-(bounds.hi.z+bounds.lo.z)*.5f)*scale}; };
+    const int steps=r.w>300?240:162;
+    for (int pass=0;pass<2;++pass) {
+        V3 before=pixel(track.at(0).position);
+        for (int i=1;i<=steps;++i) {
+            const V3 after=pixel(track.at(track.length()*float(i)/float(steps)).position);
+            renderer_.line(before.x,before.z,after.x,after.z,pass==0?Color{.030f,.040f,.049f,1}:color,pass==0?6.0f:2.55f);
+            before=after;
+        }
+    }
+    const auto s=pixel(track.at(0.f).position);
+    renderer_.rect(s.x-3,s.z-3,6,6,{.97f,.98f,.97f,1});
+    if (race) {
+        for (unsigned id=1;id<race->racers.size();++id) {
+            if (!race->racers[id].progress.done()) {
+                const auto p=pixel(race->racers[id].vehicle.state.position);
+                renderer_.rect(p.x-2.f,p.z-2.f,4,4,{.96f,.97f,.95f,.89f});
+            }
+        }
+        const auto p=pixel(race->racers[0].vehicle.state.position);
+        const float u=rf::clamp(p.x,r.x+4.f,r.x+r.w-4.f),v=rf::clamp(p.z,r.y+4.f,r.y+r.h-4.f);
+        renderer_.rect(u-3.5f,v-3.5f,7,7,lime);
+    }
+}
+void Interface::liveryTag(CarClass model,float x,float y) {
+    const auto& spec=carSpec(model);
+    renderer_.rect(x,y,307,76,{ink.r,ink.g,ink.b,.85f});
+    renderer_.rect(x,y,3,76,spec.color);
+    label(upper(spec.category),x+14,y+8,12,lime,Mono);
+    label(spec.name,x+13,y+23,31,white,Display);
+    label(spec.drivetrain,x+15,y+56,11,muted,Mono);
+}
+void Interface::standings(const Championship& series,float x,float y,float w) {
+    if (!series.active) {
+        panel({x,y,w,152},ink,lime);
+        label("SERIES PROGRESS",x+22,y+15,22,white,Display);
+        label(std::to_string(series.round)+" / "+std::to_string(roundCount)+" ROUNDS COMPLETED",x+23,y+55,13,white,Mono);
+        right(std::to_string(series.entries[0].points)+" PTS",x+w-22,y+52,19,lime,Mono);
+        for (unsigned i=0;i<roundCount;++i) {
+            const float cell=(w-49.f)/float(roundCount);
+            const auto color=i<series.round?lime:rule;
+            renderer_.roundedRect(x+23.f+float(i)*cell,y+103.f,cell-5.f,5.f,2.5f,color);
+        }
+        return;
+    }
+    const auto order=series.standings();
+    panel({x,y,w,362},ink,lime);
+    label("STANDINGS",x+23,y+15,23,white,Display);
+    right("PTS",x+w-21,y+20,13,lime,Mono);
+    right("WINS",x+w-101,y+20,13,faint,Mono);
+    for (unsigned row=0;row<fieldSize;++row) {
+        const auto id=order[row];
+        const auto& entry=series.entries[id];
+        const float at=y+53.f+float(row)*36.7f;
+        if (id==0) renderer_.rect(x+9,at-2,w-18,34,{.20f,.30f,.13f,.61f});
+        renderer_.rect(x+17,at+32,w-34,1,{rule.r,rule.g,rule.b,.34f});
+        renderer_.rect(x+52,at+9,4,12,driver(id).color);
+        mono(std::to_string(row+1),x+23,at+3,14,id==0?lime:muted);
+        label(driverName(id),x+64,at+2,15,id==0?lime:white,Mono);
+        right(std::to_string(entry.wins),x+w-103,at+3,14,muted,Mono);
+        right(std::to_string(entry.points),x+w-22,at+0,18,id==0?lime:white,Mono);
+    }
+}
+Choice Interface::menu(Screen screen,const MenuState& m,const Championship& series,const Race* race,
+                       const UiInput& input,int& focus,const EventLeaderboard* records,const RecordedRun* result,
+                       std::string_view recordsStatus) {
+    const auto& spec=carSpec(m.model);
+    std::vector<Button> rows;
+    Rect list{43,408,392,42};
+    float step=49;
+    if (screen==Screen::Title) {
+        for (int i=0;i<60;++i) {
+            const float t=float(i)/59.f;
+            renderer_.rect(float(i)*11.5f,0,11.7f,720,{.018f,.023f,.034f,.95f*std::pow(1.f-t,1.23f)});
+        }
+        renderer_.line(49,69,70,35,lime,5.8f);
+        renderer_.line(66,69,87,35,lime,5.8f);
+        renderer_.line(83,69,104,35,{.36f,.77f,.96f,1},5.8f);
+        label("APEX",46,67,108,white,Display);
+        label("RELAY",44,156,127,lime,Display);
+        renderer_.rect(51,282,361,1.2f,{.59f,.75f,.82f,.55f});
+        list={50,298,375,30}; step=34;
+        rows={{"Continue","",false,m.canContinue},{"Open world",""},{"Garage",""},
+              {"Settings",""},{"Controls",""},{"Load Game","",false,m.hasManualSave},{"Career",""},
+              {"Graphics benchmark","24 PASSES"},{"Exit",""}};
+        liveryTag(m.model,926,556);
+        if (!m.status.empty()) label(m.status,51,650,13,warning);
+        footer("UP / DOWN  SELECT    ENTER  OPEN    MIDDLE DRAG  ORBIT CAMERA");
+    } else if (screen==Screen::Difficulty) {
+        header("DRIVER SETUP","Choose difficulty");
+        panel({43,124,498,309},ink,lime);
+        label("Each race has seven AI drivers of increasing skill.",63,148,18,white);
+        rows={{"Rookie","EARLIER BRAKING"},{"Skilled","BALANCED PACE"},{"Expert","FASTER GRID"},{"Back",""}};
+        list={63,199,458,42}; step=50;
+        footer("UP / DOWN  SELECT     ENTER  START     ESC  BACK");
+    } else if (screen==Screen::Garage) {
+        header(m.driveInGarage?"FOUNDRY GARAGE":"GARAGE","Vehicle setup");
+        panel({42,124,335,430},ink,lime);
+        const auto size=std::min(20.f,20.f*303.f/std::max(1.f,measure(spec.name,20.f,Display)));
+        label(spec.name,59,139,size,white,Display);
+        label(spec.drivetrain,59,168,12,muted,Mono);
+        right(upper(performanceNames[unsigned(performanceClass(m.model,m.tune))])+" CLASS",1221,142,12,lime,Mono);
+        const auto setup=setupFor(spec,m.tune);
+        const float kw=tunedPowerKw(spec,setup);
+        const auto number=[](float value){return std::to_string(std::lround(value));};
+        rows={{"Engine map",upper(power[m.tune.power]),true},
+              {"Aero balance",upper(aero[m.tune.aero]),true},{"Efficiency",upper(economy[m.tune.efficiency]),true},
+              {"Performance upgrades",""},
+              {"Paint studio",""},
+              {m.driveInGarage?"Return to driving":"Back",""}};
+        list={56,194,307,35}; step=42;
+        const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;
+        panel({949,124,288,rearWing?213.f:189.f},ink,lime);
+        label("POWERTRAIN",965,140,13,lime,Mono);
+        label(number(units::torque(setup.torque,units_))+units::torqueSuffix(units_)+"   "+number(kw/.745699872f)+" BHP   "+number(kw/.73549875f)+" PS",
+            967,174,15,white,Mono);
+        label(number(units::mass(spec.mass,units_))+units::massSuffix(units_),967,207,14,muted,Mono);
+        const auto loads=aerodynamicLoads(spec,setup,{},{.speed=200.f/3.6f,.frontRideDelta=setup.rideOffset,
+            .rearRideDelta=setup.rideOffset,.spoilerDeployment=1.f});
+        const auto front=std::to_string(std::lround(100.f*loads.front/std::max(1.f,loads.downforce())));
+        label(decimal(units::force(loads.downforce(),units_),units::imperial(units_)?0:1)+units::forceSuffix(units_)+
+            " DOWN  /  "+front+"% FRONT AT "+(units::imperial(units_)?"124 MPH":"200 KM/H"),967,241,10,muted,Mono);
+        if (rearWing)
+            label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,266,11,muted,Mono);
+        footer("UP / DOWN  SELECT    LEFT / RIGHT  ADJUST    MIDDLE DRAG  ROTATE    ENTER  CONFIRM    ESC  BACK");
+    } else if (screen==Screen::Tournament) {
+        const bool complete=series.active && series.round==roundCount;
+        const bool live=series.active && !complete;
+        header("TOURNAMENT",complete?"Final standings":"Relay Championship");
+        panel({43,121,463,509},ink,lime);
+        label(complete?"ALL FOUR ROUNDS COMPLETE":live?"ROUND "+std::to_string(series.round+1)+" OF 4":
+            "EIGHT-CAR CHAMPIONSHIP",62,140,13,lime,Mono);
+        label(live?carSpec(series.model).name:spec.name,62,168,28,white,Display);
+        if (complete) label(driverName(series.standings()[0])+" WINS THE SERIES",62,203,13,lime,Mono);
+        else label(upper(skillNames[unsigned(live?series.difficulty:m.difficulty)])+" DIFFICULTY",62,203,13,muted,Mono);
+        const auto& courses=championshipCourses(series.active?series.model:m.model,series.active?series.tune:m.tune);
+        for (unsigned i=0;i<courses.size();++i) {
+            const auto& t=trackInfo(courses[i]);
+            const float y=239.f+float(i)*41.f;
+            const bool focusRound=i==series.round;
+            const Color color=focusRound?lime:i<series.round?muted:white;
+            mono(std::to_string(i+1),63,y,14,focusRound?lime:muted);
+            label(t.name,88,y-3,19,color);
+            right(i<series.round?"COMPLETE":std::to_string(t.laps)+" LAPS",486,y+1,12,muted,Mono);
+            renderer_.rect(62,y+29,419,1,{rule.r,rule.g,rule.b,.41f});
+        }
+        rows={{complete?"Start new championship":live?"Start next round":"Enter championship",""},
+              {"Garage","",false,!live},{"Main menu",""}};
+        list={61,435,426,42}; step=47;
+        standings(series,663,121,569);
+        label("25 / 18 / 15 / 12 / 10 / 8 / 6 / 4 POINTS",671,500,13,muted,Mono);
+        label("Progress saves after each round.",671,530.f,16,white);
+        footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  BACK");
+    } else if (screen==Screen::Settings) {
+        header("PREFERENCES", "Settings");
+        panel({43,122,472,326},ink,lime);
+        rows={{"Graphics",""},{"Audio",""},
+              {"Units",units::imperial(m.units)?"IMPERIAL":"METRIC",true},
+              {"Transmission",m.automaticTransmission?"AUTOMATIC":"MANUAL",true},
+              {"FPS counter",m.showFps?"ON":"OFF"},{"Back",""}};
+        list={59,148,440,40}; step=48;
+        footer("UP / DOWN  SELECT    LEFT / RIGHT  ADJUST    ENTER  CONFIRM    ESC  BACK");
+    } else if (screen==Screen::Audio) {
+        header("SETTINGS","Audio");
+        panel({43,122,472,326},ink,lime);
+        const auto level=[](unsigned steps) { return std::to_string(steps*10u)+"%"; };
+        rows={{"Master volume",level(m.audio.master),true},{"Game volume",level(m.audio.game),true},
+              {"Radio volume",level(m.audio.radio),true},{"Back",""}};
+        list={59,149,440,40}; step=48;
+        label("Effects and menu music follow Game volume.",62,350,14,muted);
+        const auto radioStatus=!m.radioAvailable?"Radio tracks unavailable.":
+            m.audio.radio==0u?"Raise radio volume to enable the radio controls.":
+            m.radioOn?"Radio on in the car and workshop. + / # changes music.":
+            "Radio off. Press T in the car or workshop to turn it on.";
+        label(radioStatus,62,376,14,muted);
+        if (!m.audioAvailable) label("No audio output is available.",62,402,14,warning);
+        footer("UP / DOWN  SELECT     LEFT / RIGHT  ADJUST     ESC  BACK");
+    } else if (screen==Screen::Controls) {
+        header("DRIVING", "Controls");
+        panel({43,120,607,515},ink,lime);
+        constexpr std::array<std::array<std::string_view,3>,21> keys{{
+            {{"Throttle","W / UP","RIGHT TRIGGER"}},{{"Brake / reverse","S / DOWN","LEFT TRIGGER"}},
+            {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"Overdrive / NOS (hold)","SHIFT","LEFT-STICK CLICK"}},
+            {{"Gear down / up","Q / E","LB / RB"}},
+            {{"Pull back / orbit camera","MIDDLE MOUSE / DRAG",""}},{{"Automatic / manual","SHIFT+T","Y"}},{{"Change camera","V","RIGHT STICK"}},
+            {{"Look back (hold)","C",""}},
+            {{"Horn (hold)","F",""}},
+            {{"Reset / service car","R","BACK"}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
+            {{"Toggle car lights","L",""}},{{"Left / right / hazard lights","Z / X / H",""}},
+            {{"Toggle FPS counter","F3",""}},{{"Capture screenshot","F12",""}},{{"Pause","ESC","START"}},
+            {{"Toggle radio","T",""}},{{"Next song / station","+ / #",""}}
+        }};
+        label("KEYBOARD",283,142,12,lime,Mono);
+        label("CONTROLLER",458,142,12,lime,Mono);
+        for (unsigned i=0;i<keys.size();++i) {
+            const float y=173.f+float(i)*20.f;
+            const bool inactive=m.audio.radio==0u && i>=keys.size()-2u;
+            label(keys[i][0],62,y-1,17,inactive?muted:white);
+            label(inactive?"DISABLED IN AUDIO":keys[i][1],283,y+1,13,muted,Mono);
+            label(keys[i][2],458,y+1,13,muted,Mono);
+            renderer_.rect(61,y+19.f,571,1,{rule.r,rule.g,rule.b,.44f});
+        }
+        panel({674,120,557,163},ink,lime);
+        label("Drifting",695,137,27,white,Display);
+        label("Tap the handbrake while turning to start a slide.",695,179,17,muted);
+        label("Countersteer and use the throttle to hold the angle.",695,208,17,muted);
+        label("Hold Overdrive for more torque at the driven wheels.",695,238,17,muted);
+        panel({674,302,557,100},ink,lime);
+        label("Reversing",695,317,25,white,Display);
+        label("After stopping, release and hold the brake again.",695,356,17,muted);
+        rows={{"Back",""}};
+        list={61,574,570,42};
+        footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  BACK");
+    } else if (screen==Screen::Pause && race) {
+        renderer_.rect(0,0,1280,720,{.015f,.021f,.029f,.57f});
+        panel({43,76,461,579},ink,lime);
+        label(upper(trackInfo(race->venue()).name),63,122,14,lime,Mono);
+        label(race->freeDrive()?"Drive paused":"Race paused",60,154,53,white,Display);
+        rows={{"Resume driving",""},{race->freeDrive()&&!m.careerMode?"Reset and service car":"Reset car","",false,race->countdown()<=0.f && !race->racers.front().progress.done()},
+              {race->openWorld()?"Rejoin the road":race->freeDrive()?"Restart drive":"Restart race",""},{"Settings",""},{"Controls",""},
+              {m.careerMode?"Career garage":m.worldReturn?"Return to open world":"Main menu",""},{"Tow to repair shop",""},
+              {"Save Game",""},{"Load Game","",false,m.hasManualSave},{"Save and exit to main menu",""}};
+        list={62,223,420,34}; step=37;
+        if (!m.status.empty()) label(m.status,62,609,14,warning);
+        footer("ESC  RESUME      UP / DOWN  SELECT      ENTER  CONFIRM");
+    } else if (screen==Screen::Results && race) {
+        const bool solo=race->racers.size()==1;
+        header(m.careerMode?"CAREER RACING":m.tournamentRace?"CHAMPIONSHIP ROUND "+std::to_string(series.round):m.worldReturn?"CITY EVENT":solo?"TIME TRIAL":"RACE","Results");
+        panel({43,124,368,solo?169.f:419.f},ink,lime);
+        const auto order=race->order();
+        label(trackInfo(race->track.venue()).name,61,139,22,white,Display);
+        right("TIME",390,147,12,lime,Mono);
+        for (unsigned i=0;i<race->racers.size();++i) {
+            const auto id=order[i];
+            const auto& r=race->racers[id];
+            const float y=188.f+float(i)*44.6f;
+            if (id==0) renderer_.rect(53,y-1,348,39,{.22f,.33f,.125f,.67f});
+            if (!solo) mono(std::to_string(i+1),64,y+5,16,id==0?lime:muted);
+            label(solo?"ELAPSED":driverName(id),solo?67.f:96.f,y+5,16,id==0?lime:white,Mono);
+            right(r.progress.finish>0?timeText(r.progress.finish):"DNF",390,y+4,16,id==0?lime:white,Mono);
+            renderer_.rect(61,y+39,331,1,{rule.r,rule.g,rule.b,.40f});
+        }
+        if (solo) {
+            const auto& progress=race->racers.front().progress;
+            label("BEST LAP",67,248,13,muted,Mono);
+            right(timeText(progress.best),390,245,18,white,Mono);
+        }
+        if (m.careerMode) {
+            panel({860,123,361,154},ink,lime);
+            label("RACE PAYOUT",881,141,13,lime,Mono);
+            label(dollars(m.payout.prize-m.payout.withheld),880,164,30,white,Display);
+            if (m.payout.withheld) label(dollars(m.payout.withheld)+" PAID TOWARD REPAIR CREDIT",881,224,12,muted,Mono);
+        } else if (m.tournamentRace) standings(series,860,124,361);
+        const float recordsY=m.careerMode?289.f:m.tournamentRace?496.f:124.f;
+        recordSummary({860,recordsY,361,141},records,result);
+        if (!recordsStatus.empty()) label(recordsStatus,860,recordsY+146.f,10,warning);
+        rows={{m.careerMode&&race->racers.front().vehicle.disabled()?"Tow to Harbor Auto Repair":
+            m.worldReturn?"Return to open world":m.tournamentRace?(solo?"Series progress":"Tournament standings"):
+            solo?"Run again":"Race again",""},{m.careerMode?"Career garage":"Main menu",""}};
+        list={43,solo?319.f:550.f,368,31}; step=34;
+        footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  MAIN MENU");
+    }
+    if (!m.status.empty() && screen==Screen::Tournament)
+        label(m.status,671,562,14,warning);
+    return buttons(rows,list,step,input,focus);
+}
+
+} // namespace relay

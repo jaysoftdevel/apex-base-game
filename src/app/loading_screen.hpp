@@ -1,0 +1,28 @@
+#pragma once
+
+#include <jsd/game_shell.hpp>
+#include <jsd/assets.hpp>
+#include <chrono>
+#include <string>
+
+namespace relay::app {
+
+class LoadingScreen {
+public:
+    explicit LoadingScreen(rf::Platform&);
+    void begin(std::string_view phase,bool animate=false);
+    void loadBackdrop(const std::filesystem::path& assetRoot,jsd::Image artwork={});
+    void update(std::string_view phase,float completion,bool force=false);
+
+private:
+    rf::Platform& platform_;
+    jsd::shell::Window shell_;
+    std::chrono::steady_clock::time_point lastDraw_{},openingStart_{};
+    jsd::Image backdrop_;
+    std::string lastPhase_;
+    float completion_=0.f,lastOpening_=-1.f;
+    int lastPercent_=-1;
+    int lastWidth_=0,lastHeight_=0;
+};
+
+} // namespace relay::app

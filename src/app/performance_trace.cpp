@@ -1,0 +1,374 @@
+#include "performance_trace.hpp"
+#include "benchmark_telemetry.hpp"
+
+#include <frontier/platform.hpp>
+#include <frontier/renderer.hpp>
+#include <jsd/filesystem.hpp>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <locale>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <pdh.h>
+#include <pdhmsg.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#include <time.h>
+#endif
+
+namespace relay::app {
+namespace {
+using Clock=std::chrono::steady_clock;
+using Milliseconds=std::chrono::duration<double,std::milli>;
+constexpr double mib=1024.*1024.;
+constexpr double slowFrameMs=50.;
+constexpr std::size_t historyLimit=24000;
+
+#ifdef _WIN32
+std::uint64_t ticks(FILETIME value) noexcept {
+    return (std::uint64_t(value.dwHighDateTime)<<32u)|value.dwLowDateTime;
+}
+#endif
+
+std::optional<double> threadMilliseconds() noexcept {
+#ifdef _WIN32
+    FILETIME creation{},exit{},kernel{},user{};
+    if (GetThreadTimes(GetCurrentThread(),&creation,&exit,&kernel,&user))
+        return double(ticks(kernel)+ticks(user))*.0001;
+#else
+    timespec cpu{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID,&cpu)==0)
+        return double(cpu.tv_sec)*1000.+double(cpu.tv_nsec)*.000001;
+#endif
+    return {};
+}
+
+struct ProcessSample {
+    std::optional<double> workingSetMiB,readMiB,onDiskReadMiB,faults,diskReadMs;
+};
+
+struct ProcessCounters {
+#ifdef _WIN32
+    PDH_HQUERY query{};
+    PDH_HCOUNTER latency{};
+    ProcessCounters() {
+        const auto drive=rf::executableDirectory().root_name().wstring();
+        if (drive.size()!=2 || drive.back()!=L':') return;
+        if (PdhOpenQueryW(nullptr,0,&query)!=ERROR_SUCCESS) return;
+        const auto counter=L"\\LogicalDisk("+drive+L")\\Avg. Disk sec/Read";
+        if (PdhAddEnglishCounterW(query,counter.c_str(),0,&latency)==ERROR_SUCCESS)
+            PdhCollectQueryData(query);
+    }
+    ~ProcessCounters() { if (query) PdhCloseQuery(query); }
+#else
+    std::optional<double> physicalBytes,readBytes,majorFaults;
+#endif
+    std::optional<double> previousRead,previousFaults;
+
+    ProcessSample sample() {
+        ProcessSample value;
+        std::optional<double> read,faults;
+#ifdef _WIN32
+        IO_COUNTERS io{};
+        if (GetProcessIoCounters(GetCurrentProcess(),&io)) read=double(io.ReadTransferCount);
+        PROCESS_MEMORY_COUNTERS memory{};
+        memory.cb=static_cast<DWORD>(sizeof(memory));
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,memory.cb)) {
+            value.workingSetMiB=double(memory.WorkingSetSize)/mib;
+            faults=double(memory.PageFaultCount);
+        }
+        PDH_FMT_COUNTERVALUE result{};
+        if (latency && PdhCollectQueryData(query)==ERROR_SUCCESS &&
+            PdhGetFormattedCounterValue(latency,PDH_FMT_DOUBLE,nullptr,&result)==ERROR_SUCCESS &&
+            (result.CStatus==PDH_CSTATUS_VALID_DATA || result.CStatus==PDH_CSTATUS_NEW_DATA) && result.doubleValue>=0.)
+            value.diskReadMs=result.doubleValue*1000.;
+#else
+        std::ifstream status("/proc/self/status");
+        for (std::string line;std::getline(status,line);) {
+            unsigned long long kb=0;
+            if (std::sscanf(line.c_str(),"VmRSS: %llu",&kb)==1) {
+                value.workingSetMiB=double(kb)/1024.;
+                break;
+            }
+        }
+        std::optional<double> physical;
+        std::ifstream io("/proc/self/io");
+        for (std::string field;io>>field;) {
+            std::uint64_t bytes{};
+            if (!(io>>bytes)) break;
+            if (field=="rchar:") read=double(bytes);
+            else if (field=="read_bytes:") physical=double(bytes);
+        }
+        if (physical && physicalBytes && *physical>=*physicalBytes)
+            value.onDiskReadMiB=(*physical-*physicalBytes)/mib;
+        physicalBytes=physical;
+        rusage usage{};
+        if (getrusage(RUSAGE_SELF,&usage)==0) faults=double(usage.ru_majflt);
+#endif
+        if (read && previousRead && *read>=*previousRead) value.readMiB=(*read-*previousRead)/mib;
+        if (faults && previousFaults && *faults>=*previousFaults) value.faults=*faults-*previousFaults;
+        previousRead=read;
+        previousFaults=faults;
+        return value;
+    }
+};
+
+struct HardwareSample {
+    double atMs{};
+    BenchmarkUsage system;
+    ProcessSample process;
+};
+
+struct GpuSample {
+    double total,upload,geometry,shadow,fog,reflection,transparency,post,particles;
+};
+
+struct FrameRow {
+    double atMs{},intervalMs{},queueWaitMs{},rendererMs{},prepareMs{},meshCpuMs{};
+    FramePhases phases;
+    HardwareSample hardware;
+    std::optional<GpuSample> gpu;
+    std::uint64_t frame{},gpuUsageBytes{},gpuBudgetBytes{};
+    unsigned width{},height{},outputWidth{},outputHeight{},draws{},triangles{},pendingMeshes{},particles{},lights{};
+    std::size_t meshBytes{},mipBytes{};
+    float speed{};
+    bool vsync{};
+};
+
+double frameTime(const FrameRow& row) {
+    return row.intervalMs>0.?row.intervalMs:row.phases.frameMs;
+}
+
+std::string_view signal(const FrameRow& row) {
+    const auto wall=frameTime(row);
+    if (wall<slowFrameMs) return "normal";
+    const auto& phases=row.phases;
+    const auto& hardware=row.hardware;
+    if (phases.assets.milliseconds>=wall*.25) return "asset reads on main thread";
+    const bool ramPressure=hardware.system.ramTotalMiB && hardware.system.ramUsedMiB &&
+        *hardware.system.ramTotalMiB-*hardware.system.ramUsedMiB<512. && hardware.process.faults.value_or(0)>0.;
+    const bool vramPressure=row.gpuBudgetBytes && row.gpuUsageBytes>=row.gpuBudgetBytes;
+    if (ramPressure || vramPressure) return "memory pressure signal";
+    if (row.gpu && row.gpu->total>=wall*.68) return "GPU work";
+    if (row.queueWaitMs>=wall*.42) return "GPU queue wait";
+    if (row.meshCpuMs>=wall*.25) return "mesh streaming CPU work";
+    if (phases.mainCpuMs && *phases.mainCpuMs>=wall*.58) return "main-thread CPU work";
+    if (phases.presentMs>=wall*.42) return "Present wait";
+    if (phases.cityMs>=wall*.25) return "city streaming";
+    return "unattributed";
+}
+
+void field(std::ostream& out,const std::optional<double>& value) {
+    out<<',';
+    if (value) out<<*value;
+}
+
+std::filesystem::path sessionDirectory(const std::filesystem::path& output) {
+    std::filesystem::create_directories(output);
+    const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    for (unsigned index=0;;++index) {
+        const auto name="ApexRelay-FPS-"+std::to_string(now)+(index?"-"+std::to_string(index):std::string{});
+        auto directory=output/name;
+        if (std::filesystem::create_directory(directory)) return directory;
+    }
+}
+}
+
+FrameMeasurement::FrameMeasurement(FramePhases& phases) noexcept
+    :phases_(phases),started_(threadMilliseconds()),previous_(jsd::setAssetReadStatistics(&phases.assets)) {}
+FrameMeasurement::~FrameMeasurement() {
+    jsd::setAssetReadStatistics(previous_);
+}
+void FrameMeasurement::finish() noexcept {
+    if (const auto stopped=threadMilliseconds();started_ && stopped && *stopped>=*started_)
+        phases_.mainCpuMs=*stopped-*started_;
+}
+
+struct PerformanceTrace::State {
+    State(const rf::Platform& platform,const std::filesystem::path& output)
+        :directory(sessionDirectory(output)),driver(platform.graphicsDriver()),telemetry(platform) {
+        rows.reserve(historyLimit);
+        worker=std::jthread([this](std::stop_token stop) {
+            try {
+                ProcessCounters process;
+                while (!stop.stop_requested()) {
+                    HardwareSample sample{Milliseconds(Clock::now()-started).count(),telemetry.sample(),process.sample()};
+                    std::unique_lock lock(mutex);
+                    hardware=std::move(sample);
+                    ready.wait_for(lock,stop,std::chrono::milliseconds(500),[]{return false;});
+                }
+            } catch (const std::exception& error) {
+                std::clog<<"Apex Relay hardware sampling stopped: "<<error.what()<<'\n';
+            }
+        });
+    }
+
+    void save() {
+        worker.request_stop();
+        worker.join();
+        std::ofstream frames(directory/"frames.csv"),summary(directory/"summary.txt");
+        frames.exceptions(std::ios::badbit|std::ios::failbit);
+        summary.exceptions(std::ios::badbit|std::ios::failbit);
+        frames.imbue(std::locale::classic());
+        summary.imbue(std::locale::classic());
+        frames<<std::fixed<<std::setprecision(3)
+            <<"time_ms,frame_id,frame_interval_ms,game_work_ms,main_cpu_ms,simulation_ms,render_and_present_ms,"
+              "present_wait_ms,city_build_ms,queue_wait_ms,gpu_ms,gpu_upload_ms,gpu_geometry_ms,gpu_shadow_ms,"
+              "gpu_fog_ms,gpu_reflection_ms,gpu_transparency_ms,gpu_post_ms,asset_read_ms,asset_read_bytes,asset_reads,"
+              "process_rss_mib,ram_used_mib,ram_total_mib,vram_used_mib,vram_total_mib,vram_local_used_mib,"
+              "vram_local_budget_mib,system_cpu_percent,adapter_gpu_percent,metrics_age_ms,process_read_mib_per_sample,"
+              "physical_read_mib_per_sample,page_faults_per_sample,volume_avg_disk_read_ms,width,height,draws,triangles,"
+              "mesh_upload_bytes,mip_upload_bytes,pending_meshes,speed_kmh,vsync,game_scene_setup_ms,renderer_wall_ms,"
+              "renderer_preparation_ms,mesh_stream_cpu_ms,gpu_transparent_mesh_ms,gpu_particles_ms,output_width,output_height,"
+              "particle_sprites,light_sprites,signal\n";
+        const bool direct3d=driver.isDirect3D12();
+        std::vector<double> times;
+        times.reserve(rows.size());
+        for (std::size_t i=0;i<rows.size();++i) {
+            const auto& row=rows[(rows.size()==historyLimit?(cursor+i)%rows.size():i)];
+            const auto& p=row.phases;
+            frames<<row.atMs<<','<<row.frame<<','<<frameTime(row)<<','<<p.frameMs;
+            field(frames,p.mainCpuMs);
+            frames<<','<<p.simulationMs<<','<<p.renderMs<<','<<p.presentMs<<','<<p.cityMs<<','<<row.queueWaitMs;
+            if (row.gpu) frames<<','<<row.gpu->total<<','<<row.gpu->upload<<','<<row.gpu->geometry<<','
+                <<row.gpu->shadow<<','<<row.gpu->fog<<','<<row.gpu->reflection<<','<<row.gpu->transparency<<','<<row.gpu->post;
+            else frames<<",,,,,,,,";
+            frames<<','<<p.assets.milliseconds<<','<<p.assets.bytes<<','<<p.assets.reads;
+            field(frames,row.hardware.process.workingSetMiB);
+            field(frames,row.hardware.system.ramUsedMiB);
+            field(frames,row.hardware.system.ramTotalMiB);
+            field(frames,row.hardware.system.vramUsedMiB);
+            field(frames,row.hardware.system.vramTotalMiB);
+            field(frames,row.gpuBudgetBytes?std::optional(double(row.gpuUsageBytes)/mib):std::nullopt);
+            field(frames,row.gpuBudgetBytes?std::optional(double(row.gpuBudgetBytes)/mib):std::nullopt);
+            field(frames,row.hardware.system.cpuPercent);
+            field(frames,row.hardware.system.gpuPercent);
+            frames<<','<<std::max(0.,row.atMs-row.hardware.atMs);
+            field(frames,row.hardware.process.readMiB);
+            field(frames,row.hardware.process.onDiskReadMiB);
+            field(frames,row.hardware.process.faults);
+            field(frames,row.hardware.process.diskReadMs);
+            frames<<','<<row.width<<','<<row.height<<','<<row.draws<<','<<row.triangles<<','<<row.meshBytes<<','
+                <<row.mipBytes<<','<<row.pendingMeshes<<','<<row.speed*3.6f<<','<<row.vsync<<','
+                <<p.sceneMs<<','<<row.rendererMs<<','<<row.prepareMs;
+            field(frames,direct3d?std::optional(row.meshCpuMs):std::nullopt);
+            field(frames,direct3d && row.gpu?std::optional(std::max(0.,row.gpu->transparency-row.gpu->particles)):std::nullopt);
+            field(frames,direct3d && row.gpu?std::optional(row.gpu->particles):std::nullopt);
+            frames<<','<<row.outputWidth<<','<<row.outputHeight<<','<<row.particles<<','<<row.lights<<','<<signal(row)<<'\n';
+            times.push_back(frameTime(row));
+        }
+        std::ranges::sort(times);
+        summary<<"Apex Relay "<<APEX_RELAY_VERSION<<" frame timing\n"<<driver.renderer<<'\n'<<driver.version<<'\n';
+        summary<<rows.size()<<" recent driving frames. Blank fields are unavailable.\n";
+        if (!times.empty()) {
+            const auto index=(times.size()*95u+99u)/100u-1u;
+            const auto median=(times[(times.size()-1u)/2u]+times[times.size()/2u])*.5;
+            summary<<std::fixed<<std::setprecision(2)<<"Median "<<median<<" ms, p95 "<<times[index]
+                <<" ms, slowest "<<times.back()<<" ms.\n";
+            const auto slow=std::ranges::max_element(rows,{},frameTime);
+            summary<<"Slowest frame signal: "<<signal(*slow)<<". See frames.csv for overlapping signals and timings.\n";
+        }
+#ifdef _WIN32
+        summary<<"Process read counts may include cache and other I/O. Page-fault counts include soft faults.\n"
+               <<"Volume latency is sampled for the installation drive when Windows exposes the counter.\n";
+#else
+        summary<<"Physical read bytes and major faults are sampled at process level.\n";
+#endif
+        summary<<"Asset read time includes synchronous file access through the filesystem cache. GPU timing is matched to its frame.\n"
+               <<"Renderer phases are included in render-and-present wall time. GPU work can overlap CPU work.\n";
+        frames.flush();
+        summary.flush();
+        std::clog<<"Apex Relay frame timing saved to "<<jsd::path_utf8(directory)<<'\n';
+    }
+
+    const std::filesystem::path directory;
+    const rf::GraphicsDriver driver;
+    const Clock::time_point started=Clock::now();
+    BenchmarkTelemetry telemetry;
+    std::mutex mutex;
+    std::condition_variable_any ready;
+    HardwareSample hardware;
+    std::vector<FrameRow> rows;
+    std::size_t cursor{},last{};
+    std::uint64_t gpuMatched{};
+    bool waitingForInterval=false;
+    std::jthread worker;
+};
+
+PerformanceTrace::PerformanceTrace(const rf::Platform& platform,const std::filesystem::path& output)
+    :state_(std::make_unique<State>(platform,output)) {}
+PerformanceTrace::~PerformanceTrace() {
+    try { state_->save(); }
+    catch (const std::exception& error) { std::cerr<<"Apex Relay frame timing could not be saved: "<<error.what()<<'\n'; }
+}
+
+void PerformanceTrace::observeInterval(double seconds) noexcept {
+    auto& s=*state_;
+    if (!s.waitingForInterval) return;
+    s.rows[s.last].intervalMs=seconds*1000.;
+    s.waitingForInterval=false;
+}
+
+void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistics& graphics,float speed,bool vsync) {
+    auto& s=*state_;
+    FrameRow row;
+    row.atMs=Milliseconds(Clock::now()-s.started).count();
+    row.phases=phases;
+    row.frame=graphics.frameId;
+    row.queueWaitMs=graphics.gpuQueueWaitMilliseconds;
+    row.rendererMs=graphics.cpuMilliseconds;
+    row.prepareMs=graphics.preparationMilliseconds;
+    row.meshCpuMs=graphics.meshStreamingCpuMilliseconds;
+    row.gpuUsageBytes=graphics.gpuMemoryUsageBytes;
+    row.gpuBudgetBytes=graphics.gpuMemoryBudgetBytes;
+    row.width=graphics.renderWidth;
+    row.height=graphics.renderHeight;
+    row.outputWidth=graphics.outputWidth;
+    row.outputHeight=graphics.outputHeight;
+    row.particles=graphics.particleSprites;
+    row.lights=graphics.lightSprites;
+    row.draws=graphics.drawCalls;
+    row.triangles=graphics.triangles;
+    row.pendingMeshes=graphics.pendingStreamedMeshes;
+    row.meshBytes=graphics.meshUploadBytes;
+    row.mipBytes=graphics.mipUploadBytes;
+    row.speed=speed;
+    row.vsync=vsync;
+    {
+        const std::lock_guard lock(s.mutex);
+        row.hardware=s.hardware;
+    }
+    if (s.rows.size()<historyLimit) {
+        s.last=s.rows.size();
+        s.rows.push_back(std::move(row));
+    } else {
+        s.last=s.cursor;
+        s.rows[s.cursor]=std::move(row);
+        s.cursor=(s.cursor+1u)%historyLimit;
+    }
+    s.waitingForInterval=true;
+    if (graphics.gpuTimingFrameId<=s.gpuMatched) return;
+    s.gpuMatched=graphics.gpuTimingFrameId;
+    for (std::size_t offset=0;offset<std::min<std::size_t>(s.rows.size(),240u);++offset) {
+        auto& candidate=s.rows[(s.last+s.rows.size()-offset)%s.rows.size()];
+        if (candidate.frame<s.gpuMatched) break;
+        if (candidate.frame!=s.gpuMatched) continue;
+        candidate.gpu=GpuSample{graphics.gpuMilliseconds,graphics.gpuUploadMilliseconds,graphics.geometryMilliseconds,
+            graphics.shadowMilliseconds,graphics.volumetricMilliseconds,graphics.reflectionMilliseconds,
+            graphics.transparentMilliseconds,graphics.postMilliseconds,graphics.particleMilliseconds};
+        break;
+    }
+}
+}

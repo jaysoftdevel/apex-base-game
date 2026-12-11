@@ -1,0 +1,895 @@
+#include "game.hpp"
+#include "geometry.hpp"
+
+#include <bit>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <sstream>
+
+namespace relay::app {
+
+void Game::verifyCityUpdate(const std::filesystem::path& out) {
+    const auto require=[](bool passed,const char* message) { if (!passed) throw std::runtime_error(message); };
+    std::filesystem::create_directories(out);
+    {
+        const auto saved=menu_;
+        menu_.graphics=graphics(GraphicsPreset::Minimal);
+        setGraphics();
+        show(Screen::Graphics);
+        const auto rows=graphicsRows();
+        const auto choice=std::find_if(rows.begin(),rows.end(),[](const GraphicsRow& row){
+            return row.field==GraphicsField::TextureResolution;
+        });
+        require(choice!=rows.end(),"Texture quality is missing from the graphics menu");
+        const int row=int(choice-rows.begin())+1;
+        actGraphics({row});
+        require(menu_.preset==GraphicsPreset::Custom &&
+            menu_.graphics.renderer.textureQuality==gfx::TextureQuality::Low,
+            "The simplified menu did not apply texture quality or missed the Custom preset");
+        const auto stored=loadPreferences(persistence_);
+        require(stored.menu.preset==GraphicsPreset::Custom && stored.menu.graphics==menu_.graphics,
+            "The Custom preset did not persist its requested settings");
+        actGraphics({row,-1});
+        require(menu_.preset==GraphicsPreset::Minimal,"Restoring the requested settings did not restore the preset");
+        actGraphics({int(rows.size())+2});
+        require(screen_==Screen::Settings,"The Graphics menu did not return to Settings");
+        menu_=saved;
+        setGraphics();
+        show(Screen::Title);
+    }
+    {
+        const auto saved=menu_.audio;
+        show(Screen::Settings);
+        act({SettingsAudio});
+        require(screen_==Screen::Audio,"Settings did not open the Audio menu");
+        act({0,-1});
+        act({1,-1});
+        act({2,-1});
+        const AudioLevels expected{saved.master-1u,saved.game-1u,saved.radio-1u};
+        require(menu_.audio==expected && loadPreferences(persistence_).menu.audio==expected,
+            "Master, game and radio levels did not save independently");
+        goBack();
+        require(screen_==Screen::Settings,"The Audio menu did not return to Settings");
+        menu_.audio=saved;
+        syncAudioSettings();
+        savePrefs();
+        show(Screen::Title);
+    }
+    std::string_view previousStage;
+    scene_.prepare([&](std::string_view stage,float) {
+        if (stage==previousStage) return;
+        std::clog<<stage<<'\n';
+        previousStage=stage;
+    });
+    act({1});
+    act({int(DriverSkill::Skilled)});
+    const auto& city=cityLayout();
+    const auto& worldArt=scene_.cityArt();
+    const auto fixtures=race_->roadsideSigns();
+    std::vector<bool> matched(worldArt.roadsideSigns.size());
+    std::vector<bool> taggedBatches(worldArt.batches.size());
+    for (const auto& fixture:fixtures) {
+        const auto id=fixture.appearance;
+        require(id<matched.size() && !matched[id] && worldArt.roadsideSigns[id].firstBatch<worldArt.batches.size(),
+            "A breakaway street fixture must register its city render batches");
+        matched[id]=true;
+        for (auto batch=worldArt.roadsideSigns[id].firstBatch;batch!=~0u;
+             batch=worldArt.batches[batch].nextRoadsideBatch) {
+            require(batch<taggedBatches.size() && !taggedBatches[batch] && worldArt.batches[batch].roadsideSign==id,
+                "A breakaway fixture links a duplicate or unrelated render batch");
+            taggedBatches[batch]=true;
+        }
+    }
+    require(fixtures.size()==matched.size(),"A breakaway city prop has no physics registration");
+    constexpr std::array kinds{RoadsideKind::Sign,RoadsideKind::TrashBin,RoadsideKind::Bench,
+        RoadsideKind::BusShelter,RoadsideKind::TrafficLight,RoadsideKind::StreetLight};
+    for (const auto kind:kinds) require(std::ranges::any_of(fixtures,[kind](const RoadsideSign& fixture) {
+        return fixture.kind==kind;
+    }),"A destructible street fixture category is missing from the city");
+    std::cout<<fixtures.size()<<" breakaway fixtures across all six roadside categories\n";
+    const auto accessStreets=city.frontageStreets();
+    require(!accessStreets.empty() && std::ranges::all_of(accessStreets,[&](const CityStreet& road) {
+        return road.kind==StreetKind::Local && !road.rampDirection && road.sidewalk>=1.4f &&
+            city.junctions()[road.junctions[0]].streets.size()>=2 &&
+            city.junctions()[road.junctions[1]].streets.size()>=2;
+    }),"A local frontage street is missing a public connection");
+    const auto verifyAccess=[&](const MapStreetAccess& access,const CityStreet& road,bool pedestrian) {
+        const auto [along,offset]=road.project(access.sidewalk);
+        const float distance=rf::flatDistance(access.door,access.sidewalk);
+        const float verge=road.vergeWidth(along,offset);
+        require(std::isfinite(access.door.y+access.sidewalk.y+distance) && distance>.25f && distance<64.f &&
+            std::abs(offset)>=road.halfWidth-.2f && std::abs(offset)<=road.halfWidth+verge+.35f,
+            "A property access does not meet its frontage sidewalk");
+        if (pedestrian) {
+            for (float near:{0.f,.25f,.5f,.75f,1.f}) {
+                const auto point=rf::mix(access.door,access.sidewalk,near);
+                require(city.roadClearance(point)>-.03f && city.waterDistance(point.x,point.z)>3.f,
+                    "A pedestrian access crosses a carriageway or shoreline");
+            }
+        }
+    };
+    require(!worldArt.mapRecreation.empty(),"Street-connected recreation spaces are missing");
+    for (const auto& park:worldArt.mapRecreation) {
+        require(park.sourceStreet<city.streets().size() && park.halfDepth>0.f && park.halfWidth>0.f,
+            "A recreation space lacks a street-facing footprint");
+        verifyAccess(park.streetAccess,city.streets()[park.sourceStreet],true);
+    }
+    require(std::ranges::all_of(worldArt.streetBusinessCounts,[](unsigned count) { return count>0; }),
+        "A neighbourhood storefront type is missing");
+    const auto businessCount=std::accumulate(worldArt.streetBusinessCounts.begin(),worldArt.streetBusinessCounts.end(),0u);
+    std::cout<<accessStreets.size()<<" local frontage streets, "<<worldArt.mapRecreation.size()
+        <<" recreation spaces and "<<businessCount<<" neighbourhood storefronts\n";
+    require(scene_.cityArt().opaqueFacades.size()>100 && scene_.cityArt().utilityCovers>=15,
+        "Glassport lost its opaque facade bounds or roadway utility covers");
+    const auto& roofs=scene_.cityArt().buildingRoofForms;
+    require(std::ranges::all_of(roofs,[](unsigned count){return count>=10u;}) && scene_.cityArt().steppedTowers>=10u,
+        "Glassport is missing varied roofs or stepped skyscraper profiles");
+    const auto& ring=city.highway().sections().front();
+    unsigned rearWings=0;
+    std::array<unsigned,4> districtBuildings{},suburbanHomes{};
+    for (const auto& building:scene_.cityArt().mapBuildings) {
+        require(building.sourceStreet && *building.sourceStreet<city.streets().size(),
+            "A building has no valid frontage street");
+        const auto& frontage=city.streets()[*building.sourceStreet];
+        require(building.streetAccess.has_value(),"A building has no street access");
+        verifyAccess(*building.streetAccess,frontage,!building.landmark);
+        const auto district=unsigned(building.center.x>0.f)+2u*unsigned(building.center.z>0.f);
+        if (frontage.plannedNeighborhood && !frontage.outskirts) {
+            require(!frontage.rampDirection && city.landUse(building.center)==LandUse::City,
+                "A new building extends outside metropolitan land");
+            for (float lateral:{-building.halfWidth,building.halfWidth}) {
+                for (float along:{-building.halfDepth,building.halfDepth}) {
+                    const auto corner=building.center+building.right*lateral+building.front*along;
+                    require(city.sidewalkClearance(corner)>.5f && city.waterDistance(corner.x,corner.z)>8.f,
+                        "A new building obstructs the public right of way or shoreline");
+                }
+            }
+            ++districtBuildings[district];
+        }
+        if (building.suburbanHouse) {
+            require(frontage.outskirts && !frontage.rampDirection && !city.insideBeltway(building.center) &&
+                building.halfWidth<=6.8f && building.halfDepth<=6.8f,
+                "A suburban house has incorrect frontage or scale");
+            for (float lateral:{-building.halfWidth,building.halfWidth})
+                for (float along:{-building.halfDepth,building.halfDepth}) {
+                    const auto corner=building.center+building.right*lateral+building.front*along;
+                    require(!city.insideBeltway(corner) && city.sidewalkClearance(corner)>.5f &&
+                        city.waterDistance(corner.x,corner.z)>8.f && !city.occupiesService(corner),
+                        "A suburban house overlaps an access lane, service lot or shoreline");
+                }
+            ++suburbanHomes[district];
+        }
+        if (city.highway().reserves(building.center,std::hypot(building.halfWidth,building.halfDepth))) {
+            std::ostringstream message;
+            message<<"Building in a highway corridor at "<<building.center.x<<", "<<building.center.z;
+            throw std::runtime_error(message.str());
+        }
+        if (building.rearWing) {
+            const auto& wing=*building.rearWing;
+            require(!city.highway().reserves(wing.center,std::hypot(wing.halfWidth,wing.halfDepth)) &&
+                rf::dot(wing.center-building.center,building.front)<-building.halfDepth+.12f,
+                "A rear building wing extends across its parcel");
+            ++rearWings;
+        }
+    }
+    require(std::ranges::all_of(suburbanHomes,[](unsigned count){return count>=80u;}),
+        "A sector outside the Beltway is missing small houses");
+    const auto outerHomes=suburbanHomes[0]+suburbanHomes[1]+suburbanHomes[2]+suburbanHomes[3];
+    std::cout<<outerHomes<<" small houses outside the Beltway across all four districts\n";
+    require(rearWings>=50u,"Glassport lost its low-rise rear wings and farm annexes");
+    for (const auto& fuel:city.fuelSites()) {
+        for (float lateral=-FuelSite::halfWidth;lateral<=FuelSite::halfWidth;lateral+=.65f) {
+            for (float along=-FuelSite::depth;along<=fuel.apron;along+=.65f) {
+                const auto point=fuel.at(lateral,along);
+                if (city.highway().contact(point+V3{0,80.f,0}))
+                    throw std::runtime_error(std::string(fuel.name)+" overlaps a motorway deck");
+            }
+        }
+    }
+    {
+        auto& racer=race_->racers.front();
+        auto& player=racer.vehicle;
+        const auto initial=player.state.position;
+        const auto heading=rf::transformVector(player.pose(1.f),{0,0,1});
+        Input interact;
+        interact.ui.accept=true;
+        const auto regional=std::span(city.garages()).subspan(unsigned(Facility::Count));
+        require(regional.size()>=12 && city.fuelSites().size()>=12,
+            "The regional service network is incomplete");
+        for (const auto& site:regional) {
+            require(std::ranges::any_of(layout_.waypoints(),[&](const Waypoint& pin) {
+                return pin.facility==site.kind && pin.name==site.label() && rf::flatDistance(pin.position,site.stall())<.05f;
+            }),"A regional workshop is missing its map destination");
+            player.place(race_->world(),site.stall(),site.outward);
+            tick(1.f/60.f,interact);
+            const auto expected=site.kind==Facility::Repair?Screen::Repair:
+                site.kind==Facility::BodyWorks?Screen::PaintShop:Screen::Garage;
+            require(screen_==expected,"A regional service bay did not open its workshop");
+            goBack();
+            require(screen_==Screen::Race && site.parked(player.state.position),
+                "A regional workshop returned the player to the wrong service location");
+        }
+        player.place(race_->world(),{initial.x,city.elevation(initial.x,initial.z),initial.z},heading);
+        racer.progress.relocate(race_->track,player.state.position);
+        std::cout<<regional.size()<<" regional workshops and "<<city.fuelSites().size()<<" fuel stops verified\n";
+    }
+    require(std::ranges::all_of(districtBuildings,[](unsigned count){return count>=80u;}),
+        "A metropolitan district is missing its new buildings");
+    const auto infill=districtBuildings[0]+districtBuildings[1]+districtBuildings[2]+districtBuildings[3];
+    std::cout<<scene_.cityArt().mapBuildings.size()<<" highway-clear building footprints and "
+        <<infill<<" new buildings across the metropolitan districts\n";
+    {
+        std::vector<unsigned> facadeTextures;
+        std::vector<unsigned> litRooms,darkRooms;
+        for (const auto& batch:scene_.cityArt().batches) {
+            const auto& material=batch.material;
+            if (batch.facadeAtlas && material.albedoTexture.value && material.emissiveTexture.value)
+                facadeTextures.push_back(material.albedoTexture.value);
+            if (material.interiorDepthMetres>0.f && material.albedoTexture.value)
+                (batch.fixture?litRooms:darkRooms).push_back(material.albedoTexture.value);
+        }
+        const auto countTextures=[](std::vector<unsigned>& textures) {
+            std::ranges::sort(textures);
+            return std::ranges::unique(textures).begin()-textures.begin();
+        };
+        const auto facades=countTextures(facadeTextures);
+        const auto occupied=countTextures(litRooms),unoccupied=countTextures(darkRooms);
+        std::cout<<facades<<" building facade materials with "<<occupied<<" occupied and "<<unoccupied
+            <<" dark room styles\n";
+        require(facades==24,"Glassport lost its facade material variety");
+        require(occupied==12 && unoccupied==12,
+            "Glassport room interiors are missing occupied or dark windows");
+    }
+    auto weather=race_->weather();
+    weather.hours=16.3f;
+    weather.cloud=.15f;
+    weather.fog=.04f;
+    race_->setWeather(weather);
+    {
+        const auto& art=scene_.cityArt();
+        require(art.streetSigns>=60 && art.highwaySigns>=20 && art.highwaySignLights.size()>art.highwaySigns,
+            "City or beltway road signs are missing");
+        const auto& highway=city.highway();
+        const auto& sections=highway.sections();
+        std::vector<std::array<unsigned,2>> guides(sections.size());
+        unsigned earlyGuides=0,confirmations=0;
+        for (const auto& sign:art.highwayGuideSigns) {
+            require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
+            const auto& ramp=sections[sign.exitRamp];
+            require(!ramp.mainline() && (!ramp.entrance || ramp.connector()) && ramp.interchange>0u,
+                "A motorway guide lacks a numbered departure");
+            if (sign.kind==HighwayGuideKind::Confirmation) {
+                const float travel=ramp.connector()?1.f:-1.f;
+                const auto at=ramp.at(sign.station);
+                const float split=ramp.stations[ramp.connector()?ramp.sourceLevelEnd:ramp.levelStart].distance;
+                const float inset=std::abs(ramp.edge(at,-travel))-
+                    rf::dot(sign.rightSupport-at.center,at.right)*-travel;
+                const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
+                require((sign.station-split)*travel>=12.9f && inset>.30f && inset<.85f &&
+                    highway.hasBarrier(sign.exitRamp,sign.station,-travel) && rf::dot(forward,sign.normal)<-.99f,
+                    "A numbered exit confirmation is unprotected or faces away from the ramp");
+                ++confirmations;
+                continue;
+            }
+            const auto host=ramp.connector()?ramp.sourceHighway:ramp.mergeHighway;
+            const auto& road=sections[host];
+            const float side=ramp.connector()?ramp.sourceMergeSide:ramp.mergeSide;
+            const float travel=Highway::travelSign(side);
+            const float merge=ramp.connector()?ramp.sourceMergeDistance:ramp.mergeDistance;
+            const float gap=ramp.connector()?(travel>0.f?ramp.sourceGapStart:ramp.sourceGapEnd):
+                (travel>0.f?ramp.mergeGapStart:ramp.mergeGapEnd);
+            const float opening=ramp.sourceTerminal?merge:merge+gap;
+            const float approaching=(opening-sign.station)*travel;
+            const float advance=road.ring()?std::remainder(approaching,road.length()):approaching;
+            const auto at=road.at(sign.station);
+            const float offset=rf::dot(sign.rightSupport-at.center,at.right)*side;
+            const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
+            const float shoulderInset=std::abs(road.edge(at,side))-offset;
+            require(rf::dot(forward,sign.normal)<-.99f && shoulderInset>.30f && shoulderInset<.85f &&
+                highway.hasBarrier(host,sign.station,side),
+                "A motorway exit sign faces the wrong traffic or obstructs its right shoulder");
+            if (sign.kind==HighwayGuideKind::Departure) {
+                const float minimum=host==0u?30.f:24.f;
+                require(sign.clearance>=5.60f && advance+.01f>=minimum && advance<=160.f &&
+                    highway.hasBarrier(host,sign.station,-side),
+                    "A motorway overhead sign lacks lane clearance or an opposing shoulder");
+                ++guides[sign.exitRamp][1];
+            } else if (sign.kind==HighwayGuideKind::Advance) {
+                const float minimum=host==0u?170.f:78.f;
+                require(sign.clearance>=2.10f && advance+.01f>=minimum && advance<=335.f,
+                    "A motorway roadside sign is too low or too close to the exit");
+                ++guides[sign.exitRamp][0];
+            } else {
+                require(sign.clearance>=2.10f &&
+                    advance+.01f>=Highway::accelerationLength(host)+Highway::taperLength(host)+66.f,
+                    "An early motorway guide is downstream of its advance position");
+                ++earlyGuides;
+            }
+        }
+        for (unsigned index=1;index<sections.size();++index) {
+            const auto& road=sections[index];
+            if (road.mainline() || (road.entrance && !road.connector()) || (guides[index][0]==1u && guides[index][1]==1u)) continue;
+            throw std::runtime_error("Motorway exit lacks its overhead and right-shoulder signs: "+
+                std::string(sections[index].name));
+        }
+        require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");
+        std::cout<<art.highwayGuideSigns.size()<<" motorway guides, including "<<earlyGuides<<
+            " early warnings and "<<confirmations<<" numbered exit confirmations\n";
+        const auto fixture=art.highwaySignLights.front();
+        struct SignLight final : gfx::SceneObserver {
+            V3 position;
+            bool lit{};
+            void lightSubmitted(const gfx::Light& light) override {
+                if (light.type==gfx::LightType::Spot && rf::distance(light.position,position)<.001f)
+                    lit=light.intensity>0.f && light.radius<8.f;
+            }
+        } lights;
+        lights.position=fixture.position;
+        const auto forward=rf::normalized(V3{fixture.direction.x,0.f,fixture.direction.z});
+        const auto position=fixture.position-forward*22.f-V3{0,3.8f,0};
+        const auto target=fixture.position+fixture.direction*1.9f;
+        const gfx::Camera signView{position,rf::normalized(target-position),42.f,.075f,std::nullopt};
+        renderer_.observe(&lights);
+        const auto captureSign=[&](WeatherFrame conditions,std::string_view filename) {
+            lights.lit=false;
+            race_->setWeather(conditions);
+            scene_.cameraCut();
+            for (int i=0;i<3;++i) {
+                scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&signView);
+                renderer_.end();
+            }
+            renderer_.validateFrame();
+            renderer_.screenshot(out/filename);
+            return lights.lit;
+        };
+        auto noon=weather,night=weather;
+        noon.hours=12.4f;
+        night.hours=23.f;
+        const bool litAtNoon=captureSign(noon,"beltway-signs-day.ppm");
+        const bool litAtNight=captureSign(night,"beltway-signs-night.ppm");
+        renderer_.observe(nullptr);
+        require(!litAtNoon && litAtNight,"The highway spotlights did not follow daylight and darkness");
+        race_->setWeather(weather);
+    }
+    {
+        std::array<unsigned,unsigned(CitySignType::Count)> counts{};
+        unsigned beltwayDistricts=0,largeBillboardDistricts=0;
+        const auto& signs=scene_.cityArt().signs;
+        for (const auto& sign:signs) {
+            ++counts[unsigned(sign.type)];
+            if (sign.type==CitySignType::StreetPoster)
+                require(sign.width<1.3f && sign.height<1.9f && city.roadClearance(sign.center)>2.f,
+                    "A sidewalk poster is oversized or extends into vehicle traffic");
+            if (sign.type==CitySignType::DistrictBoard)
+                require(sign.width>=4.5f && sign.width<7.f &&
+                    city.sidewalkClearance(sign.center)>1.f,"A district board infringes on the street");
+            if (sign.type==CitySignType::IlluminatedBillboard) {
+                largeBillboardDistricts|=1u<<unsigned((sign.center.x>0.f?1:0)+(sign.center.z>0.f?2:0));
+                const auto across=rf::cross(V3{0,1,0},sign.normal);
+                for (float end:{-.5f,0.f,.5f}) {
+                    const auto p=sign.center+across*(end*sign.width);
+                    require(city.sidewalkClearance(p)>.7f && !city.highway().reserves(p,5.f),
+                        "A large LED billboard infringes on a street or ramp");
+                }
+                require(sign.width>=8.6f && sign.width<13.6f && sign.height>=4.3f && sign.approachView &&
+                    city.roadClearance(*sign.approachView)<0.f,"A large LED billboard lacks a valid road approach");
+                require(rf::dot(rf::normalized(*sign.approachView-sign.center),sign.normal)>.40f,
+                    "A large LED billboard is outside the planned proportions");
+            }
+            if (sign.type==CitySignType::BeltwayBillboard) {
+                beltwayDistricts|=1u<<unsigned((sign.center.x>0.f?1:0)+(sign.center.z>0.f?2:0));
+                const auto across=rf::cross(V3{0,1,0},sign.normal);
+                for (float end:{-.5f,0.f,.5f})
+                    require(!city.highway().reserves(sign.center+across*(end*sign.width),5.f),
+                        "A billboard extends into the highway recovery area");
+                require(sign.width>10.f && sign.width<=14.5f && sign.height<4.4f,
+                    "A beltway billboard is outside the planned proportions");
+            }
+        }
+        require(counts[unsigned(CitySignType::StreetPoster)]>=12u &&
+            counts[unsigned(CitySignType::DistrictBoard)]>=8u &&
+            counts[unsigned(CitySignType::IlluminatedBillboard)]>=12u && std::popcount(largeBillboardDistricts)>=3 &&
+            counts[unsigned(CitySignType::BeltwayBillboard)]>=9u && std::popcount(beltwayDistricts)==4,
+            "City or beltway advertising coverage is incomplete");
+        for (const auto& [type,name]:std::array{
+            std::pair{CitySignType::StreetPoster,"advertising-sidewalk.ppm"},
+            std::pair{CitySignType::DistrictBoard,"advertising-avenue.ppm"},
+            std::pair{CitySignType::BeltwayBillboard,"advertising-beltway.ppm"},
+            std::pair{CitySignType::IlluminatedBillboard,"advertising-led-night.ppm"}
+        }) {
+            const auto sign=std::ranges::find(signs,type,&CitySign::type);
+            const V3 across=rf::cross({0,1,0},sign->normal);
+            const V3 position=sign->approachView.value_or(sign->center+sign->normal*(sign->width*2.56f)+
+                across*(sign->width*.39f)-V3{0,sign->height*.91f,0});
+            const gfx::Camera view{position,rf::normalized(sign->center-position),46.f,.065f,std::nullopt};
+            auto conditions=weather;
+            if (type==CitySignType::IlluminatedBillboard) conditions.hours=22.75f;
+            race_->setWeather(conditions);
+            scene_.cameraCut();
+            for (unsigned frame=0;frame<4u;++frame) {
+                scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&view);
+                renderer_.end();
+            }
+            renderer_.validateFrame();
+            renderer_.screenshot(out/name);
+        }
+        race_->setWeather(weather);
+        std::cout<<counts[unsigned(CitySignType::StreetPoster)]<<" sidewalk posters, "
+            <<counts[unsigned(CitySignType::DistrictBoard)]<<" district boards and "
+            <<counts[unsigned(CitySignType::BeltwayBillboard)]<<" beltway billboards, "
+            <<counts[unsigned(CitySignType::IlluminatedBillboard)]<<" large LED billboards verified\n";
+    }
+    {
+        const auto& signs=scene_.cityArt().advanceSigns;
+        const auto entranceDirections=highwayEntranceDirections(city);
+        std::vector<bool> signedInterchanges(city.junctions().size());
+        std::array<unsigned,4> suburbanGuides{};
+        unsigned serviceGuides=0,upstreamGuides=0;
+        for (const auto& sign:signs) {
+            const auto& street=city.streets().at(sign.approach);
+            const auto& node=city.junctions().at(sign.junction);
+            const bool forward=street.junctions[1]==sign.junction;
+            const auto projection=street.project(sign.position);
+            require(std::ranges::find(street.junctions,sign.junction)!=street.junctions.end() &&
+                projection.offset*(forward?1.f:-1.f)>street.halfWidth &&
+                rf::dot(sign.normal,street.heading(projection.along,forward))<-.97f &&
+                sign.advanceMetres>=node.radius+24.f && !city.highway().reserves(sign.position,1.f) &&
+                (sign.directions==1u || sign.directions==2u),"An advance direction sign faces the wrong approach");
+            for (unsigned i=0;i<sign.directions;++i) {
+                const auto branch=sign.branches[i];
+                require(branch!=sign.approach && std::ranges::find(node.streets,branch)!=node.streets.end() &&
+                    city.streets().at(branch).rampDirection>=0,
+                    "An advance direction sign points into a nonconnecting or exit-only street");
+                if (city.streets()[branch].rampDirection>0) signedInterchanges[sign.junction]=true;
+            }
+            if (sign.entrance!=~0u) {
+                const auto& direction=entranceDirections[sign.approach][forward];
+                require(direction && sign.entrance==direction->entrance && sign.branches[0]==direction->branch,
+                    "An advance sign points away from the next reachable highway entrance");
+                upstreamGuides+=sign.entrance!=sign.branches[0];
+            }
+            if (street.outskirts && city.urbanDensity(sign.position)<.22f)
+                ++suburbanGuides[unsigned(sign.position.x>=0.f)+2u*unsigned(sign.position.z>=0.f)];
+            serviceGuides+=sign.service;
+        }
+        const auto interchanges=std::count(signedInterchanges.begin(),signedInterchanges.end(),true);
+        std::cout<<signs.size()<<" advance direction signs across "<<interchanges<<" signed entrance junctions, "
+            <<serviceGuides<<" directions to services, "<<upstreamGuides<<" upstream entrance guides\n";
+        require(signs.size()>=150u && interchanges>=12 && serviceGuides>=8u && upstreamGuides>=35u &&
+            std::ranges::all_of(suburbanGuides,[](unsigned count) { return count>0u; }),
+            "The advance guides miss important suburban, service or motorway approaches");
+        const auto& sign=*std::ranges::find_if(signs,[](const AdvanceDirectionSign& guide) {
+            return guide.entrance!=~0u && guide.entrance!=guide.branches[0];
+        });
+        const V3 right=rf::cross(V3{0,1,0},sign.normal);
+        const auto eye=sign.position+sign.normal*15.f-right*4.5f+V3{0,1.65f,0};
+        const auto looking=sign.position+V3{0,3.15f,0};
+        const gfx::Camera view{eye,rf::normalized(looking-eye),40.f,.065f,std::nullopt};
+        scene_.cameraCut();
+        scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&view);
+        renderer_.end();
+        renderer_.screenshot(out/"advance-directions.ppm");
+    }
+    for (unsigned i=0;i<3;++i) {
+        if (i==2) {
+            auto dusk=weather;
+            dusk.hours=18.41f;
+            dusk.cloud=.38f;
+            dusk.fog=.11f;
+            dusk.wetness=.90f;
+            race_->setWeather(dusk);
+        }
+        const float distance=std::array{.22f,.484f,.074f}[i]*ring.length();
+        const auto at=ring.at(distance);
+        const auto direction=rf::normalized(ring.at(distance+6.f).center-at.center);
+        const auto ground=at.at(-Highway::laneCenter(1));
+        auto& player=race_->racers.front().vehicle;
+        player.place(race_->world(),ground,direction);
+        require(race_->terrain().elevationAt(ground+V3{0,.4f,0})>ground.y-.05f,"Car cannot reach the elevated deck");
+        constexpr float settleStep=1.f/120.f;
+        const Control parked{0.f,.85f,0.f};
+        for (unsigned step=0;step<48;++step) {
+            player.apply(race_->world(),race_->terrain(),parked,settleStep);
+            race_->world().step(settleStep);
+            player.finishTick(race_->world());
+        }
+        const V3 position=ground+direction*5.75f-at.right*4.25f+V3{0,1.34f,0};
+        const V3 target=ground-at.right*.85f+V3{0,.74f,0};
+        const auto camera=gfx::Camera{position,rf::normalized(target-position),43.f,.055f,std::nullopt};
+        scene_.cameraCut();
+        for (int frame=0;frame<8;++frame) {
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+            renderer_.end();
+        }
+        renderer_.check();
+        renderer_.validateFrame();
+        renderer_.screenshot(out/("beltway-"+std::to_string(i)+".ppm"));
+    }
+    race_->setWeather(weather);
+    auto& boostCar=race_->racers.front().vehicle;
+    const auto renderBoostView=[&](CameraView view=CameraView::Chase) {
+        const auto camera=scene_.race(*race_,effects_,view,1.f,.10f,{});
+        renderer_.end();
+        return camera;
+    };
+    scene_.cameraCut();
+    const auto base=renderBoostView();
+    require(!renderer_.statistics().speedEffectsApplied,"Nitrous post-processing ran at rest");
+    boostCar.overdrive=1.f;
+    renderBoostView();
+    const auto powered=renderBoostView();
+    require(!renderer_.statistics().speedEffectsApplied,"Overdrive alone animated the nitrous streaks");
+    renderer_.screenshot(out/"nitrous-before.ppm");
+    boostCar.nitrousFlow=1.f;
+    renderBoostView();
+    const auto nitrous=renderBoostView();
+    require(renderer_.statistics().speedEffectsApplied,"Nitrous did not reach the HDR post-processing pass");
+    const auto subject=boostCar.state.position+V3{0,.35f,0};
+    const auto projectedScale=[&](const gfx::Camera& shot) {
+        return rf::dot(subject-shot.position,shot.direction)*std::tan(shot.fovDegrees*rf::pi/360.f);
+    };
+    const float framing=projectedScale(nitrous)/projectedScale(powered);
+    require(rf::distance(nitrous.position,subject)+.35f<rf::distance(powered.position,subject) &&
+        framing>.80f && framing<.97f,"Nitrous did not push in while keeping the car in frame");
+    renderer_.screenshot(out/"nitrous-boost.ppm");
+    boostCar.overdrive=boostCar.nitrousFlow=0.f;
+    const auto easing=renderBoostView();
+    require(powered.fovDegrees>base.fovDegrees+3.f && nitrous.fovDegrees>powered.fovDegrees+4.f &&
+        nitrous.fovDegrees<base.fovDegrees+18.f && easing.fovDegrees>base.fovDegrees+1.f &&
+        easing.fovDegrees<nitrous.fovDegrees && renderer_.statistics().speedEffectsApplied,
+        "Boost camera and post-processing do not ease in and out");
+    scene_.race(*race_,effects_,CameraView::Chase,1.f,.10f,{},&base);
+    renderer_.end();
+    require(!renderer_.statistics().speedEffectsApplied,"Nitrous effects leaked into a cinematic camera");
+    for (const CameraView view:{CameraView::Hood,CameraView::Cockpit}) {
+        scene_.cameraCut();
+        const auto ordinary=renderBoostView(view);
+        boostCar.nitrousFlow=1.f;
+        const auto boosted=renderBoostView(view);
+        require(boosted.fovDegrees+3.f<ordinary.fovDegrees && renderer_.statistics().speedEffectsApplied,
+            "Nitrous did not zoom the first-person view");
+        boostCar.nitrousFlow=0.f;
+    }
+    scene_.cameraCut();
+    unsigned mergeCaptures=0;
+    for (const auto& ramp:city.highway().sections()) {
+        if (ramp.mainline() || ramp.connector() || ramp.mergeHighway!=0u || !ramp.entrance) continue;
+        const auto at=ramp.stations[ramp.levelStart];
+        const auto target=ring.at(ramp.mergeDistance).center;
+        const V3 position=at.center+V3{0,16.f,0}+at.right*12.f;
+        const gfx::Camera camera{position,rf::normalized(target-position),52.f,.1f,std::nullopt};
+        boostCar.place(race_->world(),at.center,rf::normalized(target-at.center));
+        scene_.cameraCut();
+        for (unsigned frame=0;frame<6;++frame) {
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+            renderer_.end();
+        }
+        renderer_.validateFrame();
+        renderer_.screenshot(out/("beltway-merge-"+std::to_string(mergeCaptures)+".ppm"));
+        if (++mergeCaptures==2u) break;
+    }
+    const auto& highway=city.highway();
+    const auto& sections=highway.sections();
+    const auto supports=highway.supportPlan(city);
+    std::array<unsigned,3> mainlineBents{};
+    unsigned rampBents=0;
+    for (const auto& support:supports) {
+        require(support.footCount>0u && support.footCount<=support.feet.size(),"A motorway support has no footing");
+        if (support.section<mainlineBents.size()) ++mainlineBents[support.section];
+        else ++rampBents;
+    }
+    require(std::ranges::all_of(mainlineBents,[](unsigned count){return count>=8u;}) && rampBents>=16u,
+        "Elevated motorway spans are missing supports");
+    std::cout<<supports.size()<<" motorway support bents with clear foundations\n";
+    const auto captureRoad=[&](V3 position,V3 target,std::string_view filename) {
+        const gfx::Camera camera{position,rf::normalized(target-position),52.f,.1f,std::nullopt};
+        scene_.cameraCut();
+        for (unsigned frame=0;frame<4u;++frame) {
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+            renderer_.end();
+        }
+        renderer_.validateFrame();
+        renderer_.screenshot(out/filename);
+    };
+    for (unsigned trunk:{1u,2u}) {
+        const auto ramp=std::ranges::find_if(sections,[trunk](const HighwaySection& section) {
+            return !section.mainline() && !section.connector() && section.entrance && section.mergeHighway==trunk;
+        });
+        require(ramp!=sections.end(),"A cross-city motorway has no local entrance");
+        const auto foot=ramp->stations.front().center;
+        const auto merge=ramp->stations.back().center;
+        const auto target=rf::mix(foot,merge,.48f);
+        const auto approach=rf::normalized(merge-foot);
+        captureRoad(target-approach*95.f+V3{0,95.f,0},target,
+            trunk==1u?"motorway-north-south-access.ppm":"motorway-east-west-access.ppm");
+    }
+    const auto terminal=std::ranges::find_if(sections,[](const HighwaySection& section) {
+        return section.connector() && section.mergeHighway==0u;
+    });
+    require(terminal!=sections.end(),"The cross-city motorways do not connect back to the beltway");
+    const auto link=terminal->at(terminal->length()*.50f);
+    const auto alongLink=rf::cross(link.right,V3{0,1,0});
+    captureRoad(link.center-alongLink*145.f+link.right*30.f+V3{0,125.f,0},link.center,"motorway-beltway-link.ppm");
+    require(!highway.medianOpenings().empty(),"The motorways have no marked median crossovers");
+    const auto& opening=highway.medianOpenings().front();
+    const auto center=sections[opening.section].at((opening.start+opening.end)*.5f);
+    const auto tangent=rf::cross(center.right,V3{0,1,0});
+    captureRoad(center.center-tangent*13.f+center.right*8.f+V3{0,5.f,0},center.center,"motorway-median-crossover.ppm");
+    const auto& pier=supports.front();
+    const auto deck=sections[pier.section].at(pier.distance);
+    const auto ground=pier.feet.front().ground;
+    const auto pierView=ground+deck.right*16.f-rf::cross(deck.right,V3{0,1,0})*13.f+V3{0,3.8f,0};
+    captureRoad(pierView,rf::mix(ground,deck.center,.55f),"motorway-piers.ppm");
+    const auto building=std::ranges::find_if(scene_.cityArt().mapBuildings,[&](const MapBuilding& plot) {
+        return plot.sourceStreet && city.streets()[*plot.sourceStreet].plannedNeighborhood;
+    });
+    require(building!=scene_.cityArt().mapBuildings.end(),"The metropolitan streets have no new facades");
+    const auto frontage=building->center+building->front*building->halfDepth;
+    captureRoad(frontage+building->front*15.f+building->right*5.f+V3{0,4.f,0},
+        frontage+V3{0,3.2f,0},"metropolitan-facade.ppm");
+    if (renderer_.settings().effective.reflections>=gfx::Quality::Medium) {
+        const auto station=city.river().size()*47/100;
+        const auto eye=city.riverBank(station,-1.12f)+V3{0,8.0f,0};
+        const auto target=city.riverBank(station,1.4f)+V3{0,6.f,0};
+        const gfx::Camera waterfront{eye,rf::normalized(target-eye),54.f,.08f,std::nullopt};
+        auto sunset=weather;
+        sunset.hours=17.76f;
+        sunset.cloud=.26f;
+        sunset.fog=.09f;
+        sunset.wetness=.84f;
+        race_->setWeather(sunset);
+        scene_.cameraCut();
+        unsigned captures=0;
+        for (unsigned frame=0;frame<4;++frame) {
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&waterfront);
+            renderer_.end();
+            captures+=renderer_.statistics().planarReflectionCaptures;
+        }
+        require(captures>0,"The sunset waterfront did not render a planar reflection");
+        renderer_.check();
+        renderer_.validateFrame();
+        renderer_.screenshot(out/"waterfront-sunset.ppm");
+        race_->setWeather(weather);
+        scene_.cameraCut();
+    }
+    Controls keyboard(platform_);
+    const auto key=[&](int code,bool down,bool map=false,bool repeat=false,int symbol=0,U16 modifiers=0) {
+        SDL_Event event{};
+        event.key.type=down?vl::sdl::keyDown:vl::sdl::keyUp;
+        event.key.keysym={code,symbol,modifiers,0};
+        event.key.repeat=repeat?1:0;
+        require(SDL_PushEvent(&event)==1,"Could not submit test key");
+        return keyboard.poll(false,!map,map);
+    };
+    require(!key(vl::sdl::key::controlLeft,true).frontView,"Ctrl activated look-back");
+    const auto look=key(vl::sdl::key::c,true);
+    require(look.frontView && !look.camera && !key(vl::sdl::key::c,false).frontView,"Hold C look-back failed");
+    const auto horn=key(sdl::keyF,true);
+    require(horn.horn && !horn.ui.fastTravel && keyboard.poll(false,true,false).horn &&
+        !key(sdl::keyF,false).horn,"Hold F did not control the horn");
+    const auto mapF=key(sdl::keyF,true,true);
+    require(mapF.ui.fastTravel && !mapF.horn,"F honked with the map open");
+
+    const auto screenshotInput=key(vl::sdl::key::f12,true);
+    require(screenshotInput.screenshot && !key(vl::sdl::key::f12,true,false,true).screenshot,
+        "F12 did not trigger exactly once");
+    render(1.f/60.f,screenshotInput,false);
+    require(screenshotToastTime_>2.f,"F12 did not trigger a screenshot confirmation");
+    const auto folder=persistence_/"screenshots";
+    const auto files=std::filesystem::directory_iterator(folder);
+    require(files!=std::filesystem::directory_iterator{},"F12 did not save a screenshot");
+    const auto png=files->path();
+    const auto saved=jsd::loadImage(png);
+    const auto withHud=renderer_.captureRgba();
+    require(png.extension()==".png" && saved.width==withHud.width && saved.height==withHud.height,
+        "F12 screenshot is not an output-size PNG");
+    std::size_t changed=0;
+    for (std::size_t i=0;i<saved.rgba.size();i+=4)
+        changed+=std::abs(int(saved.rgba[i])-int(withHud.rgba[i]))>12;
+    require(changed>100,"The saved scene included the driving overlay");
+    // Sample the toast's accent, well inside the flat edge of the panel.
+    const auto toast=(std::size_t(saved.height*85/720)*saved.width+saved.width*549/1280)*4;
+    int toastChange=0;
+    for (unsigned channel=0;channel<3;++channel)
+        toastChange+=std::abs(int(withHud.rgba[toast+channel])-int(saved.rgba[toast+channel]));
+    require(int(withHud.rgba[toast+1])-int(withHud.rgba[toast+2])>75 && toastChange>55,
+        "Screenshot confirmation was missing or included in the saved frame");
+    std::filesystem::copy_file(png,out/"f12-clean.png",std::filesystem::copy_options::overwrite_existing);
+
+    const auto toggleRadio=key(sdl::keyT,true);
+    const auto addSong=key(sdl::keypadPlus,true);
+    const auto changeStation=key(32,true,false,false,'3',sdl::shiftMod);
+    require(toggleRadio.radioToggle && !toggleRadio.transmission && addSong.radioNext && changeStation.radioStation &&
+        key(sdl::keyT,true,false,false,'t',sdl::shiftMod).transmission &&
+        key(sdl::keyEquals,true,true,false,'+').ui.mapZoom==1,
+        "Music shortcuts conflict with shifting gears or map zoom");
+    if (audio_.available()) {
+        const auto expected=audio_.radioInfo();
+        require(menu_.radioOn && menu_.radioAvailable && !expected.station.empty() && !expected.track.empty(),
+            "The radio did not start enabled with the installed catalogue");
+        updateMusic({});
+        updateMusic(toggleRadio);
+        require(!menu_.radioOn && !loadPreferences(persistence_).menu.radioOn,
+            "Turning the radio off did not cancel the carryover or save the listener's choice");
+        updateMusic(toggleRadio);
+        require(menu_.radioOn && radioToast_.station==expected.station && radioToast_.track==expected.track,
+            "T did not display the initial radio station and song");
+        updateMusic(addSong);
+        const auto song=audio_.radioInfo();
+        require(radioToastTime_>2.f && song.station==expected.station && song.track!=expected.track &&
+            radioToast_.station==song.station && radioToast_.track==song.track,
+            "Skipping the song did not show the current track");
+        updateMusic(changeStation);
+        const auto station=audio_.radioInfo();
+        require(radioToastTime_>2.f && station.station!=song.station && radioToast_.station==station.station &&
+            radioToast_.track==station.track,
+            "Changing the radio channel did not show the station and song");
+        render(1.f/60.f,{},false);
+        renderer_.screenshot(out/"radio-toast.ppm");
+        updateMusic(toggleRadio);
+        require(!menu_.radioOn && radioToast_.station=="Radio off","T did not turn the radio off");
+        updateMusic(toggleRadio);
+        const auto saved=menu_.audio.radio;
+        menu_.audio.radio=1u;
+        show(Screen::Audio);
+        act({2,-1});
+        show(Screen::Race);
+        updateMusic(toggleRadio);
+        updateMusic(addSong);
+        updateMusic(changeStation);
+        const auto muted=audio_.radioInfo();
+        require(menu_.audio.radio==0u && menu_.radioOn && radioToastTime_==0.f &&
+            station.station==muted.station && station.track==muted.track,
+            "Radio shortcuts remained active or power was lost with radio volume at zero");
+        menu_.audio.radio=saved;
+        syncAudioSettings();
+        savePrefs();
+        std::cout<<"Radio controls, saved power, toasts and zero-volume lockout verified\n";
+    }
+
+    setMap(true);
+    const auto mapCapture=key(vl::sdl::key::f12,true,true);
+    require(!mapCapture.screenshot,"F12 tried to capture the map menu");
+    render(1.f/60.f,mapCapture,false);
+    renderer_.screenshot(out/"beltway-map.ppm");
+    {
+        const auto division=performanceClass(activeModel_,activeTune_);
+        const auto& places=layout_.waypoints();
+        const auto allowed=std::ranges::find_if(places,[&](const Waypoint& place) {
+            return place.event && raceAllows(*place.event,division);
+        });
+        const auto excluded=std::ranges::find_if(places,[&](const Waypoint& place) {
+            return place.event && !raceAllows(*place.event,division);
+        });
+        const auto ramp=std::ranges::find_if(places,[](const Waypoint& place) { return place.ramp; });
+        require(allowed!=places.end() && excluded!=places.end() && ramp!=places.end(),
+            "The map filter fixture needs eligible and ineligible events and a legacy ramp waypoint");
+        const int excludedIndex=int(excluded-places.begin()), rampIndex=int(ramp-places.begin());
+        const auto position=race_->racers.front().vehicle.state.position;
+        Input choose;
+        choose.ui.accept=true;
+        mapFocus_=excludedIndex;
+        render(1.f/60.f,choose,false);
+        require(navigation_.target() && navigation_.target()->event==excluded->event,
+            "All Events did not list an event outside the car's class");
+        render(1.f/60.f,key(vl::sdl::key::tab,true,true),false);
+        require(mapView_.matchingEventsOnly && mapFocus_!=excludedIndex && navigation_.target() &&
+            navigation_.target()->event==excluded->event,
+            "The class filter displayed an incompatible event or reset the existing route");
+        render(1.f/60.f,key(sdl::keyF,true,true),false);
+        require(mapOpen_ && rf::distance(race_->racers.front().vehicle.state.position,position)<.01f,
+            "Fast Travel still selected the filtered event");
+        mapFocus_=int(allowed-places.begin());
+        render(1.f/60.f,choose,false);
+        require(navigation_.target() && navigation_.target()->event==allowed->event,
+            "The class filter prevented routing to an eligible event");
+        renderer_.screenshot(out/"map-class-filter.ppm");
+        navigation_.select(cityLayout(),position,*ramp);
+        setMap(false);
+        setMap(true);
+        mapFocus_=rampIndex;
+        render(1.f/60.f,{},false);
+        require(mapView_.matchingEventsOnly && mapFocus_!=rampIndex && navigation_.target() && navigation_.target()->ramp,
+            "The map exposed a legacy ramp entry or lost its saved route");
+        Input allEvents;
+        allEvents.ui={.x=1049.f,.y=147.f,.click=true};
+        mapFocus_=rampIndex;
+        render(1.f/60.f,allEvents,false);
+        require(!mapView_.matchingEventsOnly && mapFocus_!=rampIndex && navigation_.target() && navigation_.target()->ramp,
+            "All Events did not restore the map filter or displayed a legacy ramp entry");
+        render(1.f/60.f,key(sdl::keyDelete,true,true),false);
+        require(!navigation_.target(),"A hidden ramp route could not be cleared");
+        std::cout<<"Map class filter, raw waypoint IDs and hidden ramp routes verified\n";
+    }
+    {
+        auto& car=race_->racers.front().vehicle;
+        const auto originalPosition=car.state.position;
+        render(1.f/60.f,key(sdl::keyF,true,true),false);
+        require(mapOpen_ && rf::distance(car.state.position,originalPosition)<.01f,
+            "Fast Travel moved a car with no selected event");
+        const auto& places=layout_.waypoints();
+        auto select=[&](Venue venue) {
+            const auto place=std::find_if(places.begin(),places.end(),[&](const Waypoint& p) { return p.event==venue; });
+            require(place!=places.end(),"The event is missing from the map");
+            mapFocus_=int(place-places.begin());
+            Input input;
+            input.ui.accept=true;
+            render(1.f/60.f,input,false);
+            require(mapOpen_ && navigation_.target() && navigation_.target()->event==venue,
+                "Selecting a map event did not set the waypoint");
+        };
+        car.fuel=17.f;
+        car.damage.body=.21f;
+        select(Venue::QuarterMile);
+        renderer_.screenshot(out/"map-fast-travel.ppm");
+        Input click;
+        click.ui.click=true;
+        click.ui.x=1033.f;
+        click.ui.y=616.f;
+        render(1.f/60.f,click,false);
+        const auto arrived=[&](Venue venue) {
+            const auto& arrival=layout_.event(venue);
+            const auto& player=race_->racers.front().vehicle;
+            return race_->freeDrive() && !mapOpen_ && !navigation_.target() &&
+                rf::flatDistance(player.state.position,arrival.position)<.02f &&
+                rf::dot(rf::transformVector(player.pose(1.f),{0,0,1}),arrival.forward)>.99f &&
+                player.speed==0.f && player.fuel==17.f && player.damage.body==.21f;
+        };
+        require(arrived(Venue::QuarterMile),"Fast Travel button failed to preserve the city car at the event");
+        setMap(true);
+        select(Venue::HalfMile);
+        render(1.f/60.f,key(sdl::keyF,true,true),false);
+        require(arrived(Venue::HalfMile),"F did not travel to the selected event");
+        loadSession(false);
+        require(arrived(Venue::HalfMile),"Continue did not restore the fast-traveled car");
+    }
+    Input enter;
+    enter.ui.accept=true;
+    for (Facility facility:{Facility::MotorExchange,Facility::SelectMotors,Facility::GrandTouring,Facility::Signature}) {
+        const auto& site=city.facility(facility);
+        race_->racers.front().vehicle.place(race_->world(),site.stall(),site.outward);
+        tick(1.f/60.f,enter);
+        require(screen_==Screen::Dealer && showroom_==facility && !showroomCars_.empty(),
+                "Dealer could not open from its entrance");
+        const auto first=showroomCar();
+        act({0,1});
+        require(showroomCars_.size()==1u || showroomCar()!=first,"Dealer preview did not change model");
+        for (int frame=0;frame<9;++frame) render(1.f/60.f,{},false);
+        renderer_.screenshot(out/("showroom-"+std::to_string(unsigned(site.tier()))+".ppm"));
+        goBack();
+    }
+    const auto& denied=layout_.event(Venue::HalfMile);
+    race_->racers.front().vehicle.place(race_->world(),denied.position,denied.forward);
+    tick(1.f/60.f,enter);
+    require(race_->openWorld() && fuelNoticeTime_>0.f,"A Street car entered a Pro/Elite event");
+    const auto& allowed=layout_.event(Venue::QuarterMile);
+    auto& cityCar=race_->racers.front().vehicle;
+    cityCar.place(race_->world(),allowed.position,allowed.forward);
+    cityCar.fuel=17.f;
+    cityCar.damage.body=.21f;
+    cityCar.damage.tires[2]=.32f;
+    tick(1.f/60.f,enter);
+    require(!race_->openWorld() && race_->track.venue()==Venue::QuarterMile &&
+        race_->racers.front().vehicle.fuel==17.f && race_->racers.front().vehicle.damage.body==.21f,
+        "Entering a race discarded the city car condition");
+    for (int i=0;i<485;++i) race_->tick(1.f/120.f,{});
+    auto& player=race_->racers.front();
+    player.progress.finish=race_->elapsed();
+    player.progress.best=race_->elapsed();
+    player.vehicle.fuel=15.f;
+    player.vehicle.damage.body=.37f;
+    const auto elapsed=race_->elapsed();
+    tick(1.f/60.f,enter);
+    const auto classified=race_->classified();
+    require(screen_==Screen::Results && race_->elapsed()==elapsed &&
+        std::count(classified.begin(),classified.end(),true)==1,
+        "Enter advanced opponents instead of opening results immediately");
+    loadSession(false);
+    require(race_->openWorld() && race_->racers.front().vehicle.fuel==15.f &&
+        race_->racers.front().vehicle.damage.body==.37f && race_->racers.front().vehicle.damage.tires[2]>=.32f,
+        "Continue discarded the finish-line condition");
+    std::cout<<"Beltway walls, daytime signs and nighttime spotlights, Custom graphics, C look-back, F12, fast travel, showrooms and race return verified\n";
+}
+
+} // namespace relay::app

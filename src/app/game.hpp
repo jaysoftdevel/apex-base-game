@@ -1,0 +1,202 @@
+#pragma once
+
+#include "audio.hpp"
+#include "city_benchmark.hpp"
+#include "driving_condition.hpp"
+#include "input.hpp"
+#include "preferences.hpp"
+#include "supersample_guard.hpp"
+
+#include <chrono>
+#include <jsd/game_shell.hpp>
+#include <jsd/timing.hpp>
+#include <random>
+
+namespace relay::app {
+
+using Clock=std::chrono::steady_clock;
+
+unsigned cycle(unsigned value,int direction,unsigned count);
+class PerformanceTrace;
+class LoadingScreen;
+class CityPreload;
+struct FramePhases;
+
+class Game {
+public:
+    Game(rf::Platform&,gfx::Renderer&,RacingAudio&,Interface&,std::filesystem::path data,Preferences);
+    ~Game();
+    bool frame(double seconds,const Input& input);
+    void startInteractive(PerformanceTrace*,LoadingScreen&);
+    void showOpening(LoadingScreen*,const std::filesystem::path& capture={});
+    bool drivingView() const { return screen_==Screen::Race && !mapOpen_; }
+    bool mapOpen() const { return mapOpen_; }
+    bool canOrbit() const {
+        return (screen_==Screen::Title || screen_==Screen::Garage || screen_==Screen::Tuning ||
+            screen_==Screen::Career || screen_==Screen::Repair || screen_==Screen::Dealer ||
+            screen_==Screen::PaintShop ||
+            (race_ && drivingView()));
+    }
+    void capture(const std::filesystem::path& out);
+    void captureBenchmark(const std::filesystem::path& out);
+    void captureBenchmarkSuite(const std::filesystem::path& out);
+    void captureRenderProfile(const std::filesystem::path& out);
+    void captureWorkshop(const std::filesystem::path& out);
+    void captureCar(const std::filesystem::path& out, CarClass model);
+    void captureCareer(const std::filesystem::path& out);
+    void verifySession();
+    void verifyCityUpdate(const std::filesystem::path&);
+private:
+    void show(Screen next);
+    void setMap(bool open);
+    void fastTravelToEvent(Venue);
+    void act(Choice);
+    void goBack();
+    void actGraphics(Choice);
+    void setGraphics();
+    void syncAudioSettings();
+    void toggleFullscreen();
+    void toggleVSync();
+    void toggleFps();
+    void toggleTransmission();
+#ifndef _WIN32
+    void cycleResolution(int);
+    void applyResolution();
+#endif
+    bool resetCar();
+    void beginBenchmark();
+    void startBenchmark();
+    void prepareBenchmarkLevel();
+    void renderBenchmark(std::ostream* trace=nullptr);
+    void endBenchmark(bool cancelled);
+    void restoreBenchmark(Screen);
+    void startBenchmarkSuite(const std::filesystem::path& out={});
+    void prepareBenchmarkPass();
+    bool renderBenchmarkPass();
+    void presentBenchmark(float progress,const BenchmarkReadout&,unsigned frames);
+    bool finishBenchmarkSuite(std::string_view outcome,bool completed);
+    void startRace(Venue,CarClass,Tune,bool tournament,bool freeDrive=false,bool worldEvent=false,
+        std::optional<RaceRules> rules=std::nullopt);
+    void startOpenWorld(std::optional<Venue> after=std::nullopt);
+    void saveOpenPosition();
+    void beginDriving(Venue,CarClass,Tune);
+    void enterGarage(const GarageSite&);
+    void leaveGarage();
+    void openPaintShop(Screen returnTo);
+    void enterDealer(Facility);
+    void selectDealerCar();
+    CarClass showroomCar() const { return showroomCars_.at(showroomSelection_); }
+    void enterCareer();
+    enum class StartMode { Career, City, Championship };
+    void chooseDifficulty(StartMode);
+    StartMode startMode_=StartMode::Career;
+    void careerHub(bool leave=false);
+    void startCareerWorld(std::optional<std::pair<V3,V3>> spawn=std::nullopt, std::optional<Facility> destination=std::nullopt);
+    void chooseCareerEvent(std::optional<Venue> venue=std::nullopt);
+    void startCareerRace();
+    void recordCareerCar();
+    void refuel(const FuelSite&);
+    void saveCareer();
+    WorkshopProgress& performanceParts();
+    BodyProgress& bodyPartsForCar();
+    void openRepair(bool towing,const GarageSite* site=nullptr);
+    void confirmTow();
+    void repairCar(Service);
+    void recordPlayerFinish();
+    void complete();
+    void tickResults(float dt);
+    void tick(float dt,const Input&);
+    gfx::Camera render(float dt,const Input&,bool present=true,FramePhases* timing=nullptr,bool streamCity=false);
+    void updateSupersampling();
+    void saveScreenshot();
+    bool workshopRadio() const {
+        return screen_==Screen::Garage || screen_==Screen::Tuning ||
+            screen_==Screen::PaintShop || screen_==Screen::Repair || screen_==Screen::Dealer;
+    }
+    void updateMusic(const Input&);
+    enum class SessionKind { City, Race, Career, Championship, CityReturn };
+    void refreshSaveActions();
+    bool saveSession(bool manual);
+    void loadSession(bool manual);
+    void savePrefs() const;
+    void saveSeries();
+    void prepareCity(std::optional<V3> start={});
+    void preloadMenuCity();
+    rf::Platform& platform_;
+    gfx::Renderer& renderer_;
+    const std::filesystem::path persistence_;
+    const OpenWorld layout_;
+    Scene scene_;
+    Interface& ui_;
+    RacingAudio& audio_;
+    MenuState menu_;
+    PerformanceTrace* performanceTrace_{};
+    LoadingScreen* loadingScreen_{};
+    std::unique_ptr<CityPreload> cityPreload_;
+    V3 preloadOrigin_{};
+    Clock::time_point preloadAfter_{};
+    SupersampleGuard supersampling_;
+    bool interactiveTuning_{},guardSupersampling_{};
+    std::array<Tune,carCount> garageTuning_{};
+    std::array<WorkshopProgress,carCount> workshop_{};
+    std::array<BodyProgress,carCount> body_{};
+    Career career_;
+    Facility showroom_=Facility::MotorExchange;
+    std::vector<CarClass> showroomCars_;
+    unsigned showroomSelection_{};
+    bool careerSaveReady_{},careerSaveBlocked_{},towPending_{};
+    bool newChampionshipChosen_{};
+    std::pair<CarClass,Tune> sandboxSetup_{};
+    RaceRules careerRules_{PerformanceClass::Street,DriverSkill::Skilled};
+    std::optional<RaceRules> activeRules_;
+    Screen eventReturn_=Screen::Career,repairReturn_=Screen::Race,paintReturn_=Screen::Garage;
+    unsigned paintSelection_{};
+    const GarageSite* activeWorkshop_{};
+    const GarageSite* activeRepair_{};
+    std::optional<std::pair<V3,V3>> careerPosition_;
+    float careerTrip_{},careerSaveTime_{};
+    Championship championship_;
+    RaceRecords records_;
+    std::optional<RaceEventKey> activeEvent_;
+    std::optional<RecordedRun> recordedFinish_;
+    bool recordsSaveBlocked_{};
+    std::string recordsNotice_;
+    float screenshotToastTime_{},radioToastTime_{};
+    RadioInfo radioToast_;
+    std::unique_ptr<Race> race_;
+    std::optional<std::pair<V3,V3>> lastOpenPosition_;
+    std::array<std::optional<DrivingCondition>,carCount> openCondition_{};
+    std::optional<DrivingCondition> finishCondition_;
+    Navigation navigation_;
+    RaceEffects effects_, benchmarkEffects_;
+    std::unique_ptr<CityBenchmark> benchmark_;
+    std::optional<BenchmarkReport> benchmarkSuite_;
+    std::optional<BenchmarkTelemetry> benchmarkTelemetry_;
+    std::array<BenchmarkSamples,benchmarkLights.size()> benchmarkSamples_;
+    jsd::FrameRateCounter frameRate_;
+    BenchmarkSearch benchmarkSearch_;
+    DisplaySize benchmarkSize_;
+    std::string benchmarkTitle_;
+    unsigned benchmarkLight_{},benchmarkFrame_{};
+    bool benchmarkSync_{};
+    jsd::FixedStep step_{1./120.,16};
+    WorldWeather weather_{std::random_device{}()};
+    Screen screen_=Screen::Title, subReturn_=Screen::Title, garageReturn_=Screen::Title;
+    CameraView view_=CameraView::Chase;
+    CarClass activeModel_=productionCar;
+    Venue activeVenue_=Venue::Westbank;
+    Tune activeTune_{};
+    bool quit_{}, mapOpen_{};
+    static constexpr std::array resultShotLength_{3.2f,4.2f,3.9f,3.7f};
+    unsigned resultShot_{};
+    float resultShotTime_{}, roadsideStation_{};
+    int focus_{}, mapFocus_{}, previousCountdown_=4;
+    TuningState tuning_;
+    MapView mapView_;
+    float time_{}, reverseHold_{}, resetNotice_{}, fuelNoticeTime_{};
+    std::string fuelNotice_;
+    bool reverseRequiresRelease_{},waterReset_{},lightsOn_=true;
+    std::vector<RaceImpact> impacts_;
+};
+
+} // namespace relay::app

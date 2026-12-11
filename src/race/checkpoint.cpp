@@ -1,0 +1,189 @@
+#include "race.hpp"
+#include "paint_finishes.hpp"
+#include "legacy_vehicle_limits.hpp"
+
+#include <jsd/project.hpp>
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <stdexcept>
+#include <fstream>
+#include <map>
+#include <numeric>
+#include <tuple>
+#include <utility>
+#include "race/timing.hpp"
+
+namespace relay {
+
+using namespace race_detail;
+
+namespace {
+std::ostream& writeVector(std::ostream& out,V3 value) {
+    return out<<value.x<<' '<<value.y<<' '<<value.z<<' ';
+}
+void readVector(std::istream& in,V3& value) {
+    in>>value.x>>value.y>>value.z;
+}
+bool within(float value,float lower,float upper) {
+    return std::isfinite(value) && value>=lower && value<=upper;
+}
+bool saneVector(V3 value,float limit) {
+    return within(value.x,-limit,limit) && within(value.y,-limit,limit) && within(value.z,-limit,limit);
+}
+}
+void Race::writeCheckpoint(std::ostream& out) const {
+    out<<racers.size()<<' '<<countdown_<<' '<<elapsed_<<' '<<afterPlayer_<<' '<<waterRecoveries_<<'\n';
+    for (const auto& racer:racers) {
+        const auto& v=racer.vehicle;
+        const auto& p=racer.progress;
+        out<<unsigned(v.model)<<' '<<v.fuel<<' '<<v.gear<<' '<<v.rpm<<' '<<v.steering<<' '<<v.tireHeat
+           <<' '<<v.nitrousKg<<' '<<v.bodyDirt<<' '<<v.bodyWetness<<' ';
+        for (auto option:v.bodyStyle.options) out<<unsigned(option)<<' ';
+        out<<unsigned(v.bodyStyle.paint)<<' ';
+        writeVector(out,v.state.position);
+        writeVector(out,v.state.velocity);
+        writeVector(out,v.state.angularVelocity);
+        const auto q=v.state.rotation;
+        out<<q.x<<' '<<q.y<<' '<<q.z<<' '<<q.w<<'\n';
+        for (const auto& wheel:v.wheels)
+            out<<wheel.omega<<' '<<wheel.angle<<' '<<wheel.steer<<' '<<wheel.temperature<<' '<<wheel.brakeHeat<<' '<<wheel.soil<<' ';
+        out<<'\n';
+        out<<p.passed<<' '<<p.distance<<' '<<p.lapStart<<' '<<p.best<<' '<<p.lastLap<<' '<<p.finish<<' '<<p.retired<<' ';
+        writeVector(out,p.previous)<<'\n';
+        out<<racer.recoveries<<' '<<racer.consecutiveRescues<<' '<<racer.lastRescueAt<<' '
+           <<racer.steerMemory<<' '<<racer.advanceMark<<' '<<racer.withoutProgress<<' '<<racer.caution<<'\n';
+        writeWear(out,v.damage);
+        out<<'\n';
+    }
+    if (racers.size()>1u) {
+        out<<"RIVAL_TIMING\n";
+        for (const auto& passage:std::span(passages_).first(racers.size())) {
+            out<<passage.distance<<' '<<passage.time<<' '<<passage.marks.size();
+            for (float time:passage.marks) out<<' '<<time;
+            out<<'\n';
+        }
+    }
+    out<<"PART_FINISHES\n";
+    for (const auto& racer:racers) writePartFinishes(out,racer.vehicle.bodyStyle)<<'\n';
+}
+unsigned checkpointCarSlots(RaceCheckpoint format) {
+    if (format>=RaceCheckpoint::Mustang && format<=currentRaceCheckpoint)
+        return std::min(carCount,unsigned(format)-unsigned(RaceCheckpoint::Mustang)+1u-
+            unsigned(unsigned(format)>=superchargerCheckpointVersion)-unsigned(unsigned(format)>=paintCheckpointVersion)-
+            unsigned(unsigned(format)>=partFinishCheckpointVersion));
+    return retiredCarCount;
+}
+
+void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFleet) {
+    const auto invalid=[] { throw std::runtime_error("Invalid race checkpoint"); };
+    const bool previousRoster=format<RaceCheckpoint::Mustang;
+    const bool earliest=format==RaceCheckpoint::LegacyRoster;
+    std::size_t count{};
+    if (!(in>>count>>countdown_>>elapsed_>>afterPlayer_>>waterRecoveries_) || count!=racers.size() ||
+        !within(countdown_,0.f,3.65f) || !std::isfinite(elapsed_) || elapsed_<0 || elapsed_>1e8 ||
+        !within(afterPlayer_,0.f,float(elapsed_))) invalid();
+    const float maxDistance=track.length()*float(laps_+2u)+100.f;
+    for (auto& racer:racers) {
+        auto& v=racer.vehicle;
+        auto& p=racer.progress;
+        unsigned model{};
+        const auto sourceSlots=earliest?earlyCheckpointRide.size():priorCheckpointRide.size();
+        if (!(in>>model) || model>=(previousRoster?sourceSlots:checkpointCarSlots(format))) invalid();
+        const bool changedModel=!previousRoster && model!=unsigned(v.model);
+        if (changedModel && !migrateFleet) invalid();
+        const auto& spec=v.spec();
+        const auto& source=changedModel?carSpec(CarClass(model)):spec;
+        if (!(in>>v.fuel>>v.gear>>v.rpm>>v.steering>>v.tireHeat>>v.nitrousKg>>v.bodyDirt>>v.bodyWetness) ||
+            !within(v.fuel,0.f,(previousRoster?150.f:source.tank)) || v.gear < -1 || v.gear>(previousRoster?9:source.gearCount) ||
+            !within(v.rpm,0.f,previousRoster?19500.f:source.redline*2.f) || !within(v.steering,-2.f,2.f) || !within(v.tireHeat,0.f,5.f) ||
+            !within(v.nitrousKg,0.f,previousRoster || changedModel?20.f:v.setup.nitrousCapacity+.001f) || !within(v.bodyDirt,0.f,1.f) ||
+            !within(v.bodyWetness,0.f,1.f)) invalid();
+        for (auto& option:v.bodyStyle.options) {
+            unsigned index{};
+            if (!(in>>index) || index>=bodyOptionCount) invalid();
+            option=static_cast<unsigned char>(index);
+        }
+        v.bodyStyle.paint=0;
+        v.bodyStyle.finishes={};
+        if (unsigned(format)>=paintCheckpointVersion) {
+            unsigned paint{};
+            if (!(in>>paint) || paint>=paintFinishes.size()) invalid();
+            v.bodyStyle.paint=static_cast<unsigned char>(paint);
+        }
+        jsd::BodyState state;
+        readVector(in,state.position);
+        readVector(in,state.velocity);
+        readVector(in,state.angularVelocity);
+        auto& q=state.rotation;
+        in>>q.x>>q.y>>q.z>>q.w;
+        if (!in || !saneVector(state.position,10000.f) || !saneVector(state.velocity,500.f) ||
+            !saneVector(state.angularVelocity,100.f) || !within(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w,.98f,1.02f)) invalid();
+        for (auto& wheel:v.wheels) {
+            if (!(in>>wheel.omega>>wheel.angle>>wheel.steer>>wheel.temperature>>wheel.brakeHeat>>wheel.soil) ||
+                !within(wheel.omega,-20000.f,20000.f) || !within(wheel.angle,-1e8f,1e8f) || !within(wheel.steer,-2.f,2.f) ||
+                !within(wheel.temperature,0.f,5.f) || !within(wheel.brakeHeat,0.f,5.f) || !within(wheel.soil,0.f,1.f)) invalid();
+        }
+        in>>p.passed>>p.distance>>p.lapStart>>p.best>>p.lastLap>>p.finish>>p.retired;
+        readVector(in,p.previous);
+        if (!in || p.passed < 0 || p.passed>(track.gateCount()*int(laps_+1u)+1) || !within(p.distance,-maxDistance,maxDistance) ||
+            !within(p.lapStart,0.f,float(elapsed_)) || !within(p.best,0.f,float(elapsed_)) ||
+            !within(p.lastLap,0.f,float(elapsed_)) || !within(p.finish,0.f,float(elapsed_)) || !saneVector(p.previous,10000.f)) invalid();
+        if (!(in>>racer.recoveries>>racer.consecutiveRescues>>racer.lastRescueAt>>racer.steerMemory>>racer.advanceMark
+                >>racer.withoutProgress>>racer.caution) || !within(racer.lastRescueAt,-1e8f,1e8f) ||
+            !within(racer.steerMemory,-2.f,2.f) || !within(racer.advanceMark,-maxDistance,maxDistance) ||
+            !within(racer.withoutProgress,0.f,1e8f) || !within(racer.caution,0.f,1e8f)) invalid();
+        readWear(in,v.damage);
+        if (changedModel) {
+            state.position.y+=spec.ride-source.ride;
+            v.fuel=v.fuel/source.tank*spec.tank;
+            v.gear=std::min(v.gear,spec.gearCount);
+            const auto rpmFraction=rf::clamp((v.rpm-source.idle)/(source.redline-source.idle));
+            v.rpm=spec.idle+(spec.redline-spec.idle)*rpmFraction;
+            v.nitrousKg=std::min(v.nitrousKg,v.setup.nitrousCapacity);
+        }
+        if (previousRoster) {
+            state.position.y+=spec.ride-(earliest?earlyCheckpointRide[model]:priorCheckpointRide[model]);
+            v.fuel=std::min(v.fuel,spec.tank);
+            v.gear=std::min(v.gear,spec.gearCount);
+            v.rpm=rf::clamp(v.rpm,spec.idle,spec.redline);
+            v.nitrousKg=0;
+            v.bodyStyle={};
+        }
+        if (previousRoster || changedModel) {
+            v.damage.detached=0;
+            v.damage.hoodLost=v.damage.wingLost=false;
+            v.damage.scarCount=0;
+        }
+        p.projection=track.project(state.position);
+        v.restoreMotion(world_,state);
+    }
+    passages_={};
+    if (format>=RaceCheckpoint::RivalTiming && racers.size()>1u) {
+        std::string tag;
+        if (!(in>>tag) || tag!="RIVAL_TIMING") invalid();
+        const float total=track.length()*float(laps_);
+        const auto maxMarks=std::size_t(total/timingSpacing)+1u;
+        for (auto& passage:std::span(passages_).first(racers.size())) {
+            std::size_t marks{};
+            if (!(in>>passage.distance>>passage.time>>marks) || marks>maxMarks ||
+                (passage.distance!=missedPassage && !within(passage.distance,0.f,total)) ||
+                !within(passage.time,0.f,elapsed())) invalid();
+            passage.marks.resize(marks);
+            float previous=0.f;
+            for (auto& time:passage.marks) {
+                if (!(in>>time) || (time!=missedPassage && !within(time,previous,elapsed()))) invalid();
+                if (time!=missedPassage) previous=time;
+            }
+        }
+    }
+    if (unsigned(format)>=partFinishCheckpointVersion) {
+        std::string tag;
+        if (!(in>>tag) || tag!="PART_FINISHES") invalid();
+        for (auto& racer:racers) if (!readPartFinishes(in,racer.vehicle.bodyStyle)) invalid();
+    }
+    if (migrateFleet)
+        for (auto& racer:racers) racer.vehicle.bodyStyle.retainPaint();
+}
+
+} // namespace relay

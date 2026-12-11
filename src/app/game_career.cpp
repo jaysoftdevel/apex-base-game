@@ -1,0 +1,270 @@
+#include "game.hpp"
+#include <cstdio>
+#include <iostream>
+
+namespace relay::app {
+
+void Game::enterGarage(const GarageSite& site) {
+    activeWorkshop_=&site;
+    const bool bodyShop=site.kind==Facility::BodyWorks;
+    menu_.model=activeModel_;
+    menu_.tune=activeTune_;
+    performanceParts().includeInstalled(menu_.model,menu_.tune);
+    menu_.status.clear();
+    menu_.driveInGarage=true;
+    garageReturn_=Screen::Race;
+    if (bodyShop) openPaintShop(Screen::Race);
+    else show(Screen::Garage);
+}
+void Game::enterDealer(Facility facility) {
+    showroomCars_=dealerStock(cityLayout().facility(facility).tier());
+    if (showroomCars_.empty()) {
+        fuelNotice_="No cars are available at this showroom.";
+        fuelNoticeTime_=3.8f;
+        return;
+    }
+    recordCareerCar();
+    saveOpenPosition();
+    showroom_=facility;
+    const auto current=std::ranges::find(showroomCars_,menu_.model);
+    showroomSelection_=current==showroomCars_.end()?0u:unsigned(current-showroomCars_.begin());
+    menu_.status.clear();
+    show(Screen::Dealer);
+}
+void Game::selectDealerCar() {
+    const auto model=showroomCar();
+    const auto& site=cityLayout().facility(showroom_);
+    const auto launch=std::pair{site.stall(),site.outward};
+    if (menu_.careerMode) {
+        if (!career_.purchase(model)) {
+            menu_.status="Insufficient funds for this car.";
+            return;
+        }
+        careerPosition_=launch;
+        startCareerWorld(launch);
+        saveCareer();
+    } else {
+        menu_.model=model;
+        menu_.tune=garageTuning_[unsigned(model)];
+        lastOpenPosition_=launch;
+        startOpenWorld();
+        savePrefs();
+    }
+    saveSession(false);
+}
+void Game::leaveGarage() {
+    const auto& garage=*activeWorkshop_;
+    auto& player=race_->racers.front().vehicle;
+    activeTune_=menu_.tune;
+    player.applyTune(activeTune_);
+    player.bodyStyle=bodyPartsForCar().installed;
+    player.place(race_->world(),garage.stall(),garage.outward);
+    race_->racers.front().progress.relocate(race_->track,player.state.position);
+    reverseHold_=0.f;
+    reverseRequiresRelease_=false;
+    resetNotice_=fuelNoticeTime_=0.f;
+    effects_.resetPlayerTrail();
+    menu_.driveInGarage=false;
+    activeWorkshop_=nullptr;
+    if (menu_.careerMode) {
+        career_.car().tune=activeTune_;
+        recordCareerCar();
+        saveCareer();
+    }
+    show(Screen::Race);
+}
+WorkshopProgress& Game::performanceParts() {
+    return menu_.careerMode?career_.car().workshop:workshop_[unsigned(menu_.model)];
+}
+BodyProgress& Game::bodyPartsForCar() {
+    return menu_.careerMode?career_.car().body:body_[unsigned(menu_.model)];
+}
+void Game::recordCareerCar() {
+    if (menu_.careerMode && screen_!=Screen::Results && race_ && race_->racers.front().vehicle.model==career_.active()) {
+        career_.car().record(race_->racers.front().vehicle);
+        if (finishCondition_ && !race_->freeDrive()) {
+            auto& owned=career_.car();
+            owned.wear=finishCondition_->wear;
+            owned.fuel=finishCondition_->fuel;
+            owned.nitrous=finishCondition_->nitrous;
+        }
+        if (race_->openWorld()) {
+            const auto& player=race_->racers.front().vehicle;
+            if (const auto* site=cityLayout().parkedGarage(player.state.position))
+                careerPosition_={{site->stall(),site->outward}};
+            else careerPosition_=layout_.recoveryPoint(player.state.position,
+                rf::transformVector(player.pose(1.f),{0,0,1}));
+        }
+    }
+}
+void Game::refuel(const FuelSite& site) {
+    auto& player=race_->racers.front().vehicle;
+    const bool electric=player.spec().electric;
+    const float room=player.spec().tank-player.fuel;
+    fuelNoticeTime_=3.8f;
+    if (room<=.025f) {
+        fuelNotice_=electric?"BATTERY FULL":"TANK FULL";
+        return;
+    }
+    const auto purchase=quoteFuel(room,electric?chargingCentsPerKwh:site.centsPerLitre,
+        menu_.careerMode?career_.funds():std::numeric_limits<uint64_t>::max());
+    if (purchase.litres<=0.f || (menu_.careerMode && !career_.spend(purchase.cost))) {
+        fuelNotice_=electric?"NOT ENOUGH CASH TO CHARGE":"NOT ENOUGH CASH FOR FUEL";
+        return;
+    }
+    player.fuel=std::min(player.spec().tank,player.fuel+purchase.litres);
+    const float quantity=electric?purchase.litres:units::fuel(purchase.litres,menu_.units);
+    char display[24];
+    std::snprintf(display,sizeof(display),"%.1f",double(quantity));
+    fuelNotice_=std::string("ADDED ")+display+(electric?" kWh":units::fuelSuffix(menu_.units))+"  /  $"+std::to_string(purchase.cost);
+    if (menu_.careerMode) {
+        recordCareerCar();
+        saveCareer();
+    } else {
+        menu_.shopSpend=std::min<uint64_t>(100'000'000u,menu_.shopSpend+purchase.cost);
+        savePrefs();
+    }
+}
+void Game::saveCareer() {
+    if (!careerSaveReady_ || persistence_.empty() || careerSaveBlocked_) return;
+    try {
+        career_.save(persistence_/"career.txt");
+    } catch (const std::exception& error) {
+        std::cerr<<"Apex Relay could not save career.txt: "<<error.what()<<'\n';
+        menu_.status="Career could not be saved. The previous save is still available.";
+    }
+}
+void Game::chooseDifficulty(StartMode mode) {
+    if (mode==StartMode::Championship && championship_.active && championship_.round<roundCount) {
+        menu_.difficulty=championship_.difficulty;
+        show(Screen::Tournament);
+        return;
+    }
+    startMode_=mode;
+    show(Screen::Difficulty);
+    focus_=int(menu_.difficulty);
+}
+void Game::enterCareer() {
+    if (careerSaveBlocked_) {
+        menu_.status="Career save could not be read. Back up career.txt before continuing.";
+        return;
+    }
+    sandboxSetup_={menu_.model,menu_.tune};
+    menu_.careerMode=true;
+    careerSaveReady_=true;
+    careerHub();
+    saveCareer();
+}
+void Game::careerHub(bool leave) {
+    recordCareerCar();
+    saveCareer();
+    race_.reset();
+    navigation_.clear();
+    setMap(false);
+    menu_.driveInGarage=false;
+    if (leave) {
+        saveSession(false);
+        menu_.careerMode=false;
+        std::tie(menu_.model,menu_.tune)=sandboxSetup_;
+        show(Screen::Title);
+        return;
+    }
+    menu_.model=career_.active();
+    menu_.tune=career_.car().tune;
+    show(Screen::Career);
+    saveSession(false);
+}
+void Game::startCareerWorld(std::optional<std::pair<V3,V3>> spawn,std::optional<Facility> destination) {
+    const auto& start=layout_.event(Venue::Westbank);
+    const auto [ground,heading]=spawn.value_or(careerPosition_.value_or(std::pair{start.position,start.forward}));
+    prepareCity(ground);
+    menu_.model=career_.active();
+    menu_.tune=career_.car().tune;
+    race_=std::make_unique<Race>(layout_,menu_.model,menu_.tune,ground,heading);
+    race_->keepPlayerCondition();
+    race_->addObstacles(scene_.cityArt().obstacles);
+    race_->addPromenade(scene_.cityArt().promenade);
+    career_.car().install(race_->racers.front().vehicle);
+    menu_.tournamentRace=menu_.worldReturn=false;
+    beginDriving(layout_.district(ground),menu_.model,menu_.tune);
+    if (destination) navigation_.select(cityLayout(),ground,layout_.facilityWaypoint(*destination));
+}
+void Game::chooseCareerEvent(std::optional<Venue> venue) {
+    recordCareerCar();
+    saveCareer();
+    eventReturn_=venue?Screen::Race:Screen::Career;
+    menu_.venue=venue.value_or(menu_.venue);
+    menu_.model=career_.active();
+    menu_.tune=career_.car().tune;
+    careerRules_={performanceClass(menu_.model,menu_.tune),menu_.difficulty};
+    menu_.status.clear();
+    show(Screen::CareerEvent);
+}
+void Game::startCareerRace() {
+    if (career_.car().disabled() || !career_.licensed(careerRules_.performance) ||
+        !raceAllows(menu_.venue,careerRules_.performance)) return;
+    startRace(menu_.venue,career_.active(),career_.car().tune,false,false,true,careerRules_);
+}
+void Game::openRepair(bool towing,const GarageSite* site) {
+    recordCareerCar();
+    if (site) activeRepair_=site;
+    else if (race_) activeRepair_=&cityLayout().nearestRepair(race_->racers.front().vehicle.state.position);
+    else if (careerPosition_) activeRepair_=&cityLayout().nearestRepair(careerPosition_->first);
+    else activeRepair_=&cityLayout().repairShop();
+    saveCareer();
+    repairReturn_=screen_;
+    towPending_=towing;
+    menu_.status.clear();
+    show(Screen::Repair);
+}
+void Game::confirmTow() {
+    if (menu_.careerMode && !career_.tow()) {
+        menu_.status="You need "+dollars(towCharge)+" to tow a running car.";
+        return;
+    }
+    const auto& site=*activeRepair_;
+    const auto start=std::pair{site.stall(),site.outward};
+    if (menu_.careerMode) {
+        careerPosition_=start;
+        startCareerWorld(start);
+    } else {
+        const auto& player=race_->racers.front().vehicle;
+        const auto wear=player.damage;
+        const float fuel=player.fuel, nitrous=player.nitrousKg;
+        const float dirt=player.bodyDirt, wetness=player.bodyWetness;
+        menu_.model=activeModel_;
+        menu_.tune=activeTune_;
+        lastOpenPosition_=start;
+        startOpenWorld();
+        auto& delivered=race_->racers.front().vehicle;
+        delivered.damage=wear;
+        delivered.fuel=fuel;
+        delivered.nitrousKg=nitrous;
+        delivered.bodyDirt=dirt;
+        delivered.bodyWetness=wetness;
+    }
+    towPending_=false;
+    repairReturn_=Screen::Race;
+    menu_.status="Delivered to "+std::string(site.label());
+    if (menu_.careerMode) saveCareer();
+    show(Screen::Repair);
+}
+void Game::repairCar(Service service) {
+    if (menu_.careerMode) {
+        if (!career_.repair(service)) return;
+        career_.car().install(race_->racers.front().vehicle);
+    } else {
+        auto& player=race_->racers.front().vehicle;
+        OwnedCar condition;
+        condition.tune=activeTune_;
+        condition.body.installed=player.bodyStyle;
+        condition.record(player);
+        condition.service(player.model,service);
+        condition.install(player);
+        if (service==Service::Restore) player.bodyWetness=0.f;
+    }
+    menu_.status=service==Service::Restore?"Repairs complete":"Car ready to drive";
+    if (menu_.careerMode) saveCareer();
+}
+
+} // namespace relay::app

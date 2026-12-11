@@ -1,0 +1,135 @@
+#pragma once
+
+#include "race.hpp"
+
+#include "camera_orbit.hpp"
+#include "driver_art.hpp"
+#include "graphics.hpp"
+#include "occlusion_grid.hpp"
+#include "race_effects.hpp"
+#include "scene/windshield_weather.hpp"
+#include "surface_maps.hpp"
+#include "vehicle_art.hpp"
+#include "world_art.hpp"
+
+namespace relay {
+
+// Keep existing indices stable for saved camera preferences.
+enum class CameraView { Chase, Close, Hood, Cockpit, Bumper, FarChase, Count };
+
+class Scene {
+public:
+    Scene(gfx::Renderer&,const OpenWorld&);
+    ~Scene();
+    void prepare(const LoadingProgress& loading={},std::optional<V3> start={},
+                 std::unique_ptr<CityBuild> preloaded={},V3 preloadOrigin={});
+    void prepareDrivingVehicles(const Race&);
+    void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
+    void streamCity(float dt);
+    std::size_t pendingCityClusters() const { return cityBuild_?cityBuild_->pendingClusters():0; }
+    bool cityReady() const { return bool(city_); }
+    const WorldArt& cityArt() const { return *city_; }
+    gfx::Camera garage(float time,bool title,bool centered=false,
+                       const OrbitInput& input={},float dt=1.f/60.f,const BodyStyle& style={},float rideOffset=0.f,
+                       CarClass model=productionCar,std::optional<Facility> showroom={},
+                       std::optional<WorkshopRoom> workshop={},bool headlights=false,const Damage* wear=nullptr,
+                       const GarageSite* site=nullptr);
+    gfx::Camera race(const Race&,RaceEffects&,CameraView view,float alpha,float dt,const OrbitInput& orbit={},
+                     const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr);
+    VehicleArt& vehicleArt(CarClass);
+    void preparePreviewRoom(WorkshopRoom);
+    void previewGarage(const gfx::Camera&,V3 target,float time,float dt,CarClass=productionCar,
+                       WorkshopRoom=WorkshopRoom::Performance,float headlights=0.f);
+    void cameraCut();
+    float cityCameraSurface(V3 position) const;
+    static constexpr float garageCameraMinimum=.22f;
+    void setGraphics(const GraphicsOptions& options) { options_=options; }
+    void setAspect(float aspect) { aspect_=aspect; }
+    unsigned navigationMarks() const { return drawnNavigation_?navigationArrowCount_:0u; }
+
+private:
+    struct OutdoorLight {
+        const WeatherFrame& weather;
+        float fixtures, streetLamps, sunAltitude;
+        bool planarWater;
+        const Race* race{};
+        float alpha=1.f;
+    };
+    struct CityLighting { float beamPower, beamScattering; };
+    enum class Shot { Garage, Chase, Close, Hood, Orbit, Cockpit };
+    void resetCameraTracking();
+    void primeCityView(const gfx::Camera&);
+    void prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation*);
+    void applyLens(gfx::Camera&,Shot,float dt,float subjectDistance=0.f);
+    CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
+                                const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
+    void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
+    void drawCarLights(const VehicleArt&,const Mat4&,float distance,float headlight,float brake,const Damage&,
+                       bool primary,const CityLighting&,unsigned carIndex,bool reversing=false);
+    void drawIndicators(const VehicleArt&,const Mat4&,float distance,const Damage&,unsigned indicators,
+                        uint64_t objectId,unsigned carIndex,bool primary);
+    void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
+    void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
+    void drawRoute(const Race&,const gfx::Camera&);
+    void drawNavigation(const Navigation&);
+    void drawGarageVehicle(WorldArt&,const gfx::Camera&,const gfx::Environment&,V3 pivot,CarClass,
+                           const VehicleLook&,float rideOffset);
+    gfx::Renderer& renderer_;
+    const OpenWorld& map_;
+    DriverArt drivers_;
+    std::array<std::unique_ptr<VehicleArt>,carCount> vehicles_;
+    bool trafficPrepared_{};
+    GraphicsOptions options_=graphics(GraphicsPreset::Performance);
+    float aspect_=16.f/9.f;
+    std::unique_ptr<CityBuild> cityBuild_;
+    WorldArt* city_{};
+    V3 cityStreamEye_{},cityStreamAhead_{};
+    float cityStreamDelay_{};
+    bool cityViewNeedsPrime_{};
+    std::array<std::unique_ptr<WorldArt>,unsigned(WorkshopRoom::Count)> workshopRooms_;
+    std::array<std::unique_ptr<WorldArt>,unsigned(WorkshopRoom::Count)> siteRooms_;
+    const GarageSite* previewSite_{};
+    void releaseWorldArt(const WorldArt&);
+    std::array<std::unique_ptr<WorldArt>,4> dealerRooms_;
+    WorldArt garage_;
+    std::optional<CarClass> garagePreviewModel_;
+    const WorldArt* garagePreviewRoom_{};
+    unsigned garagePreviewDetail_{};
+    gfx::MeshId markerMesh_{},trafficConeMesh_{};
+    struct EventMarker { gfx::MeshId ring, halo; };
+    std::array<EventMarker,venueCount> eventMarkers_{};
+    gfx::MeshId fuelPad_{}, fuelHalo_{};
+    gfx::MeshId signalLens_{},navigationMesh_{},raceLineMesh_{};
+    gfx::TextureId navigationInk_{},raceLineInk_{};
+    gfx::MeshId pedestrianBody_{},pedestrianHead_{};
+    MeshBuilder navigationMeshData_,raceLineMeshData_;
+    const Navigation* drawnNavigation_{};
+    uint64_t navigationRevision_{};
+    float navigationProgress_{};
+    unsigned navigationArrowCount_{};
+    std::vector<gfx::ParticleSprite> lightSprites_;
+    struct WorldTextureDemand {
+        int edge{};
+        float distance{};
+    };
+    std::vector<WorldTextureDemand> worldTextureDemands_;
+    std::vector<gfx::TextureId> pendingWorldTextures_;
+    struct RoadReadAhead {
+        struct MeshRequest { unsigned batch; float arrival; };
+        std::array<V3,6> points{};
+        std::array<MeshRequest,40> meshes{};
+        V3 heading{};
+        float speed{}, delay{};
+        uint64_t routeRevision{};
+        unsigned meshCount{};
+    } roadReadAhead_;
+    V3 cameraPosition_{},cameraTarget_{},cameraAnchor_{};
+    float focusDistance_{},cameraClearance_=1.f,followSpeed_{},followYaw_{},boostView_{};
+    float nitrousView_{},nitrousLag_{},nitrousPhase_{};
+    scene_detail::WindshieldWeather windshieldWeather_;
+    float garageYaw_{},garagePitch_{};
+    CameraOrbit orbit_,titleOrbit_;
+    bool cut_=true,frontView_{},cockpitOrbit_{};
+};
+
+} // namespace relay

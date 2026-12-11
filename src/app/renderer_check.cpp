@@ -1,0 +1,337 @@
+#include "renderer_check.hpp"
+#include "graphics.hpp"
+
+#include <algorithm>
+#include <array>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace relay::app {
+
+const char* graphicsApiName(const rf::GraphicsDriver& driver) {
+    return driver.path==rf::GraphicsPath::Direct3D12?"Direct3D 12":"OpenGL";
+}
+
+void reportGraphicsSelection(std::ostream& out,const rf::Platform& platform,const rf::GraphicsDriver& driver) {
+    out<<"Driver path "<<rf::graphicsPathName(driver.path)<<'\n'
+       <<"Vendor "<<driver.vendor<<'\n'
+       <<"Rendering "<<(driver.isSoftware()?"software (CPU)":"hardware accelerated")<<'\n';
+    if (!platform.graphicsAttempts().empty())
+        out<<"Unavailable driver paths\n"<<platform.graphicsAttempts()<<'\n';
+}
+
+void reportGraphicsCapabilities(const rf::gfx::Capabilities& caps) {
+    const auto yes=[](bool value) { return value?"yes":"no"; };
+    std::cout<<"Instance stream "<<(caps.instanceStreaming?"enabled":"disabled")<<'\n'
+        <<"Compute shaders "<<yes(caps.computeShaders)<<" | shader storage "<<yes(caps.shaderStorage)
+        <<" | indirect draws "<<yes(caps.indirectDraw)<<'\n'
+        <<"Bindless textures "<<yes(caps.bindlessTextures)<<" | hardware tessellation "<<yes(caps.hardwareTessellation)
+        <<" | anisotropic filtering "<<yes(caps.anisotropicFiltering)<<" | maximum MSAA samples "<<caps.maxSamples<<'\n';
+    if (caps.nativeDirect3D12) {
+        std::cout<<"Shader model "<<(caps.shaderModel>>4)<<'.'<<(caps.shaderModel&0x0fu)
+            <<" | enhanced barriers "<<yes(caps.enhancedBarriers)
+            <<" | variable-rate shading "<<yes(caps.variableRateShading)<<'\n';
+        std::cout<<"Mesh shaders in use "<<yes(caps.meshShaders)
+            <<" | ray tracing in use "<<yes(caps.hardwareRayTracing)<<'\n';
+    }
+}
+
+void reportGraphicsDriver(const rf::Platform& platform, const rf::gfx::Renderer& renderer) {
+    const auto driver=platform.graphicsDriver();
+    std::cout<<graphicsApiName(driver)<<'\n'
+        <<driver.renderer<<'\n'<<driver.version<<'\n';
+    reportGraphicsSelection(std::cout,platform,driver);
+    reportGraphicsCapabilities(renderer.capabilities());
+}
+
+void reportGraphicsAdapters(const rf::Platform* platform) {
+    for (const auto& adapter:rf::Platform::graphicsAdapters(platform)) {
+        std::cout<<"DXGI "<<adapter.name<<(adapter.current?" (active adapter)":"")
+            <<" | PCI "<<std::hex<<std::setfill('0')<<std::setw(4)<<adapter.vendorId<<':'
+            <<std::setw(4)<<adapter.deviceId<<std::dec<<std::setfill(' ')
+            <<" | dedicated memory "<<adapter.dedicatedBytes/(1024u*1024u)<<" MiB"
+            <<" | "<<(adapter.software?"software":"hardware")
+            <<" | native renderer requirements "<<(adapter.supportsD3D12?"met":"unmet");
+        if (const auto level=adapter.d3d12FeatureLevel)
+            std::cout<<" | D3D12 feature level "<<(level>>12)<<'_'<<((level>>8)&0x0fu);
+        if (const auto model=adapter.d3d12ShaderModel) {
+            std::cout<<" | D3D12 shader model "<<(model>>4)<<'.'<<(model&0x0fu)
+                <<" | enhanced barriers "<<(adapter.d3d12EnhancedBarriers?"available":"unavailable");
+        }
+        if (const auto tier=adapter.d3d12ResourceBindingTier)
+            std::cout<<" | resource binding tier "<<tier;
+        std::cout<<'\n';
+    }
+}
+
+void verifyRenderer(rf::Platform& platform) {
+    namespace gfx = rf::gfx;
+#ifdef _WIN32
+    if (platform.graphicsDriver().path!=rf::GraphicsPath::Direct3D12 || platform.graphicsDriver().isSoftware())
+        throw std::runtime_error("Expected a native, hardware-accelerated Direct3D 12 device");
+#endif
+    platform.dimensions();
+    if (platform.width!=320 || platform.height!=180)
+        throw std::runtime_error("The diagnostic drawable did not preserve the requested 320 x 180 size");
+    using relay::GraphicsPreset;
+    const auto minimal=relay::graphics(GraphicsPreset::Minimal).renderer;
+    gfx::ShaderBuildProgress build;
+    gfx::RendererStartup startup;
+    startup.progress=[&](const gfx::ShaderBuildProgress& progress) { build=progress; };
+    gfx::Renderer renderer(platform,minimal,std::move(startup));
+    const bool native=platform.graphicsDriver().path==rf::GraphicsPath::Direct3D12;
+    if (native &&
+        (!renderer.capabilities().nativeDirect3D12 || renderer.capabilities().shaderModel<0x66))
+        throw std::runtime_error("The Direct3D 12 renderer did not expose a Shader Model 6.6 device");
+    if (!build.planned || build.completed!=build.planned)
+        throw std::runtime_error("Shader warm-up did not complete its planned variants");
+    std::cout<<build.completed<<(native?" graphics pipelines":" shader variants")<<" ready at startup ("
+        <<build.compiled<<" compiled, "<<build.cached<<" restored)\n";
+    reportGraphicsDriver(platform,renderer);
+    const auto tier=relay::performanceTier(renderer.capabilities(),platform.graphicsDriver().isSoftware());
+    {
+        using relay::GraphicsField;
+        const auto base=relay::graphics(GraphicsPreset::Minimal);
+        gfx::Capabilities fallback;
+        fallback.maxSamples=1;
+        std::array<bool,unsigned(GraphicsField::Count)> present{};
+        for (const auto& row:relay::graphicsRows()) {
+            auto& seen=present[unsigned(row.field)];
+            if (seen) throw std::runtime_error("A graphics control appears more than once");
+            seen=true;
+        }
+#ifdef _WIN32
+        if (present[unsigned(GraphicsField::Resolution)] || present[unsigned(GraphicsField::ApplyResolution)])
+            throw std::runtime_error("Windows exposes an exclusive resolution override");
+#endif
+        for (unsigned i=unsigned(GraphicsField::Fps)+1; i<unsigned(GraphicsField::Count); ++i) {
+            const auto field=GraphicsField(i);
+            auto custom=base;
+            if (!relay::changeGraphics(field,custom,1) || custom==base ||
+                relay::graphicsValue(field,custom,gfx::resolveSettings(custom.renderer,fallback)).empty() ||
+                relay::matchGraphicsPreset(custom,tier)!=GraphicsPreset::Custom)
+                throw std::runtime_error("Could not adjust graphics parameter "+std::to_string(i));
+        }
+        const auto controls=std::ranges::count(present,true)+1;
+        auto first=GraphicsPreset::Custom;
+        for (const auto expected:relay::graphicsPresets) {
+            first=relay::nextPreset(first,1);
+            if (first!=expected || relay::matchGraphicsPreset(relay::graphics(first,tier),tier)!=first)
+                throw std::runtime_error("Graphics preset matching or cycling failed");
+        }
+        std::cout<<controls<<" graphics options and all four preset matches verified\n";
+    }
+    const auto high=relay::graphics(GraphicsPreset::High).renderer;
+    auto scaledHigh=high;
+    scaledHigh.renderScale=.75f;
+    const auto maximum=relay::graphics(GraphicsPreset::Max).renderer;
+    if (maximum.toneMapper!=gfx::ToneMapper::Filmic || maximum.textureQuality!=gfx::TextureQuality::Ultra ||
+        maximum.reflections!=gfx::Quality::Ultra || high.reflections!=gfx::Quality::High ||
+        high.viewDistance<=800.f || maximum.viewDistance<=high.viewDistance)
+        throw std::runtime_error("High and Max lost their quality settings");
+    const std::array presets{
+        std::pair{"Minimal",minimal},
+        std::pair{"Performance",relay::graphics(GraphicsPreset::Performance,tier).renderer},
+        std::pair{"High",high},
+        std::pair{"High at 75%",scaledHigh},
+        std::pair{"Max",maximum}
+    };
+    std::array<unsigned char,32*32*4> pavement{};
+    for (unsigned y=0;y<32;++y) for (unsigned x=0;x<32;++x) {
+        const auto index=(y*32u+x)*4u;
+        const auto shade=static_cast<unsigned char>(((x/2u+y/2u)%2u)?109:68);
+        pavement[index]=pavement[index+1]=pavement[index+2]=shade;
+        pavement[index+3]=255;
+    }
+    const auto asphalt=renderer.createTexture(32,32,pavement,true);
+    for (const auto& [label,settings]:presets) {
+        const auto report=renderer.setSettings(settings);
+        if (report.effective.viewDistance!=settings.viewDistance)
+            throw std::runtime_error(std::string(label)+" view distance was clamped by the renderer");
+        if (native) {
+            const bool temporal=settings.upscaler==gfx::Upscaler::Temporal && settings.renderScale<1.f;
+            const auto expectedAA=temporal?gfx::AntiAliasing::TAA:
+                settings.antiAliasing==gfx::AntiAliasing::Off?gfx::AntiAliasing::Off:gfx::AntiAliasing::FXAA;
+            if (report.effective.antiAliasing!=expectedAA || report.effective.bloom!=settings.bloom)
+                throw std::runtime_error("A Direct3D 12 preset lost anti-aliasing or HDR bloom");
+        }
+        const auto sampleMesh=renderer.createMesh(gfx::makeBeveledBox(.14f,2));
+        gfx::Draw warm,cool;
+        warm.mesh=cool.mesh=sampleMesh;
+        warm.material.albedo={.79f,.04f,.03f,1.f};
+        cool.material.albedo={.04f,.71f,.06f,1.f};
+        const std::array tiles{gfx::MeshPreview{std::span(&warm,1)},gfx::MeshPreview{std::span(&cool,1)}};
+        const auto atlas=renderer.createMeshPreviews(96,96,{.8f,.55f,1.f},tiles);
+        if (renderer.textureDimensions(atlas)!=std::pair{192,96})
+            throw std::runtime_error("Could not render the mesh preview atlas");
+
+        gfx::Environment studio;
+        studio.ambientIntensity=1.f;
+        const gfx::Camera camera{{0,.1f,-4.f},{0,0,1},48.f,.08f,std::nullopt};
+        renderer.begin(camera,studio);
+        renderer.primitive(gfx::Primitive::Box,{{0,0,0},{1.5f,1.5f,1.5f},.22f},{{.04f,.09f,.7f,1.f}});
+        renderer.render();
+        renderer.waitForGpu();
+        const auto clean=renderer.captureRgba();
+        if (clean.width!=platform.width || clean.height!=platform.height ||
+            clean.rgba.size()!=std::size_t(clean.width)*clean.height*4u)
+            throw std::runtime_error("The renderer did not expose the resolved scene before overlays");
+        renderer.image(atlas,32,104,384,192);
+        renderer.rect(44,115,55,31,{.06f,.12f,.92f,1.f});
+        renderer.end();
+        renderer.validateFrame();
+        renderer.check();
+        if (native && settings.renderScale<1.f) {
+            const auto& stats=renderer.statistics();
+            if (!stats.renderWidth || !stats.renderHeight ||
+                stats.renderWidth>=static_cast<unsigned>(platform.width) ||
+                stats.renderHeight>=static_cast<unsigned>(platform.height))
+                throw std::runtime_error("The Direct3D 12 preset did not use its scaled internal resolution");
+        }
+        if (renderer.settings().effective.antiAliasing==gfx::AntiAliasing::TAA) {
+            const auto& stats=renderer.statistics();
+            const bool temporal=renderer.settings().effective.upscaler==gfx::Upscaler::Temporal;
+            const bool belowNative=stats.renderWidth<stats.outputWidth || stats.renderHeight<stats.outputHeight;
+            if (!stats.temporalHistoryValid ||
+                (temporal && stats.temporalUpscaling!=belowNative) ||
+                (!temporal && stats.spatialUpscaling!=(settings.renderScale<1.f)))
+                throw std::runtime_error("A graphics preset lost a reconstruction pass");
+        }
+        std::ostringstream file;
+        renderer.screenshot(file);
+        const std::string pixels=file.str();
+        const std::size_t bytes=3u*platform.width*platform.height;
+        if (pixels.size()<bytes) throw std::runtime_error("Renderer produced an incomplete frame");
+        const auto dominant=[&](int x,int y,unsigned channel) {
+            const auto at=pixels.size()-bytes+3u*(std::size_t(y*platform.height/720)*platform.width+x*platform.width/1280);
+            const int red=static_cast<unsigned char>(pixels[at+channel]);
+            const int other=std::max(static_cast<unsigned char>(pixels[at+(channel+1)%3]),
+                                     static_cast<unsigned char>(pixels[at+(channel+2)%3]));
+            return red>other+16;
+        };
+        if (!dominant(128,200,0) || !dominant(320,200,1) || !dominant(640,360,2) || !dominant(72,130,2))
+            throw std::runtime_error("The scene, mesh preview, or foreground overlay did not reach the display");
+        if (renderer.statistics().speedEffectsApplied)
+            throw std::runtime_error("Idle speed effects added a post-processing pass");
+        studio.speedEffects={.8f,.8f,.6f,.2f};
+        renderer.begin(camera,studio);
+        renderer.primitive(gfx::Primitive::Box,{{0,0,0},{1.5f,1.5f,1.5f},.22f},{{.04f,.09f,.7f,1.f}});
+        renderer.end();
+        renderer.validateFrame();
+        renderer.check();
+        if (!renderer.statistics().speedEffectsApplied)
+            throw std::runtime_error("Speed effects did not reach the display pipeline");
+
+        studio.speedEffects={};
+        studio.fogDensity=.18f;
+        studio.aerial.extinctionPerMetre=.015f;
+        studio.bloomScale=0.f;
+        renderer.resetHistory(false);
+        gfx::Material paving,paint;
+        paving.albedoTexture=asphalt;
+        paving.roughness=.63f;
+        paving.projection=gfx::TextureProjection::Triplanar;
+        paving.textureScale=.48f;
+        paving.macroVariation=.36f;
+        paving.detail={29.f,.15f,.19f,.22f};
+        paving.wetness=.24f;
+        paint.albedo={.23f,.017f,.012f,1.f};
+        paint.emissive={.68f,.03f,.012f,1.f};
+        paint.castShadow=false;
+        paint.depthBias=2.f;
+        const auto stationary=[&](bool reverse) {
+            renderer.begin(camera,studio);
+            const auto road=[&] {
+                auto chunk=paving;
+                // World-mapped material detail must stay fixed when the mesh batch changes.
+                chunk.surfaceSeed=reverse?812u:119u;
+                renderer.primitive(gfx::Primitive::Box,{{0,0,1},{4.2f,2.7f,.06f},0.f},chunk);
+            };
+            const auto stripe=[&] {
+                renderer.primitive(gfx::Primitive::Box,{{0,0,1},{.45f,2.3f,.06f},0.f},paint);
+            };
+            if (reverse) stripe();
+            road();
+            if (!reverse) stripe();
+            auto lamp=gfx::pointLightLumens({.55f,.5f,-1.2f},120.f,7.f,{1.f,.82f,.62f,1.f});
+            renderer.light(lamp);
+            renderer.end();
+        };
+        // Let scaled reconstruction finish accumulating after camera jitter settles.
+        const unsigned warmup=settings.antiAliasing==gfx::AntiAliasing::TAA?64u:3u;
+        for (unsigned frame=0;frame<warmup;++frame) stationary(frame%2u!=0u);
+        const auto settled=renderer.captureRgba();
+        stationary(true);
+        const auto still=renderer.captureRgba();
+        unsigned peak=0;
+        std::size_t sum=0;
+        for (std::size_t i=0;i<still.rgba.size();++i) if (i%4u!=3u) {
+            const auto difference=unsigned(std::abs(int(still.rgba[i])-int(settled.rgba[i])));
+            sum+=difference;
+            peak=std::max(peak,difference);
+        }
+        const auto center=(std::size_t(still.height/2)*still.width+still.width/2)*4u;
+        if (peak>5 || sum>still.rgba.size()/5u ||
+            int(still.rgba[center])<=int(still.rgba[center+1])+30 || renderer.statistics().bloomPasses)
+            throw std::runtime_error(std::string(label)+" unstable texture, coplanar marking, or lighting at rest (peak "+
+                std::to_string(peak)+")");
+        if (settings.viewDistance>800.f) {
+            studio.fogDensity=0.f;
+            studio.aerial.extinctionPerMetre=0.f;
+            renderer.resetHistory(true);
+            renderer.begin(camera,studio);
+            const float distance=settings.viewDistance*.84f;
+            gfx::Material marker;
+            marker.emissive={.01f,2.f,.01f,1.f};
+            marker.castShadow=false;
+            renderer.primitive(gfx::Primitive::Box,{{0,0,distance},{32.f,32.f,8.f},0.f},marker);
+            renderer.end();
+            const auto distant=renderer.captureRgba();
+            if (int(distant.rgba[center+1])<=int(distant.rgba[center])+40 ||
+                int(distant.rgba[center+1])<=int(distant.rgba[center+2])+40)
+                throw std::runtime_error(std::string(label)+" could not draw past the old 800 metre limit");
+        }
+        renderer.destroyTexture(atlas);
+        renderer.destroyMesh(sampleMesh);
+        std::cout<<label<<" rendering, overlays and stationary textures and lighting passed\n";
+    }
+    renderer.setSettings(minimal);
+    renderer.resetHistory(true);
+    gfx::Environment glassStudio;
+    glassStudio.sunIntensity=glassStudio.ambientIntensity=glassStudio.fogDensity=0.f;
+    const auto glassFrame=[&](gfx::WindshieldRain rain) {
+        gfx::Camera eye{{0,1,-4},{0,0,1},60.f,.08f};
+        eye.windshield=rain;
+        renderer.begin(eye,glassStudio);
+        for (int y=0;y<8;++y) for (int x=0;x<13;++x) {
+            gfx::Material testSurface;
+            testSurface.emissive=(x+y)%2==0?rf::Color{.04f,.25f,.40f,1}:rf::Color{.67f,.38f,.085f,1};
+            renderer.primitive(gfx::Primitive::Box,{{(x-6)*.64f,1.f+(y-3.5f)*.64f,1.f},
+                {.64f,.64f,.1f},0.f},testSurface);
+        }
+        renderer.end();
+        return renderer.captureRgba();
+    };
+    const auto dry=glassFrame({});
+    gfx::WindshieldRain rain{.91f,2.1f,-.2f,.65f,.38f,{.15f,.17f,.83f,.18f},{.10f,.75f,.91f,.74f}};
+    const auto wet=glassFrame(rain);
+    rain.wiperPhase=.61f;
+    const auto swept=glassFrame(rain);
+    if (dry.rgba==wet.rgba || wet.rgba==swept.rgba || glassFrame({}).rgba!=dry.rgba)
+        throw std::runtime_error("Windshield rain did not appear, sweep, and clear");
+    for (const int y:{0,dry.height-1}) {
+        const auto first=std::size_t(y)*dry.width*4u;
+        const auto last=first+std::size_t(dry.width)*4u;
+        if (!std::equal(dry.rgba.begin()+first,dry.rgba.begin()+last,wet.rgba.begin()+first))
+            throw std::runtime_error("Windshield rain escaped the projected glazing");
+    }
+    std::cout<<"Windshield rain, wiper sweep and glazing mask passed\n";
+    const auto& shaders=renderer.shaderCacheStatistics();
+    if (build.planned && (shaders.compiled!=build.compiled || shaders.loaded!=build.cached))
+        throw std::runtime_error("Changing graphics presets requested a shader after full warm-up");
+    renderer.destroyTexture(asphalt);
+}
+
+} // namespace relay::app

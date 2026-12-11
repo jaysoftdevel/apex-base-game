@@ -1,0 +1,797 @@
+#include "traffic.hpp"
+#include "world_weather.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+
+namespace relay {
+
+namespace {
+constexpr unsigned noLane=std::numeric_limits<unsigned>::max();
+constexpr V3 up{0,1,0};
+constexpr float spawnCell=64.f;
+enum class Travel { Street, Junction, Highway, Ramp, Accelerate, Decelerate, MergeIn, MergeOut };
+struct LanePoint { V3 position; float station; };
+struct Lane {
+    Travel travel;
+    float limit;
+    std::vector<LanePoint> points;
+    std::vector<unsigned> next;
+    unsigned previous=noLane, junction=noLane;
+    bool signalled{},alternate{};
+    unsigned priority{};
+    int turnSignal{};
+    bool spawnable=true;
+
+    float length() const { return points.back().station; }
+    float limitAt(float station) const {
+        if (travel==Travel::Accelerate)
+            return std::min(limit,std::sqrt(16.7f*16.7f+1.6f*std::clamp(station,0.f,length())));
+        if (travel==Travel::Decelerate)
+            return std::min(limit,std::sqrt(13.9f*13.9f+1.7f*std::clamp(length()-station,0.f,length())));
+        return limit;
+    }
+    void add(V3 p) {
+        const float delta=points.empty()?0.f:rf::flatDistance(points.back().position,p);
+        if (points.empty() || delta>.01f) points.push_back({p,points.empty()?0.f:length()+delta});
+    }
+    V3 at(float station) const {
+        const auto after=std::upper_bound(points.begin(),points.end(),station,
+            [](float value,const LanePoint& p){return value<p.station;});
+        if (after==points.begin()) return points.front().position;
+        if (after==points.end()) return points.back().position;
+        const auto& before=*(after-1);
+        return rf::mix(before.position,after->position,(station-before.station)/(after->station-before.station));
+    }
+    V3 heading(float station) const { return rf::normalized(at(station+1.4f)-at(station-1.4f)); }
+    float project(V3 position,float hint) const {
+        const auto first=std::upper_bound(points.begin(),points.end(),hint-12.f,
+            [](float value,const LanePoint& p){return value<p.station;});
+        auto a=first==points.begin()?first:first-1;
+        float chosen=hint,best=std::numeric_limits<float>::max();
+        for (auto b=a+1;b!=points.end() && a->station<hint+34.f;++a,++b) {
+            const auto leg=b->position-a->position;
+            const float fraction=rf::clamp(rf::dot(position-a->position,leg)/rf::dot(leg,leg));
+            const auto distance=position-(a->position+leg*fraction);
+            const float squared=rf::dot(distance,distance);
+            if (squared>=best) continue;
+            best=squared;
+            chosen=rf::mix(a->station,b->station,fraction);
+        }
+        return chosen;
+    }
+};
+
+struct SpawnPoint { unsigned lane; float station; V3 position; };
+using SpawnCell=std::pair<int,int>;
+SpawnCell cell(V3 p) { return {int(std::floor(p.x/spawnCell)),int(std::floor(p.z/spawnCell))}; }
+uint32_t mixBits(uint32_t value) {
+    value=(value^(value>>16u))*0x7feb352du;
+    value=(value^(value>>15u))*0x846ca68bu;
+    return value^(value>>16u);
+}
+float unit(unsigned seed) { return float(mixBits(seed)&0xffffu)/65535.f; }
+float blend(float t) { return t*t*(3.f-2.f*t); }
+float rightTurn(V3 incoming,V3 outgoing) { return rf::dot(rf::cross(incoming,up),outgoing); }
+
+struct TrafficNetwork {
+    std::vector<Lane> lanes;
+    std::map<SpawnCell,std::vector<SpawnPoint>> spawns;
+    using StreetLanes=std::array<std::vector<unsigned>,2>;
+    explicit TrafficNetwork(const CityLayout& city) {
+        std::vector<StreetLanes> streets(city.streets().size());
+        for (unsigned i=0;i<streets.size();++i) addStreet(city,i,streets[i]);
+        for (unsigned i=0;i<city.junctions().size();++i) addJunction(city,i,streets);
+        addHighways(city.highway(),streets);
+        removeRoutesToDeadEnds();
+        for (unsigned i=0;i<lanes.size();++i) {
+            const auto& lane=lanes[i];
+            if (!lane.spawnable || lane.next.empty()) continue;
+            const float stride=lane.travel==Travel::Highway?34.f:20.f;
+            for (float station=10.f+unit(i)*6.f;station<lane.length()-9.f;station+=stride) {
+                const auto p=lane.at(station);
+                spawns[cell(p)].push_back({i,station,p});
+            }
+        }
+    }
+
+    unsigned add(Travel travel,float speed) {
+        lanes.push_back({travel,speed,{},{}});
+        return unsigned(lanes.size()-1);
+    }
+
+    template<class Position>
+    void sample(unsigned lane,float start,float end,float spacing,Position position) {
+        const unsigned steps=std::max(1u,unsigned(std::ceil(std::abs(end-start)/spacing)));
+        lanes[lane].points.reserve(lanes[lane].points.size()+steps+1u);
+        for (unsigned i=0;i<=steps;++i) lanes[lane].add(position(rf::mix(start,end,float(i)/float(steps))));
+    }
+
+    void removeRoutesToDeadEnds() {
+        std::vector<std::vector<unsigned>> approaches(lanes.size());
+        std::vector<unsigned> connections(lanes.size());
+        std::vector<unsigned> deadEnds;
+        for (unsigned i=0;i<lanes.size();++i) {
+            for (const auto next:lanes[i].next) approaches[next].push_back(i);
+            connections[i]=static_cast<unsigned>(lanes[i].next.size());
+            if (!connections[i]) deadEnds.push_back(i);
+        }
+        while (!deadEnds.empty()) {
+            const auto closed=deadEnds.back();
+            deadEnds.pop_back();
+            for (const auto before:approaches[closed])
+                if (--connections[before]==0u) deadEnds.push_back(before);
+        }
+        for (auto& lane:lanes)
+            std::erase_if(lane.next,[&](unsigned next){return !connections[next];});
+    }
+
+    void addStreet(const CityLayout& city,unsigned id,StreetLanes& directions) {
+        const auto& street=city.streets()[id];
+        const float density=city.urbanDensity(street.at(street.length*.5f));
+        const float limit=street.rampDirection?13.9f:(street.kind==StreetKind::Avenue || street.kind==StreetKind::Bridge)?13.9f:density>.43f?11.1f:16.7f;
+        for (const bool forward:{false,true}) {
+            if (street.rampDirection && forward!=(street.rampDirection>0)) continue;
+            const unsigned origin=street.junctions[!forward],destination=street.junctions[forward];
+            const auto marks=approachMarkings(city,id,!forward);
+            const auto& target=city.junctions()[destination];
+            const bool startOnRamp=street.rampDirection && !forward;
+            const bool endOnRamp=street.rampDirection && forward;
+            const float start=startOnRamp?0.f:std::min(city.junctions()[origin].radius+.7f,street.length*.40f);
+            const float stop=marks.stop>0.f?marks.stop+.29f:target.radius+.8f;
+            const float end=street.length-(endOnRamp?0.f:std::min(stop+2.55f,street.length*.48f));
+            for (unsigned track=0;track<street.lanesPerDirection();++track) {
+                const unsigned lane=add(Travel::Street,limit);
+                auto& spec=lanes[lane];
+                spec.junction=endOnRamp?noLane:destination;
+                spec.signalled=marks.signalled;
+                spec.alternate=marks.alternate;
+                spec.priority=street.rampDirection?0u:unsigned(street.lanesPerDirection());
+                spec.spawnable=track==street.lanesPerDirection()-1 || (id+track)%3u==0u;
+                const float offset=street.laneCenter(forward,track);
+                sample(lane,start,end,2.1f,[&](float distance) {
+                    const float station=forward?distance:street.length-distance;
+                    auto p=street.at(station,offset);
+                    p.y=city.streetElevation(street,station,offset);
+                    return p;
+                });
+                directions[forward].push_back(lane);
+            }
+        }
+    }
+
+    void addJunction(const CityLayout& city,unsigned index,const std::vector<StreetLanes>& streetLanes) {
+        const auto& node=city.junctions()[index];
+        for (unsigned entry:node.streets) {
+            const bool incoming=city.streets()[entry].junctions[1]==index;
+            const auto& approaches=streetLanes[entry][incoming];
+            for (unsigned i=0;i<approaches.size();++i) {
+                const unsigned approach=approaches[i];
+                const auto& from=lanes[approach];
+                if (from.junction!=index) continue;
+                const V3 start=from.at(from.length()),forward=from.heading(from.length());
+                const float speed=from.limit;
+                for (unsigned exit:node.streets) {
+                    // Ambient routes follow through streets. A dead-end stub has no guaranteed turning bulb.
+                    if (exit==entry) continue;
+                    const bool outgoing=city.streets()[exit].junctions[0]==index;
+                    const auto& departures=streetLanes[exit][outgoing];
+                    if (departures.empty()) continue;
+                    const V3 exitHeading=lanes[departures.front()].heading(0.f);
+                    const auto last=unsigned(departures.size()-1);
+                    const float turn=rightTurn(forward,exitHeading);
+                    const bool right=turn>.46f,left=turn<-.46f;
+                    if (node.streets.size()>2u && ((left && i>0) || (right && i+1<approaches.size()))) continue;
+                    const auto target=departures[right?last:left?0u:std::min(i,last)];
+                    const V3 end=lanes[target].at(0.f);
+                    const float span=rf::flatDistance(start,end);
+                    const float control=span*(right?.43f:.31f);
+                    const bool turning=rf::dot(forward,exitHeading)<.9f;
+                    const unsigned link=add(Travel::Junction,turning?(right?6.2f:8.1f):std::min(speed,lanes[target].limit));
+                    lanes[link].junction=index;
+                    lanes[link].turnSignal=right?1:left?-1:0;
+                    lanes[link].spawnable=false;
+                    lanes[link].next.push_back(target);
+                    sample(link,0.f,1.f,1.f/std::max(6.f,std::ceil((span+control)/1.15f)),[&](float t) {
+                        const float u=1.f-t;
+                        const V3 a=start+forward*control,b=end-exitHeading*control;
+                        auto p=start*(u*u*u)+a*(3.f*u*u*t)+b*(3.f*u*t*t)+end*(t*t*t);
+                        const float surface=city.elevation(p.x,p.z);
+                        p.y=rf::mix(p.y,surface,blend(std::min(1.f,std::min(t,1.f-t)*8.f)));
+                        return p;
+                    });
+                    lanes[approach].next.push_back(link);
+                }
+            }
+        }
+    }
+
+    void addHighways(const Highway& highway,const std::vector<StreetLanes>& streets) {
+        const auto& sections=highway.sections();
+        constexpr unsigned curb=Highway::lanesPerDirection-1u;
+        constexpr float motorwaySpeed=27.8f;
+        struct RampLinks {
+            std::array<unsigned,2> departure{noLane,noLane},arrival{noLane,noLane};
+        };
+        struct Access { unsigned ramp; float cut; bool arrival, terminal; };
+        struct Boundary {
+            float station;
+            std::array<unsigned,Highway::lanesPerDirection> before, after;
+            explicit Boundary(float distance):station(distance) {
+                before.fill(noLane);
+                after.fill(noLane);
+            }
+        };
+        std::vector<RampLinks> links(sections.size());
+        const auto travelStation=[](const HighwaySection& road,float station,float side) {
+            return side<0.f?station:road.length()-station;
+        };
+        const auto roadStation=[](const HighwaySection& road,float travelled,float side) {
+            return road.station(side<0.f?travelled:road.length()-travelled);
+        };
+        for (unsigned index=0;index<sections.size();++index) {
+            const auto& road=sections[index];
+            if (!road.mainline()) continue;
+            const float approachLength=Highway::accelerationLength(index)+Highway::taperLength(index);
+            for (float side:{-1.f,1.f}) {
+                std::vector<Access> accesses;
+                const auto attach=[&](unsigned ramp,float station,bool arrival,bool terminal) {
+                    const float cut=travelStation(road,station,side)+(terminal?0.f:arrival?approachLength:-approachLength);
+                    if (road.ring()) accesses.push_back({ramp,road.station(cut),arrival,terminal});
+                    else if (cut>=0.f && cut<=road.length()) accesses.push_back({ramp,cut,arrival,terminal});
+                };
+                for (unsigned i=0;i<sections.size();++i) {
+                    const auto& ramp=sections[i];
+                    if (ramp.mainline()) continue;
+                    if (ramp.mergeHighway==index && ramp.mergeSide==side)
+                        attach(i,ramp.mergeDistance,ramp.entrance,ramp.mergeTerminal);
+                    if (ramp.connector() && ramp.sourceHighway==index && ramp.sourceMergeSide==side)
+                        attach(i,ramp.sourceMergeDistance,false,ramp.sourceTerminal);
+                }
+                std::ranges::sort(accesses,{},&Access::cut);
+                // Stop the ambient route at the final legal exit on a non-circular motorway.
+                if (!road.ring()) {
+                    const auto last=std::find_if(accesses.rbegin(),accesses.rend(),[](const Access& a){return !a.arrival;});
+                    if (last==accesses.rend()) continue;
+                    accesses.erase(last.base(),accesses.end());
+                }
+                std::vector<Boundary> cuts;
+                const auto arrival=std::ranges::find_if(accesses,[](const Access& a) { return a.arrival && a.terminal; });
+                const auto departure=std::ranges::find_if(accesses,[](const Access& a) { return !a.arrival && a.terminal; });
+                if ((!road.ring() && arrival==accesses.end()) || accesses.empty()) cuts.emplace_back(0.f);
+                for (const auto& a:accesses)
+                    if (cuts.empty() || a.cut-cuts.back().station>.05f) cuts.emplace_back(a.cut);
+                const unsigned count=static_cast<unsigned>(cuts.size());
+                for (unsigned i=0;i<(road.ring()?count:count-1u);++i) {
+                    auto& start=cuts[i];
+                    auto& end=cuts[(i+1u)%count];
+                    const float to=end.station+(i+1u==count?road.length():0.f);
+                    const float taper=Highway::terminalTaperLength;
+                    const bool leavesTerminal=arrival!=accesses.end() && start.station<arrival->cut+taper;
+                    const bool approachesTerminal=departure!=accesses.end() && to>departure->cut-taper;
+                    for (unsigned track=0;track<=curb;++track) {
+                        if (track==curb && (leavesTerminal || approachesTerminal)) continue;
+                        const unsigned lane=add(Travel::Highway,motorwaySpeed);
+                        lanes[lane].spawnable=track+1u>=curb;
+                        sample(lane,start.station,to,2.8f,[&](float station) {
+                            float offset=Highway::laneCenter(track);
+                            if (track<curb && (leavesTerminal || approachesTerminal)) {
+                                const float remaining=leavesTerminal?station-arrival->cut:departure->cut-station;
+                                const float atThroat=Highway::terminalLaneCenter+(float(track)-.5f)*Highway::rampLaneWidth;
+                                offset=rf::mix(atThroat,offset,blend(rf::clamp(remaining/taper)));
+                            }
+                            return road.at(roadStation(road,station,side)).at(side*offset);
+                        });
+                        start.after[track]=end.before[track]=lane;
+                    }
+                }
+                for (const auto& cut:cuts) for (unsigned track=0;track<=curb;++track) {
+                    const unsigned before=cut.before[track],after=cut.after[track];
+                    if (before==noLane || after==noLane) continue;
+                    lanes[before].next.push_back(after);
+                    lanes[after].previous=before;
+                }
+                for (const auto& a:accesses) {
+                    const auto cut=std::lower_bound(cuts.begin(),cuts.end(),a.cut-.05f,
+                        [](const Boundary& value,float station){return value.station<station;});
+                    if (cut==cuts.end()) continue;
+                    auto& connections=a.arrival?links[a.ramp].arrival:links[a.ramp].departure;
+                    const auto laneCount=sections[a.ramp].lanes();
+                    for (unsigned lane=0;lane<laneCount;++lane) {
+                        const unsigned track=a.terminal?lane:curb+1u-laneCount+lane;
+                        connections[lane]=a.arrival?cut->after[track]:cut->before[track];
+                    }
+                }
+            }
+        }
+        const auto accessLane=[&](unsigned roadIndex,float at,float side,bool entering,float offset,unsigned track) {
+            const auto& road=sections[roadIndex];
+            const float station=travelStation(road,at,side);
+            const float auxiliaryLength=Highway::accelerationLength(roadIndex);
+            const float taperLength=Highway::taperLength(roadIndex);
+            const unsigned change=add(entering?Travel::MergeIn:Travel::MergeOut,motorwaySpeed);
+            const unsigned auxiliary=add(entering?Travel::Accelerate:Travel::Decelerate,motorwaySpeed);
+            lanes[change].spawnable=lanes[auxiliary].spawnable=false;
+            lanes[change].turnSignal=entering?-1:1;
+            const float taperStart=entering?auxiliaryLength:-(auxiliaryLength+taperLength);
+            const float carriageway=Highway::laneCenter(track);
+            sample(change,0.f,taperLength,2.f,[&](float distance) {
+                const float f=blend(distance/taperLength);
+                const float across=entering?rf::mix(offset,carriageway,f):rf::mix(carriageway,offset,f);
+                return road.at(roadStation(road,station+taperStart+distance,side)).at(side*across);
+            });
+            const float fullStart=entering?0.f:-auxiliaryLength;
+            sample(auxiliary,fullStart,fullStart+auxiliaryLength,2.8f,[&](float distance) {
+                return road.at(roadStation(road,station+distance,side)).at(side*offset);
+            });
+            const auto sequence=entering?std::pair{auxiliary,change}:std::pair{change,auxiliary};
+            lanes[sequence.first].next.push_back(sequence.second);
+            return sequence;
+        };
+        for (unsigned i=0;i<sections.size();++i) {
+            const auto& section=sections[i];
+            if (section.mainline()) continue;
+            const bool connector=section.connector();
+            const bool goesOntoHighway=connector || section.entrance;
+            const bool leavesHighway=connector || !section.entrance;
+            for (unsigned lane=0;lane<section.lanes();++lane) {
+                unsigned before=links[i].departure[lane],after=links[i].arrival[lane];
+                if (!connector) {
+                    if (section.street>=streets.size() || streets[section.street][section.entrance].empty()) continue;
+                    const unsigned street=streets[section.street][section.entrance].front();
+                    if (section.entrance) before=street;
+                    else after=street;
+                }
+                if (before==noLane || after==noLane) continue;
+                const unsigned ramp=add(Travel::Ramp,connector?20.8f:section.entrance?16.7f:13.9f);
+                const unsigned track=curb+1u-section.lanes()+lane;
+                const float offset=section.laneHalfWidth()-(float(lane)+.5f)*Highway::rampLaneWidth;
+                const float startStation=goesOntoHighway?0.f:section.length();
+                const float endStation=goesOntoHighway?section.length():0.f;
+                sample(ramp,startStation,endStation,1.8f,[&](float s){return section.at(s).at(offset);});
+                const auto attach=[&](unsigned roadIndex,float merge,float side,bool entering) {
+                    const auto host=sections[roadIndex].at(merge);
+                    const auto end=section.at(entering?endStation:startStation).at(offset);
+                    const auto across=rf::dot(end-host.center,host.right)*side;
+                    return accessLane(roadIndex,merge,side,entering,across,track);
+                };
+                if (leavesHighway && !section.sourceTerminal) {
+                    const auto [start,end]=connector?
+                        attach(section.sourceHighway,section.sourceMergeDistance,section.sourceMergeSide,false):
+                        attach(section.mergeHighway,section.mergeDistance,section.mergeSide,false);
+                    lanes[before].next.push_back(start);
+                    before=end;
+                }
+                if (goesOntoHighway && !section.mergeTerminal) {
+                    const auto [start,end]=attach(section.mergeHighway,section.mergeDistance,section.mergeSide,true);
+                    lanes[end].next.push_back(after);
+                    after=start;
+                }
+                lanes[before].next.push_back(ramp);
+                lanes[ramp].next.push_back(after);
+            }
+        }
+    }
+
+};
+
+const TrafficNetwork& network() {
+    static const TrafficNetwork model(cityLayout());
+    return model;
+}
+
+unsigned destination(const Lane& lane,unsigned serial) {
+    if (lane.next.empty()) return noLane;
+    const unsigned chance=mixBits(serial);
+    if (lane.travel==Travel::Highway && lane.next.size()>1)
+        return lane.next[chance%5u==0u?1u+(chance/5u)%(lane.next.size()-1u):0u];
+    return lane.next[chance%lane.next.size()];
+}
+
+Quat rotation(V3 direction) {
+    const float yaw=std::atan2(direction.x,direction.z)*.5f;
+    const float pitch=-std::atan2(direction.y,std::hypot(direction.x,direction.z))*.5f;
+    const float sx=std::sin(pitch),cx=std::cos(pitch),sy=std::sin(yaw),cy=std::cos(yaw);
+    return {cy*sx,sy*cx,-sy*sx,cy*cx};
+}
+
+float stoppingSpeed(float distance,float braking) { return std::sqrt(2.f*std::max(0.f,distance)*braking); }
+}
+
+TrafficCar::TrafficCar(jsd::PhysicsWorld& world,CarClass model,Color color,unsigned serial):
+    vehicle(world,model,{},color,carSpec(model).tank*.58f),id(serial) {}
+
+void TrafficCar::respondToImpact(float severity) {
+    recovering=std::max(recovering,rf::mix(.42f,2.1f,rf::clamp(severity)));
+}
+void TrafficCar::requestHorn(bool impact) {
+    queueHorn(impact,unit(id*719u)<=(impact?.78f:.54f));
+}
+void TrafficCar::queueHorn(bool impact,bool sound) {
+    if (hornCooldown>0.f || hornPending || vehicle.disabled()) return;
+    hornCooldown=rf::mix(4.f,8.f,unit(id*8039u));
+    if (!sound) return;
+    hornPending=true;
+    impactHorn=impact;
+}
+void TrafficCar::updatePlayerHorn(float dt) {
+    if (!blockedByPlayer || recovering>0.f || vehicle.disabled()) {
+        playerWait=0.f;
+        playerHornTime=0.f;
+        return;
+    }
+    const auto sample=[&] { return unit(id*30493u+(++hornSequence)*8273u); };
+    if (playerHornTime==0.f) playerHornTime=rf::mix(2.f,4.8f,sample());
+    playerWait+=dt;
+    if (playerWait<playerHornTime || hornCooldown>0.f || hornPending) return;
+    queueHorn(false,true);
+    playerHornTime=playerWait+rf::mix(9.f,17.f,sample());
+}
+TrafficCar* AmbientTraffic::find(jsd::Body body) {
+    const auto found=std::find_if(cars_.begin(),cars_.end(),[&](const auto& car){return car.vehicle.body==body;});
+    return found==cars_.end()?nullptr:&*found;
+}
+
+std::vector<TrafficHorn> AmbientTraffic::takeHorns() {
+    std::vector<TrafficHorn> events;
+    for (auto& car:cars_) {
+        if (!car.hornPending) continue;
+        events.push_back({car.id,car.vehicle.state.position,car.impactHorn});
+        car.hornPending=false;
+    }
+    return events;
+}
+
+void AmbientTraffic::prepareNetwork() {
+    (void)network();
+}
+
+void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrain,const Vehicle& player,
+                           const WeatherFrame& weather,float dt) {
+    if (dt<=0.f) return;
+    const auto& city=cityLayout();
+    const auto& graph=network();
+    const V3 observer=player.state.position;
+    spawnTime_-=dt;
+    if (spawnTime_<=0.f) {
+        const bool initial=spawnSerial_==0;
+        const auto highway=city.highway().contact(observer,.35f);
+        const bool onHighway=highway && observer.y-highway->height<2.1f;
+        const float reach=onHighway?320.f:257.f;
+        std::erase_if(cars_,[&](const auto& car) {
+            const auto position=car.vehicle.state.position;
+            if (position.y>-21.f && rf::flatDistance(position,observer)<reach) return false;
+            world.remove(car.vehicle.body);
+            return true;
+        });
+        spawnTime_=.36f;
+        const unsigned population=onHighway?16u:7u+unsigned(11.f*city.urbanDensity(observer));
+        const float outer=onHighway?257.f:226.f;
+        const auto [lowX,lowZ]=cell(observer-V3{outer,0,outer});
+        const auto [highX,highZ]=cell(observer+V3{outer,0,outer});
+        constexpr std::array<Color,7> colors{{{.82f,.83f,.84f,1},{.12f,.15f,.19f,1},{.20f,.30f,.44f,1},
+            {.48f,.11f,.08f,1},{.56f,.59f,.61f,1},{.26f,.37f,.32f,1},{.60f,.53f,.43f,1}}};
+        // Sample only the local spatial index. Spawn outside the normal draw radius after the first frame.
+        for (unsigned i=0;i<(initial?8u:2u) && cars_.size()<population;++i) {
+            const unsigned serial=++spawnSerial_;
+            const SpawnPoint* choice=nullptr;
+            float best=-1.f;
+            for (int x=lowX;x<=highX;++x) for (int z=lowZ;z<=highZ;++z) {
+                const auto found=graph.spawns.find({x,z});
+                if (found==graph.spawns.end()) continue;
+                for (const auto& spawn:found->second) {
+                    const float distance=rf::flatDistance(observer,spawn.position);
+                    if (distance<(initial?(onHighway?43.f:38.f):161.f) || distance>outer) continue;
+                    if (std::abs(observer.y-spawn.position.y)>12.f) continue;
+                    const auto travel=graph.lanes[spawn.lane].travel;
+                    const bool highwaySpawn=travel==Travel::Highway || travel==Travel::Ramp;
+                    const float score=unit(serial*431u+spawn.lane*103u+unsigned(spawn.station)*83u)*.88f+
+                        (highwaySpawn==onHighway?.24f:0.f)+(initial?1.f-distance/outer:0.f);
+                    if (score<=best) continue;
+                    const auto occupied=std::any_of(cars_.begin(),cars_.end(),[&](const auto& car) {
+                        if (car.lane==spawn.lane && std::abs(car.station-spawn.station)<38.f) return true;
+                        return rf::distance(car.vehicle.state.position,spawn.position)<8.6f;
+                    });
+                    if (!occupied) { choice=&spawn; best=score; }
+                }
+            }
+            if (!choice) break;
+            const auto& lane=graph.lanes[choice->lane];
+            constexpr std::array trafficModels{productionCar,CarClass::QuarryRs,
+                CarClass::Ironwood57,CarClass::MeridianR6};
+            const auto model=trafficModels[mixBits(serial*1291u)%trafficModels.size()];
+            const auto color=colors[mixBits(serial*679u)%colors.size()];
+            auto& car=cars_.emplace_back(world,model,color,serial);
+            car.lane=choice->lane;
+            car.station=choice->station;
+            car.next=destination(lane,serial);
+            auto& vehicle=car.vehicle;
+            const auto heading=lane.heading(car.station);
+            vehicle.place(world,choice->position,heading);
+            const float speed=std::min(lane.limit*.70f,lane.travel==Travel::Highway?17.f:8.f);
+            auto motion=vehicle.state;
+            motion.rotation=rotation(heading);
+            motion.velocity=heading*speed;
+            for (unsigned wheel=0;wheel<vehicle.wheels.size();++wheel)
+                vehicle.wheels[wheel].omega=speed/vehicle.spec().radius(wheel<2);
+            vehicle.restoreMotion(world,motion);
+            planTime_=0.f;
+        }
+    }
+
+    for (auto& car:cars_) {
+        const auto& vehicle=car.vehicle;
+        auto position=vehicle.state.position;
+        position.y-=vehicle.spec().ride+vehicle.setup.rideOffset;
+        const auto& lane=graph.lanes[car.lane];
+        car.station=lane.project(position,car.station);
+        if (car.enterNext && lane.length()-car.station<.85f &&
+            rf::dot(position-lane.at(lane.length()),lane.heading(lane.length()))>=-.12f) {
+            car.lane=car.next;
+            const auto& next=graph.lanes[car.lane];
+            car.station=next.project(position,0.f);
+            car.next=destination(next,car.id*61u+car.lane*2131u);
+            car.wait=0.f;
+            planTime_=0.f;
+        }
+        const auto& active=graph.lanes[car.lane];
+        car.laneError=rf::flatDistance(position,active.at(car.station));
+        const float speed=std::max(0.f,vehicle.longitudinalSpeed());
+        if (!car.enterNext && active.length()-car.station<1.6f && speed<.65f) car.wait+=dt;
+        else if (speed>.8f) car.wait=0.f;
+        car.impactCooldown=std::max(0.f,car.impactCooldown-dt);
+        car.scrapeCooldown=std::max(0.f,car.scrapeCooldown-dt);
+        car.hornCooldown=std::max(0.f,car.hornCooldown-dt);
+        car.recovering=std::max(0.f,car.recovering-dt);
+    }
+
+    // Route and gap decisions change more slowly than suspension and tire forces.
+    planTime_-=dt;
+    if (planTime_<=0.f) {
+        plan(player,weather);
+        planTime_=.0625f;
+    }
+    for (auto& car:cars_) {
+        car.updatePlayerHorn(dt);
+        auto& vehicle=car.vehicle;
+        const auto& lane=graph.lanes[car.lane];
+        const float speed=std::max(0.f,vehicle.longitudinalSpeed());
+        const float remaining=lane.length()-car.station;
+        const auto pose=vehicle.pose(1.f);
+        const auto side=rf::transformVector(pose,{1,0,0});
+        const auto forward=rf::transformVector(pose,{0,0,1});
+        const auto upVector=rf::transformVector(pose,up);
+        const float alignment=rf::dot(forward,lane.heading(car.station));
+        const float look=std::clamp(3.1f+speed*.43f,3.8f,lane.travel==Travel::Junction?7.2f:15.f);
+        const V3 target=look>remaining && car.enterNext?
+            graph.lanes[car.next].at(look-remaining):lane.at(car.station+look);
+        const auto rearAxle=vehicle.state.position-forward*(vehicle.spec().wheelbase*vehicle.spec().frontWeight);
+        const auto aim=target-rearAxle;
+        const float turn=std::atan2(2.f*vehicle.spec().wheelbase*rf::dot(aim,side),
+            std::max(3.f,aim.x*aim.x+aim.z*aim.z));
+        const float yawDamping=rf::mix(.13f,.052f,rf::clamp(speed/17.f))*vehicle.state.angularVelocity.y;
+        const float steer=rf::clamp((turn-yawDamping-vehicle.damage.alignment*.064f)/vehicle.steerRange(),-1.f,1.f);
+        const bool obstructed=vehicle.disabled() || upVector.y<.56f || alignment<-.26f ||
+            car.laneError>(car.recovering>0.f?8.f:10.f);
+        float desired=car.targetSpeed;
+        if (car.laneError>1.3f || alignment<.75f) desired=std::min(desired,4.2f);
+        if (car.recovering>0.f || obstructed) desired=0.f;
+        const bool stopping=desired<.22f;
+        const float brake=stopping?1.f:rf::clamp((speed-desired-.20f)*.38f);
+        const float throttle=stopping?0.f:rf::clamp((desired-speed)*.23f+.13f,0.f,.72f)*(1.f-brake);
+        vehicle.apply(world,terrain,{.throttle=throttle,.brake=brake,
+            .steer=obstructed || car.recovering>0.f?0.f:steer,.holdAtRest=stopping},dt,weather.wind);
+
+        car.turnSignal=lane.turnSignal;
+        if (car.next!=noLane && remaining<std::max(16.f,speed*2.15f)) {
+            const auto nextSignal=graph.lanes[car.next].turnSignal;
+            if (nextSignal) car.turnSignal=nextSignal;
+        }
+    }
+}
+
+void AmbientTraffic::finishTick(jsd::PhysicsWorld& world) {
+    for (auto& car:cars_) car.vehicle.finishTick(world);
+}
+
+void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
+    const auto& graph=network();
+    const auto observer=player.state.position;
+    const bool playerStopped=rf::dot(player.state.velocity,player.state.velocity)<1.21f;
+    const auto playerPose=player.pose(1.f);
+    const auto playerForward=rf::transformVector(playerPose,{0,0,1});
+    const auto playerSide=rf::transformVector(playerPose,{1,0,0});
+    const auto playerGround=observer-playerForward*player.spec().massCenter()-
+        up*(player.spec().ride+player.setup.rideOffset);
+    const unsigned count=unsigned(cars_.size());
+    std::array<V3,maxCars> positions{};
+    std::array<float,maxCars> oldSpeeds{};
+    for (unsigned i=0;i<count;++i) {
+        const auto& vehicle=cars_[i].vehicle;
+        positions[i]=vehicle.state.position;
+        oldSpeeds[i]=std::max(0.f,vehicle.longitudinalSpeed());
+    }
+    const float wet=std::clamp(weather.wetness*.47f+weather.rain*.46f+weather.fog*.82f,0.f,.85f);
+    const float gripBrake=rf::mix(4.2f,2.7f,wet);
+    const auto entranceClear=[&](unsigned merge,unsigned i) {
+        const auto& connector=graph.lanes[merge];
+        const unsigned target=connector.next.front();
+        const auto& lane=graph.lanes[target];
+        const float joinTime=connector.length()/std::max(11.f,oldSpeeds[i])+1.6f;
+        for (unsigned j=0;j<count;++j) {
+            if (j==i) continue;
+            const auto& neighbor=cars_[j];
+            if (neighbor.lane==merge || (neighbor.lane==target && neighbor.station<20.f)) return false;
+            const float reach=oldSpeeds[j]*joinTime+10.f;
+            float distance=0.f;
+            for (unsigned before=lane.previous;before!=noLane && distance<reach;before=graph.lanes[before].previous) {
+                const auto& previous=graph.lanes[before];
+                distance+=previous.length();
+                if (before==neighbor.lane && distance-neighbor.station<reach) return false;
+            }
+        }
+        const auto delta=observer-lane.at(0.f),forward=lane.heading(0.f);
+        const float along=rf::dot(delta,forward), speed=rf::dot(player.state.velocity,forward);
+        return std::abs(delta.y)>2.6f || std::abs(rf::dot(delta,rf::cross(forward,up)))>2.65f ||
+            along>20.f || along<-std::max(12.f,speed*joinTime+10.f);
+    };
+    const auto junctionClear=[&](unsigned i,const Lane& incoming,const Lane& connector,float remaining,bool& blockedByPlayer) {
+        const auto& car=cars_[i];
+        if (incoming.signalled) {
+            const auto aspect=signalAspect(weather.seconds,incoming.junction,incoming.alternate);
+            if (aspect==SignalAspect::Red) return false;
+            if (aspect==SignalAspect::Amber && (oldSpeeds[i]<2.f ||
+                remaining>oldSpeeds[i]*oldSpeeds[i]/(2.f*gripBrake))) return false;
+        }
+        if (remaining>28.f) return true;
+        const auto forward=incoming.heading(incoming.length());
+        const auto turnHeading=connector.heading(connector.length());
+        const bool turnsAcrossTraffic=rightTurn(forward,turnHeading)<-.46f || rf::dot(forward,turnHeading)<-.8f;
+        for (unsigned j=0;j<count;++j) {
+            if (j==i) continue;
+            const auto& other=cars_[j];
+            const auto& otherLane=graph.lanes[other.lane];
+            if (otherLane.travel==Travel::Junction && otherLane.junction==incoming.junction) return false;
+            if (other.lane==connector.next.front() && other.station<9.f) return false;
+            if (otherLane.junction!=incoming.junction || other.lane==car.lane || other.next==noLane) continue;
+            const float distance=otherLane.length()-other.station;
+            if (distance>std::max(7.5f,oldSpeeds[j]*1.55f)) continue;
+            const auto otherHeading=otherLane.heading(otherLane.length());
+            const bool oncoming=rf::dot(forward,otherHeading)<-.78f;
+            const auto& otherRoute=graph.lanes[other.next];
+            const auto exitHeading=otherRoute.heading(otherRoute.length());
+            const bool otherCrosses=rightTurn(otherHeading,exitHeading)<-.46f || rf::dot(otherHeading,exitHeading)<-.8f;
+            const bool samePhase=!incoming.signalled || otherLane.alternate==incoming.alternate;
+            if (oncoming && turnsAcrossTraffic && !otherCrosses && samePhase) return false;
+            if (!incoming.signalled && otherLane.priority>incoming.priority && car.wait<7.f) return false;
+            if (oncoming && !turnsAcrossTraffic && otherCrosses) continue;
+            if (distance<4.2f && samePhase && (other.wait>car.wait+.03f ||
+                (std::abs(other.wait-car.wait)<.03f && other.id<car.id))) return false;
+        }
+        const V3 middle=connector.at(connector.length()*.5f);
+        const V3 future=observer+player.state.velocity*.77f;
+        blockedByPlayer=std::min(rf::distance(observer,middle),rf::distance(future,middle))<=6.f;
+        return !blockedByPlayer;
+    };
+    const auto pathSpeed=[&](const Lane& lane,float station) {
+        const float look=5.f;
+        const auto in=lane.heading(station-look),out=lane.heading(station+look);
+        const float turn=std::acos(std::clamp(rf::dot(in,out),-1.f,1.f));
+        const float limit=lane.limitAt(station);
+        return turn>.015f?std::min(limit,std::sqrt(rf::mix(2.6f,1.65f,wet)*2.f*look/turn)):limit;
+    };
+    for (unsigned i=0;i<count;++i) {
+        auto& car=cars_[i];
+        const auto& vehicle=car.vehicle;
+        const auto& lane=graph.lanes[car.lane];
+        const float remaining=lane.length()-car.station;
+        const auto forward=lane.heading(car.station);
+        const V3 right=rf::cross(forward,up);
+        const float carLength=vehicle.spec().length;
+        float headway=lane.limit;
+        bool crossing=false;
+        const auto follow=[&](float gap,float leaderSpeed) {
+            if (gap<0.f) return;
+            const float available=std::max(0.f,gap-1.6f);
+            const float legalSpeed=available/std::max(1.05f,1.45f+wet);
+            const float brakingSpeed=std::sqrt(leaderSpeed*leaderSpeed+2.f*gripBrake*available);
+            headway=std::min({headway,legalSpeed,brakingSpeed});
+        };
+        const auto checkCrossing=[&](V3 position,V3 velocity,float length) {
+            const auto delta=position-positions[i];
+            const float lateral=rf::dot(delta,right),along=rf::dot(delta,forward);
+            if (std::abs(delta.y)>2.1f || std::abs(lateral)>11.f || along<0.f || along>75.f) return;
+            const float clear=(length+carLength)*.53f;
+            const float lateralSpeed=rf::dot(velocity,right);
+            const float leaderSpeed=rf::dot(velocity,forward);
+            if (std::abs(lateral)<2.05f && std::abs(lateral+lateralSpeed*.50f)<2.55f)
+                follow(std::max(0.f,along-clear),std::max(0.f,leaderSpeed));
+            if (std::abs(lateral)<1.9f || std::abs(lateralSpeed)<1.05f || lateral*lateralSpeed>=0.f) return;
+            const float enter=(std::abs(lateral)-1.4f)/std::abs(lateralSpeed);
+            const float closing=oldSpeeds[i]-leaderSpeed;
+            if (enter>.80f || closing<2.8f) return;
+            const float gap=along-closing*enter-clear;
+            if (gap>=-1.2f && gap<2.5f+oldSpeeds[i]*.50f) {
+                crossing=true;
+                follow(std::max(0.f,gap),std::max(0.f,leaderSpeed));
+            }
+        };
+        for (unsigned j=0;j<count;++j) {
+            if (i==j) continue;
+            const auto& other=cars_[j];
+            const float gap=other.lane==car.lane?other.station-car.station:
+                other.lane==car.next?remaining+other.station:-1.f;
+            if (gap>0.f && gap<80.f && other.laneError<3.6f) {
+                const float clearance=(carLength+other.vehicle.spec().length)*.5f;
+                follow(std::max(0.f,gap-clearance),oldSpeeds[j]);
+            } else {
+                checkCrossing(positions[j],other.vehicle.state.velocity,other.vehicle.spec().length);
+            }
+        }
+        car.enterNext=car.next!=noLane;
+        bool playerAtJunction=false,waitingAtSignal=false;
+        float speed=pathSpeed(lane,car.station+3.4f);
+        for (const float look:{9.f,19.f,31.f}) {
+            if (look>=remaining) break;
+            const float corner=pathSpeed(lane,car.station+look);
+            speed=std::min(speed,std::sqrt(corner*corner+2.f*gripBrake*look));
+        }
+        if (car.next!=noLane) {
+            const auto& next=graph.lanes[car.next];
+            if (next.travel==Travel::Junction) {
+                car.enterNext=junctionClear(i,lane,next,remaining,playerAtJunction);
+                waitingAtSignal=lane.signalled && remaining<18.f &&
+                    signalAspect(weather.seconds,lane.junction,lane.alternate)!=SignalAspect::Green;
+            }
+            if (next.travel==Travel::MergeIn && remaining<92.f) car.enterNext=entranceClear(car.next,i);
+            const float nextSpeed=pathSpeed(next,2.4f);
+            if (nextSpeed<speed)
+                speed=std::min(speed,std::sqrt(nextSpeed*nextSpeed+2.f*gripBrake*std::max(0.f,remaining-2.f)));
+        }
+        const float caution=rf::mix(.89f,.995f,unit(car.id*19u));
+        speed*=caution*(1.f-wet*.57f);
+        float freeSpeed=std::min(headway,speed);
+        if (!car.enterNext) {
+            headway=std::min(headway,stoppingSpeed(remaining-.24f,gripBrake*.75f));
+            if (!playerAtJunction) freeSpeed=std::min(freeSpeed,headway);
+        }
+        checkCrossing(observer,player.state.velocity,player.spec().length);
+        if (crossing && !car.sawCrossing) car.requestHorn(false);
+        car.sawCrossing=crossing;
+
+        car.blockedByPlayer=false;
+        if (playerStopped && rf::flatDistance(playerGround,positions[i])<15.f && car.laneError<1.6f) {
+            // Project the stopped player's car onto this actual route, including bends and turning lanes.
+            const auto gapOn=[&](const Lane& path,float start,float distanceBefore) {
+                const float station=path.project(playerGround,start+5.f);
+                const V3 heading=path.heading(station);
+                const V3 tangent=rf::normalized(V3{heading.x,0.f,heading.z});
+                const V3 side=rf::cross(tangent,up);
+                const V3 delta=playerGround-path.at(station);
+                const auto playerExtent=[&](V3 axis) {
+                    return .5f*(player.spec().length*std::abs(rf::dot(playerForward,axis))+
+                                 player.spec().width*std::abs(rf::dot(playerSide,axis)));
+                };
+                const float along=rf::dot(delta,tangent);
+                const float reach=playerExtent(tangent);
+                const float distance=distanceBefore+station-start+along;
+                if (std::abs(delta.y)>1.35f || std::abs(along)>reach+.35f || distance<=0.f ||
+                    std::abs(rf::dot(delta,side))>playerExtent(side)+vehicle.spec().width*.5f+.18f)
+                    return std::numeric_limits<float>::max();
+                return std::max(0.f,distance-reach-carLength*.5f);
+            };
+            float gap=gapOn(lane,car.station,0.f);
+            if ((car.enterNext || playerAtJunction) && remaining<13.f)
+                gap=std::min(gap,gapOn(graph.lanes[car.next],0.f,remaining));
+            if (gap<6.5f) {
+                follow(gap,0.f);
+                car.blockedByPlayer=!waitingAtSignal && oldSpeeds[i]<2.2f &&
+                    freeSpeed>std::max(0.f,gap-1.6f)/(1.45f+wet)+.55f;
+            }
+        }
+        car.targetSpeed=std::min(headway,speed);
+    }
+}
+}

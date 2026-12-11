@@ -1,0 +1,28 @@
+#pragma once
+
+#include "hud.hpp"
+
+#include <string>
+
+namespace relay::hud_detail {
+
+inline constexpr Color lime{.79f,.99f,.29f,1}, white{.94f,.95f,.95f,1}, muted{.66f,.74f,.79f,1},
+    faint{.50f,.60f,.66f,1}, ink{.028f,.037f,.047f,.92f}, rule{.28f,.38f,.43f,.65f},
+    slate{.052f,.069f,.086f,.93f}, soft{.031f,.043f,.052f,.82f}, warning{1,.38f,.19f,1};
+
+std::string recordTime(unsigned milliseconds);
+std::string timeText(float seconds);
+std::string decimal(float number,int precision=1);
+std::string trackDistance(float metres,UnitSystem system);
+std::string routeDistance(float metres,UnitSystem system);
+std::string odometer(unsigned km,UnitSystem system);
+std::string fuelText(float litres,UnitSystem system);
+std::string upper(std::string_view text);
+std::string gearLabel(int gear);
+std::string driverName(unsigned id);
+
+inline bool pointsAt(const UiInput& input,float x,float y,float w,float h) {
+    return input.x>=x && input.x<x+w && input.y>=y && input.y<y+h;
+}
+
+} // namespace relay::hud_detail

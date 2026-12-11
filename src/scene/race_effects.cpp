@@ -1,0 +1,464 @@
+#include "race_effects.hpp"
+#include "surface_maps.hpp"
+#include "view_bounds.hpp"
+#include "draw_helpers.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace relay {
+
+using namespace scene_detail;
+
+void RaceEffects::emit(unsigned count,V3 position,V3 velocity,gfx::ParticleStyle style,Color color,float size,float life,
+                       float spread,float gravity,float drag,float stretch) {
+    const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
+    for (unsigned i=0;i<count && particles_.size()<limit;++i) {
+        const auto rnd=[&](){return random01(++sequence_);};
+        const float r=rnd();
+        const V3 jitter{rnd()-.5f,(style==gfx::ParticleStyle::Spark?.1f:-.26f)+rnd()*.85f,rnd()-.5f};
+        gfx::ParticleSprite sprite;
+        sprite.position=position+jitter*(style==gfx::ParticleStyle::Spark?.08f:.22f);
+        sprite.velocity=velocity+jitter*spread;
+        sprite.color=color;
+        sprite.style=style;
+        sprite.size=size*(.81f+r*.49f);
+        sprite.rotation=r*rf::pi*2.f;
+        sprite.stretch=stretch;
+        sprite.softness=style==gfx::ParticleStyle::Spark?.2f:.66f;
+        if (style==gfx::ParticleStyle::Spark || style==gfx::ParticleStyle::Smoke)
+            sprite.flight=gfx::ParticleFlight{{},{},0.f,gravity,drag,0.f};
+        particles_.push_back({sprite,life*(.72f+.56f*rnd()),0,gravity,drag});
+    }
+}
+void RaceEffects::appendMark(const MarkPoint& from,const MarkPoint& to,TireMark kind) {
+    if (kind==TireMark::Rubber) {
+        projectedTires_.push_front({from.center,to.center,from.width,to.width,from.opacity,to.opacity,from.uv});
+        if (projectedTires_.size()>1600u) projectedTires_.pop_back();
+        return;
+    }
+    const auto nearby=std::find_if(marks_.rbegin(),marks_.rend(),[&](const MarkChunk& chunk) {
+        return chunk.mesh.vertices.size()<64u*6u && boundsDistanceSquared(to.center,chunk.lo,{})<30.f*30.f;
+    });
+    if (nearby==marks_.rend()) {
+        marks_.emplace_back();
+        marks_.back().lo=marks_.back().hi=to.center;
+    } else if (nearby!=marks_.rbegin()) {
+        // Batch nearby wheels together, even when the previous racer marked a different part of the road.
+        std::rotate(std::prev(nearby.base()),nearby.base(),marks_.end());
+    }
+    auto& chunk=marks_.back();
+    const auto edge=[&](const MarkPoint& point,float u) {
+        constexpr std::array<Color,3> inks{{{.018f,.016f,.015f,1},{.30f,.198f,.11f,1},{.112f,.13f,.069f,1}}};
+        auto color=inks[unsigned(kind)];
+        color.a=point.opacity;
+        const auto p=point.center+point.across*(point.width*(2.f*u-1.f));
+        chunk.lo={std::min(chunk.lo.x,p.x),std::min(chunk.lo.y,p.y),std::min(chunk.lo.z,p.z)};
+        chunk.hi={std::max(chunk.hi.x,p.x),std::max(chunk.hi.y,p.y),std::max(chunk.hi.z,p.z)};
+        return gfx::Vertex{p,point.normal,color,u,point.uv};
+    };
+    chunk.mesh.smoothQuad(edge(from,0.f),edge(to,0.f),edge(to,1.f),edge(from,1.f));
+    chunk.dirty=true;
+}
+void RaceEffects::sampleTires(const Race& race,const PavingGrid* paving) {
+    const auto anchor=race.racers.front().vehicle.state.position;
+    for (unsigned i=0;i<race.racers.size();++i) {
+        const auto& v=race.racers[i].vehicle;
+        if (i && rf::flatDistance(v.state.position,anchor)>105.f) {
+            trails_[i]={};
+            continue;
+        }
+        for (unsigned j=0;j<v.wheels.size();++j) {
+            const auto& wheel=v.wheels[j];
+            auto& trail=trails_[i][j];
+            if (!wheel.grounded || wheel.normal.y<.35f) {
+                trail={};
+                continue;
+            }
+            const auto feedback=tireFeedback(wheel,v.spec(),v.brake);
+            const bool grass=wheel.surface.surface==Surface::Grass;
+            const auto kind=grass?TireMark::Grass:wheel.surface.loose>.34f?TireMark::Loose:TireMark::Rubber;
+            const float wet=std::max(race.weather().wetness*.62f,rf::clamp(wheel.surface.waterDepth*280.f));
+            const float rubber=std::max({.78f*feedback.braking,.86f*feedback.handbrake,
+                .24f*feedback.cornering,.53f*feedback.wheelspin});
+            const float travel=std::hypot(wheel.groundSpeed,wheel.lateralSpeed);
+            const float grassLoad=rf::clamp(wheel.normalLoad/(v.spec().mass*2.452f));
+            const float opacity=grass?.45f*smooth(.28f,2.4f,travel)*(.57f+.43f*grassLoad)*
+                    (.79f+.21f*std::max(wet,wheel.skid)):
+                kind==TireMark::Loose?(dustTrails_?.18f*smooth(.29f,.9f,wheel.skid):0.f):rubber*(1.f-wet*.67f);
+            const float tread=v.spec().tread(j<2);
+            const float width=tread*rf::mix(.36f,.56f,grass?smooth(.09f,.74f,wheel.skid):smooth(.05f,.56f,rubber));
+            V3 center=wheel.contact;
+            if (grass && paving) center.y=paving->elevation(cityLayout(),center);
+            center+=wheel.normal*(grass?.044f:kind==TireMark::Loose?.025f:0.f);
+            if (trail.active && trail.kind==kind) {
+                const V3 delta=center-trail.last.center;
+                const float length=rf::length(delta);
+                const float spacing=opacity<.028f?.055f:kind==TireMark::Rubber?.31f:grass?.25f:.18f;
+                if (length>spacing && length<3.4f && std::abs(delta.y)<.45f+length*.1f) {
+                    const auto across=rf::normalized(rf::cross(wheel.normal,delta));
+                    if (rf::dot(across,across)>.5f) {
+                        if (!trail.drawn) trail.last.across=across;
+                        const float end=opacity<.028f?std::min(1.f,.40f/length):1.f;
+                        const MarkPoint next{trail.last.center+delta*end,across,wheel.normal,
+                            opacity<.028f?0.f:opacity,width,trail.last.uv+length*end*.83f};
+                        appendMark(trail.last,next,kind);
+                        trail={next,opacity>=.028f,true,kind};
+                        continue;
+                    }
+                } else if (length<=spacing && opacity>=.028f) {
+                    continue;
+                }
+            }
+            trail={{center,{},wheel.normal,0.f,width,0.f},opacity>=.028f,false,kind};
+        }
+    }
+    while (marks_.size()>25) {
+        if (marks_.front().handle.value) retiredMarks_.push_back(marks_.front().handle);
+        marks_.pop_front();
+    }
+}
+void RaceEffects::clearMarks() {
+    for (const auto& chunk:marks_)
+        if (chunk.handle.value) retiredMarks_.push_back(chunk.handle);
+    marks_.clear();
+    projectedTires_.clear();
+    visibleTires_.clear();
+    trails_={};
+}
+void RaceEffects::clear() {
+    particles_.clear();
+    sprays_={};
+    clearMarks();
+    emitClock_=rainClock_=0;
+    sequence_=1349;
+}
+void RaceEffects::release(gfx::Renderer& renderer) {
+    clearMarks();
+    for (auto mesh:retiredMarks_) renderer.destroyMesh(mesh);
+    retiredMarks_.clear();
+    if (treadMask_.value) renderer.destroyTexture(treadMask_);
+    treadMask_={};
+}
+void RaceEffects::configure(unsigned density,bool markings) {
+    density=std::min(density,3u);
+    if (density_!=density) {
+        density_=density;
+        particles_.clear();
+        sprays_={};
+        rainClock_=0;
+    }
+    dustTrails_=markings;
+}
+void RaceEffects::ageParticles(float dt) {
+    for (auto& p:particles_) {
+        p.time+=dt;
+        p.sprite.age=rf::clamp(p.time/p.lifetime);
+        if (p.sprite.flight) {
+            p.sprite.flight->time=p.time;
+            continue;
+        }
+        p.sprite.velocity=p.drift+(p.sprite.velocity-p.drift)/(1.f+p.drag*dt)+V3{0,p.gravity*dt,0};
+        p.sprite.position+=p.sprite.velocity*dt;
+    }
+    std::erase_if(particles_,[](const Particle& p){return p.time>=p.lifetime;});
+}
+bool RaceEffects::emitInterval(float dt) {
+    emitClock_+=dt;
+    constexpr float interval=1.f/24.f;
+    if (emitClock_<interval) return false;
+    emitClock_=std::fmod(emitClock_,interval);
+    return true;
+}
+void RaceEffects::spray(const Wheel& wheel,WheelSpray& flow,V3 motion,V3 outward,float tread,
+                       const WeatherFrame& weather,const jsd::PhysicsWorld* world) {
+    constexpr float interval=1.f/24.f;
+    const float speed=std::hypot(wheel.groundSpeed,wheel.lateralSpeed);
+    const float depth=std::clamp(wheel.surface.waterDepth,0.f,.036f);
+    const auto normal=wheel.normal;
+    const auto travel=rf::normalized(motion-normal*rf::dot(motion,normal));
+    if (speed<1.6f || depth<.00014f || rf::dot(travel,travel)<.5f || wheel.normalLoad<35.f) {
+        flow={};
+        return;
+    }
+    const auto lateral=outward-normal*rf::dot(outward,normal);
+    const auto side=rf::normalized(lateral-travel*(.74f*rf::dot(lateral,travel)));
+    const float puddle=smooth(.0013f,.011f,depth);
+    const float load=smooth(55.f,2700.f,wheel.normalLoad);
+    const float shear=smooth(.6f,12.f,std::hypot(wheel.longitudinalSlipSpeed,wheel.lateralSpeed));
+    const float litres=1000.f*depth*tread*speed*(.39f+.61f*load);
+    const float spray=smooth(.026f,4.7f,litres);
+    const float motionScale=smooth(1.6f,36.f,speed);
+    const float height=(.23f+speed*(.032f+.079f*puddle))*(.83f+.17f*load);
+    const float spread=.31f+speed*(.055f+.09f*puddle)+1.4f*shear;
+    const auto origin=wheel.contact-travel*.11f+side*(tread*.37f)+normal*.067f;
+    const V3 jet=travel*(speed*(.14f+.065f*puddle))+side*spread+normal*height;
+    // One static ray per nearby wheel clamps the whole jet against a curb, wall or barrier.
+    float room=1.f;
+    if (world && spray>.085f) {
+        if (const auto hit=world->rayCast(origin,origin+jet*.24f,{.staticOnly=true}))
+            room=hit->fraction;
+    }
+    const auto budget=[&](float& fraction,float perSecond,unsigned limit) {
+        fraction+=perSecond*interval;
+        const auto count=std::min(limit,unsigned(fraction));
+        fraction-=float(count);
+        return count;
+    };
+    const float density=std::array{0.f,.50f,.80f,1.f}[density_];
+    const unsigned drops=budget(flow.droplets,density*(65.f*spray+95.f*puddle)*(.35f+.65f*motionScale),8u);
+    const unsigned mist=budget(flow.mist,density*(74.f*spray+31.f*shear)*motionScale,5u);
+    const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
+    for (unsigned j=0;j<drops+mist && particles_.size()<limit;++j) {
+        const auto rnd=[&](){return random01(++sequence_);};
+        const bool fine=j>=drops;
+        const float fan=rnd(),heightVariation=rnd();
+        gfx::ParticleSprite sprite;
+        // Jitter along the contact path so individual batches do not form stationary bands.
+        sprite.position=origin-travel*(rnd()*std::min(.65f,speed*interval))+
+            side*((rnd()-.5f)*tread*.81f)+normal*(rnd()*.045f);
+        sprite.velocity=jet+side*((fan-.36f)*spread*1.35f)+
+            travel*((rnd()-.48f)*speed*.18f)+normal*((heightVariation-.28f)*height*.92f);
+        sprite.velocity=sprite.velocity*rf::mix(.34f,1.f,room);
+        sprite.style=fine?gfx::ParticleStyle::WaterMist:gfx::ParticleStyle::WaterDrop;
+        sprite.color=fine?Color{.49f,.59f,.64f,.10f+.19f*spray}:Color{.70f,.77f,.81f,.23f+.29f*spray};
+        sprite.size=fine?(.081f+.17f*spray)*(.71f+rnd()*.79f):(.010f+.017f*puddle)*(.61f+rnd()*.90f);
+        sprite.rotation=fine?rnd()*rf::pi*2.f:0.f;
+        sprite.stretch=fine?.044f:.23f+.13f*motionScale;
+        sprite.softness=fine?.46f:.095f;
+        const float life=(fine?.32f+.27f*spray:.18f+.30f*puddle)*(.72f+.47f*rnd())*rf::mix(.26f,1.f,room);
+        sprite.flight=gfx::ParticleFlight{weather.wind*(fine?.83f:.18f),fine?V3{}:normal,
+            0.f,fine?-.82f:-9.81f,fine?2.45f:1.04f,rf::dot(wheel.contact,normal)};
+        particles_.push_back({sprite,life,0.f,0.f,0.f});
+    }
+}
+void RaceEffects::surfaceParticles(std::span<const Wheel> wheels,V3 velocity,V3 forward,float speed,
+                                   float frontTread,float rearTread,const WeatherFrame& weather,
+                                   std::array<WheelSpray,4>& flows,const jsd::PhysicsWorld* world) {
+    const auto right=rf::normalized(rf::cross(V3{0,1,0},forward));
+    for (unsigned j=0;j<wheels.size();++j) {
+        const auto& wheel=wheels[j];
+        const auto& ground=wheel.surface;
+        auto& flow=flows[j];
+        if (!wheel.grounded) {
+            flow={};
+            continue;
+        }
+        if (ground.loose<=.38f && ground.waterDepth>=.00014f)
+            spray(wheel,flow,velocity,right*(j%2u?1.f:-1.f),j<2?frontTread:rearTread,weather,world);
+        else flow={};
+        if (speed<5.f || (j<2 && wheel.skid<.45f && wheel.hydroplaning<.19f)) continue;
+        const V3 p=wheel.contact+wheel.normal*.065f;
+        if (ground.loose>.55f) {
+            if (speed<8.f && wheel.skid<.28f) continue;
+            const float dust=rf::clamp(speed/49.f+wheel.skid)*(1.f-.55f*ground.compaction)*
+                (1.f-.72f*weather.wetness);
+            const unsigned count=1u+unsigned(dust*3.1f);
+            emit(count,p,velocity*.26f+V3{0,.41f,0},gfx::ParticleStyle::Sand,{.69f,.455f,.267f,.25f+dust*.22f},
+                 .19f+.27f*dust,1.14f,2.5f,.15f,1.03f,.42f);
+            if (density_>=2 && wheel.skid>.41f && ground.compaction<.67f)
+                emit(1,p,velocity*.36f+wheel.normal*.96f,gfx::ParticleStyle::Sand,{.49f,.31f,.16f,.62f},.048f,.49f,2.7f,-10.f,.38f,.45f);
+        } else if (ground.waterDepth<.00014f && wheel.skid>.30f && speed>10.f) {
+            const float rubberSlip=smooth(.3f,.9f,wheel.skid);
+            const unsigned billows=1u+unsigned(rubberSlip*std::array{0.f,2.f,4.f,6.f}[density_]);
+            emit(billows,p,velocity*.09f+weather.wind*.16f+V3{0,.46f,0},gfx::ParticleStyle::Smoke,
+                 {.52f,.55f,.58f,.32f+rubberSlip*.16f},.27f+rubberSlip*.21f,1.20f,1.15f,.27f,.98f,0.f);
+        }
+    }
+}
+void RaceEffects::rainParticles(V3 position,V3 velocity,const WeatherFrame& weather,float dt) {
+    if (density_ && weather.rain>.02f) {
+        rainClock_+=dt;
+        if (rainClock_>1.f/45.f) {
+            rainClock_=std::fmod(rainClock_,1.f/45.f);
+            const unsigned drops=1u+unsigned(float(std::array{0u,7u,15u,24u}[density_])*weather.rain);
+            for (unsigned j=0;j<drops;++j) {
+                const auto rnd=[&](){return random01(++sequence_);};
+                const V3 p=position+velocity*.17f+V3{(rnd()-.5f)*37.f,3.2f+rnd()*11.f,(rnd()-.5f)*37.f};
+                const V3 falling=weather.wind*.54f+V3{0,-15.f,0};
+                emit(1,p,falling,gfx::ParticleStyle::Spark,{.69f,.83f,1.f,.17f+weather.rain*.14f},
+                    .012f,.57f,1.35f,-3.5f,.16f,5.1f);
+            }
+        }
+    } else rainClock_=0.f;
+}
+void RaceEffects::roadsideParticles(const RoadsideImpact& hit) {
+    if (!(hit.energy>0.f) || !std::isfinite(hit.energy)) return;
+    struct Fragments {
+        Color tint;
+        float size;
+        unsigned amount;
+    };
+    constexpr std::array materials{
+        Fragments{{.67f,.71f,.72f,.91f},.036f,5u}, // Painted sign and zinc mount.
+        Fragments{{.28f,.37f,.37f,.92f},.058f,5u}, // Bin housing and lid.
+        Fragments{{.47f,.31f,.18f,.91f},.068f,8u}, // Timber bench slats.
+        Fragments{{.42f,.47f,.49f,.95f},.055f,8u}, // Shelter frame and fittings.
+        Fragments{{.68f,.57f,.27f,.93f},.058f,6u}, // Signal body.
+        Fragments{{.48f,.53f,.54f,.95f},.042f,6u}, // Lamp door and footplate.
+    };
+    static_assert(materials.size()==unsigned(RoadsideKind::StreetLight)+1u);
+    const auto index=unsigned(hit.kind);
+    if (index>=materials.size()) return;
+    const auto& material=materials[index];
+    const float energy=std::sqrt(rf::clamp(hit.energy/5200.f));
+    const float strength=energy*(hit.broke?1.f:.61f);
+    const V3 drift=hit.velocity*.28f;
+    const V3 chips=drift-hit.normal*(hit.broke?.85f:-.95f)+V3{0,.76f+1.35f*strength,0};
+    const unsigned fragments=2u+unsigned(float(material.amount)*strength*float(density_)*.53f);
+    emit(fragments,hit.position,chips,gfx::ParticleStyle::Chip,
+        material.tint,material.size,.35f+.32f*strength,1.9f+3.1f*strength,-9.81f,.66f,.34f);
+
+    const bool shelter=hit.kind==RoadsideKind::BusShelter;
+    const bool powered=hit.kind==RoadsideKind::StreetLight || hit.kind==RoadsideKind::TrafficLight;
+    if (shelter || (powered && !hit.broke)) {
+        // Shelter glass fractures on the strike; lamp lenses on the fall.
+        const auto glass=hit.position+(shelter && hit.broke?V3{0,.65f,0}:V3{});
+        const unsigned shards=4u+unsigned(float(density_)*(shelter?12.f:5.f)*strength);
+        emit(shards,glass,chips+V3{0,.42f,0},gfx::ParticleStyle::Chip,{.65f,.83f,.86f,.86f},
+            .037f,.60f,2.1f+3.9f*strength,-9.81f,.52f,.25f);
+    }
+    if (powered && hit.broke)
+        emit(2u+unsigned(8.f*strength*float(density_)),hit.position,chips,gfx::ParticleStyle::Spark,
+            {2.8f,1.51f,.63f,.80f},.018f,.21f,4.4f,-9.81f,1.0f,4.0f);
+    if (hit.broke || strength>.27f)
+        emit(2u+unsigned(8.f*strength),hit.position,drift*.51f+V3{0,.68f,0},gfx::ParticleStyle::Dust,
+            {.48f,.44f,.38f,.46f},.16f+.15f*strength,.75f,1.9f,.16f,1.5f,0);
+}
+void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,float dt,
+        std::span<const RoadsideImpact> roadside) {
+    if (!density_) return;
+    dt=std::min(.06f,dt);
+    const auto& player=race.racers.front().vehicle;
+    ageParticles(dt);
+    for (const auto& event:roadside) {
+        if (rf::flatDistance(player.state.position,event.position)<75.f) roadsideParticles(event);
+    }
+    for (const auto& event:impacts) {
+        const auto& impact=event.impact;
+        if (!density_ || (event.racer && rf::flatDistance(player.state.position,impact.point)>70.f)) continue;
+        if (impact.scrape>0.f) {
+            emit(2+unsigned(float(density_)*5.f*impact.scrape),impact.point,
+                impact.tangent*.29f+impact.normal*1.85f,gfx::ParticleStyle::Spark,
+                {2.85f,1.21f,.29f,.84f},.027f,.275f,3.7f,-13.f,.83f,4.1f);
+        } else if (event.roadsideAppearance==~0u) {
+            emit((6+density_*2)+unsigned(float(density_)*13.f*impact.severity),impact.point,
+                 impact.normal*(4.4f+5.6f*impact.severity)+impact.tangent*.17f+V3{0,1.5f,0},
+                 gfx::ParticleStyle::Spark,{3.4f,1.44f,.38f,.94f},.036f,.49f,10.5f,-17.f,1.3f,4.8f);
+        }
+        constexpr uint32_t panels=crashPart(CrashPart::LeftHeadlight)-1u;
+        constexpr uint32_t glazing=(crashPart(CrashPart::LeftFrontWheel)-1u)&~panels;
+        if (impact.detached&glazing)
+            emit(7+density_*6,impact.point,impact.normal*3.4f+impact.tangent*.21f+V3{0,2.5f,0},
+                gfx::ParticleStyle::Chip,{.72f,.84f,.87f,.83f},.064f,.73f,7.3f,-9.81f,.42f,.26f);
+        if (impact.detached&panels)
+            emit(4+density_*3,impact.point,impact.normal*2.7f+impact.tangent*.13f+V3{0,1.8f,0},
+                gfx::ParticleStyle::Chip,{.32f,.34f,.36f,.91f},.038f,.56f,5.4f,-9.81f,.54f,.31f);
+        if (impact.severity>.50f) {
+            emit(9,impact.point,{0,.93f,0},gfx::ParticleStyle::Dust,{.48f,.43f,.39f,.48f},.37f,1.15f,3.8f,.17f,1.5f,0);
+        }
+    }
+    if (emitInterval(dt)) {
+        const float reach=std::array{0.f,23.f,62.f,120.f}[density_];
+        const auto wreckEffects=[&](const Vehicle& v,const Mat4& pose) {
+            if (v.bottoming>.23f && v.speed>10.f) {
+                const V3 p=rf::transformPoint(pose,{0,-v.spec().halfHeight+.075f,0});
+                emit(2u+unsigned(v.bottoming*4.f),p,v.state.velocity*.34f+V3{0,.71f,0},gfx::ParticleStyle::Spark,
+                    {3.7f,1.37f,.28f,.89f},.028f,.41f,5.5f,-12.f,1.15f,4.3f);
+            }
+            if (v.damage.engine>.23f) {
+                const float end=v.spec().electric?0.f:v.spec().frontWeight<.47f?-.27f:.32f;
+                const V3 p=rf::transformPoint(pose,{0,v.spec().electric?-.12f:.32f,
+                    v.spec().length*end-v.spec().massCenter()});
+                emit(1+unsigned(v.damage.engine*2),p,v.state.velocity*.33f+V3{0,.75f,0},gfx::ParticleStyle::Smoke,
+                     v.damage.engine>.71f?Color{.18f,.19f,.22f,.65f}:Color{.39f,.42f,.44f,.42f},.33f,1.36f,1.5f,.16f,.77f,0);
+            }
+        };
+        for (unsigned i=0;i<race.racers.size();++i) {
+            const auto& v=race.racers[i].vehicle;
+            const V3 offset=v.state.position-player.state.position;
+            if (rf::dot(offset,offset)>reach*reach) {
+                sprays_[i]={};
+                continue;
+            }
+            const auto pc=v.pose(1.f);
+            const auto forward=rf::normalized(rf::transformPoint(pc,{0,0,1})-rf::transformPoint(pc,{}));
+            const auto* sprayWorld=i==0?&race.world():nullptr;
+            surfaceParticles(v.wheels,v.state.velocity,forward,v.speed,v.spec().tread(true),v.spec().tread(false),
+                race.weather(),sprays_[i],sprayWorld);
+            wreckEffects(v,pc);
+        }
+        for (const auto& traffic:race.traffic()) {
+            const auto& v=traffic.vehicle;
+            if (v.damage.engine<=.23f && (v.bottoming<=.23f || v.speed<=10.f)) continue;
+            const V3 offset=v.state.position-player.state.position;
+            if (rf::dot(offset,offset)<reach*reach) wreckEffects(v,v.pose(1.f));
+        }
+    }
+    rainParticles(player.state.position,player.state.velocity,race.weather(),dt);
+}
+void RaceEffects::draw(gfx::Renderer& renderer,const gfx::Camera& camera,float aspect) {
+    const ViewBounds view(camera,aspect);
+    sprites_.clear();
+    sprites_.reserve(particles_.size());
+    for (const auto& p:particles_) {
+        auto s=p.sprite;
+        if (!s.flight) {
+            const V3 delta=s.position-camera.position;
+            if (rf::dot(delta,delta)>125.f*125.f) continue;
+            const bool spark=s.style==gfx::ParticleStyle::Spark;
+            if (!spark && s.style!=gfx::ParticleStyle::Chip) s.size*=1.f+s.age*1.55f;
+            const float fade=1.f-s.age;
+            s.color.a*=std::sqrt(fade)*(spark?1.f:fade);
+            const float extent=1.415f*s.size*(1.f+rf::length(s.velocity)*s.stretch)+.004f;
+            if (s.color.a<=0.f || !view.frustum.intersects({s.position,{extent,extent,extent}})) continue;
+        }
+        sprites_.push_back(s);
+    }
+    if (!sprites_.empty()) renderer.particles(sprites_);
+    visibleTires_.clear();
+    for (const auto& decal:projectedTires_) {
+        const auto middle=(decal.from+decal.to)*.5f;
+        const auto radius=rf::length(decal.to-decal.from)*.5f+std::max(decal.fromWidth,decal.toWidth);
+        if (view.sees(middle,{radius,radius,radius},112.f,.035f)) visibleTires_.push_back(decal);
+    }
+    if (!visibleTires_.empty()) renderer.tireDecals(visibleTires_);
+    for (auto retired:retiredMarks_) renderer.destroyMesh(retired);
+    retiredMarks_.clear();
+    if (marks_.empty()) return;
+    if (!treadMask_.value) {
+        constexpr unsigned edge=64;
+        std::array<unsigned char,edge*edge*4> pixels;
+        for (unsigned z=0;z<edge;++z) for (unsigned x=0;x<edge;++x) {
+            const float across=(float(x)+.5f)/edge;
+            const float along=(float(z)+.5f)/edge;
+            const float feather=1.f-smooth(.68f,.99f,std::abs(across*2.f-1.f));
+            const float flat=1.f-.26f*std::pow(.5f+.5f*std::cos(8.f*rf::pi*across),9.f);
+            const float grain=.77f+.23f*random01(x*6451u+z*3817u+1093u);
+            const float smear=.85f+.15f*std::sin((3.f*along+across)*2.f*rf::pi);
+            const auto i=(z*edge+x)*4;
+            pixels[i]=pixels[i+1]=pixels[i+2]=255;
+            pixels[i+3]=static_cast<unsigned char>(255.f*feather*flat*grain*smear+.5f);
+        }
+        treadMask_=renderer.createTexture(edge,edge,pixels,false);
+    }
+    gfx::Material material;
+    material.albedoTexture=treadMask_;
+    material.roughness=1.f;
+    material.indirectSpecular=0.f;
+    material.alphaMode=gfx::AlphaMode::Blend;
+    material.castShadow=false;
+    material.temporalReactive=true;
+    for (auto& chunk:marks_) {
+        const auto center=(chunk.lo+chunk.hi)*.5f,span=(chunk.hi-chunk.lo)*.5f;
+        if (!view.sees(center,span,112.f,.035f)) continue;
+        if (chunk.dirty) {
+            if (chunk.handle.value) renderer.updateMesh(chunk.handle,chunk.mesh.vertices);
+            else chunk.handle=renderer.createMesh(chunk.mesh.vertices);
+            chunk.dirty=false;
+        }
+        if (chunk.handle.value) renderer.submit({chunk.handle,{},material,8900u+chunk.handle.value,std::nullopt});
+    }
+}
+
+} // namespace relay

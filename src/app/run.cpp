@@ -1,0 +1,275 @@
+#include "run.hpp"
+#include "display.hpp"
+#include "game.hpp"
+#include "performance_trace.hpp"
+#include "renderer_check.hpp"
+#include "sdl_game.hpp"
+#include "loading_screen.hpp"
+#include "launch_splash.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <iostream>
+#include <jsd/asset_package.hpp>
+#include <jsd/assets.hpp>
+#include <jsd/filesystem.hpp>
+#include <stdexcept>
+
+namespace relay::app {
+
+namespace {
+constexpr char title[]="Apex Relay";
+}
+
+int runApexRelay(int argc,char** argv) {
+    try {
+        if (argc==2 && std::string_view(argv[1])=="--version") {
+            std::cout<<"Apex Relay "<<APEX_RELAY_VERSION<<'\n';
+            return 0;
+        }
+        constexpr auto desktopRendering=rf::DesktopRendering::PreferNative;
+#ifdef _WIN32
+        const auto diagnosticRendering=desktopRendering;
+#else
+        constexpr auto diagnosticRendering=rf::DesktopRendering::Automatic;
+#endif
+        const auto mode=argc>1?std::string_view(argv[1]):std::string_view{};
+        const bool tracePerformance=mode=="--diagnose-fps" && argc==3;
+        if (mode=="--gpu-info" && argc==2) {
+            std::optional<rf::Platform> platform;
+            try {
+                platform.emplace(true,320,180,false,title,std::filesystem::path{},desktopRendering);
+            } catch (const std::runtime_error&) {
+                reportGraphicsAdapters(nullptr);
+                throw;
+            }
+            const auto driver=platform->graphicsDriver();
+            std::cout<<"Apex Relay GPU "<<driver.renderer<<'\n'<<graphicsApiName(driver)<<'\n'<<driver.version<<'\n';
+            reportGraphicsSelection(std::cout,*platform,driver);
+            rf::gfx::Renderer renderer(*platform,rf::gfx::GraphicsSettings::minimal());
+            reportGraphicsCapabilities(renderer.capabilities());
+            reportGraphicsAdapters(&*platform);
+            return 0;
+        }
+        if ((mode=="--backend-info" || mode=="--verify-renderer") && argc==2) {
+            rf::Platform platform(true,320,180,false,title,{},diagnosticRendering);
+            if (mode=="--verify-renderer") {
+                verifyRenderer(platform);
+                return 0;
+            }
+            rf::gfx::Renderer renderer(platform,rf::gfx::GraphicsSettings::minimal());
+            reportGraphicsDriver(platform,renderer);
+            return 0;
+        }
+        const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
+            workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
+            verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
+            captureOpening=mode=="--capture-opening";
+        const bool diagnostic=capture || benchmark || benchmarkSuite || profile || workshop || newCar || career ||
+            verifySession || verifyCityUpdate || captureOpening;
+        const bool diagnosticWindow=diagnostic && argc==4 && std::string_view(argv[3])=="--windowed";
+        const bool captureModel=newCar && argc==5 && std::string_view(argv[3])=="--model";
+        auto capturedCar=productionCar;
+        if (captureModel) {
+            const auto selected=std::ranges::find_if(playableCars,[&](auto car) {
+                return vehicleAssetStem(car)==std::string_view(argv[4]);
+            });
+            if (selected==playableCars.end()) {
+                std::cerr<<"Unknown playable car "<<argv[4]<<'\n';
+                return 2;
+            }
+            capturedCar=*selected;
+        }
+        const bool captureSize=(capture || profile || benchmark || benchmarkSuite || workshop || newCar || captureOpening ||
+            verifyCityUpdate) &&
+            argc==5 && std::string_view(argv[3])=="--size";
+        int width=verifySession?480:benchmark || benchmarkSuite?1920:capture || verifyCityUpdate?1024:1280;
+        int height=verifySession?270:benchmark || benchmarkSuite?1080:capture || verifyCityUpdate?576:720;
+        bool sizeValid=true;
+        if (captureSize) {
+            const std::string_view size=argv[4];
+            const auto space=size.find('x');
+            const auto parse=[](std::string_view value,int& result) {
+                const auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),result);
+                return error==std::errc{} && end==value.data()+value.size();
+            };
+            sizeValid=space!=size.npos && parse(size.substr(0,space),width) && parse(size.substr(space+1),height) &&
+                width>=320 && width<=3840 && height>=180 && height<=2160;
+        }
+        if (argc>1 && !tracePerformance && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
+            std::cerr<<"Usage: apex-relay [--version | --capture DIRECTORY | --benchmark DIRECTORY | --render-profile DIRECTORY] [--windowed]\n"
+                "       apex-relay --benchmark DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --benchmark-suite DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --capture-workshop DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --capture-career DIRECTORY [--windowed]\n"
+                "       apex-relay --capture-opening DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --gpu-info\n"
+                "       apex-relay --diagnose-fps DIRECTORY\n"
+                "       apex-relay --backend-info\n"
+                "       apex-relay --verify-renderer\n"
+                "       apex-relay --verify-session\n"
+                "       apex-relay --verify-city-update DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n";
+            return 2;
+        }
+        struct DiagnosticProfile {
+            std::filesystem::path directory;
+            ~DiagnosticProfile() {
+                if (directory.empty()) return;
+                std::error_code error;
+                std::filesystem::remove_all(directory,error);
+            }
+        } scratch;
+        if (verifySession || verifyCityUpdate) {
+            const auto leaf="apex-relay-checkpoint-"+std::to_string(Clock::now().time_since_epoch().count())+
+                "-"+std::to_string(std::random_device{}());
+            const auto path=std::filesystem::temp_directory_path()/leaf;
+            if (!std::filesystem::create_directory(path)) throw std::runtime_error("Could not create session test profile");
+            scratch.directory=path;
+        }
+        const bool interactive=!diagnostic;
+        const auto install=rf::executableDirectory();
+        std::optional<LaunchSplash> splash;
+        if (interactive) splash.emplace(install);
+        const auto data=verifySession || verifyCityUpdate?scratch.directory:diagnostic?std::filesystem::path{}:userData();
+        auto prefs=loadPreferences(data);
+        const auto rendering=interactive || diagnosticWindow?desktopRendering:diagnosticRendering;
+        rf::Platform platform(!interactive&&!diagnosticWindow,width,height,interactive&&prefs.menu.fullscreen,
+                              title,{},rendering);
+        const auto driver=platform.graphicsDriver();
+        const bool software=driver.isSoftware();
+        if (interactive || diagnosticWindow) {
+            std::clog<<"Apex Relay GPU "<<driver.renderer<<'\n'<<driver.version<<'\n';
+            reportGraphicsSelection(std::clog,platform,driver);
+        }
+        if (prefs.adaptivePerformance && software)
+            prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,relay::PerformanceTier::Software);
+        if (profile || verifyCityUpdate) {
+            if (!software) prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::High);
+            prefs.adaptivePerformance=false;
+            prefs.menu.graphics.renderer.gpuProfiling=profile;
+            prefs.menu.graphics.renderer.gpuTargetHz=0;
+            prefs.menu.vsync=false;
+        }
+#ifdef _WIN32
+        if (interactive)
+#else
+        if (interactive && prefs.menu.resolution.width>0 && !applyDisplay(platform,prefs.menu.resolution,prefs.menu.fullscreen))
+#endif
+            prefs.menu.resolution=prefs.menu.selectedResolution={};
+        const std::vector<std::filesystem::path> packages{
+            install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
+        const auto assetRoot=install/"assets";
+        const bool looseVehicle=std::filesystem::is_regular_file(assetRoot/"vehicles"/"daybreak-20.glb");
+        if (!looseVehicle && std::any_of(packages.begin(),packages.end(),[](const auto& pack) {
+                return std::filesystem::exists(pack);
+            })) {
+            for (const auto& pack:packages)
+                if (!std::filesystem::is_regular_file(pack))
+                    throw std::runtime_error("Missing runtime package "+pack.filename().string());
+            jsd::mountAssetPackages(assetRoot,packages,{'A','R','P','A','K','M','1',0});
+        }
+        std::optional<LoadingScreen> loadingScreen;
+        if (interactive) {
+            loadingScreen.emplace(platform);
+            loadingScreen->loadBackdrop(assetRoot,splash->takeArtwork());
+            loadingScreen->begin("Starting Apex Relay",true);
+            splash.reset();
+        }
+        const auto shaderProgress=[&](const rf::gfx::ShaderBuildProgress& step,float start,float width) {
+            if (!loadingScreen) return;
+            const float fraction=step.planned?float(step.completed)/float(step.planned):0.f;
+            loadingScreen->update(step.phase,start+width*std::clamp(fraction,0.f,1.f));
+        };
+        if (loadingScreen) loadingScreen->update("Starting audio",.05f);
+        relay::RacingAudio audio;
+        audio.setMaster(relay::audioGain(prefs.menu.audio.master));
+        rf::gfx::RendererStartup startup;
+        startup.warmup=software?rf::gfx::ShaderWarmup::Driving:rf::gfx::ShaderWarmup::All;
+        startup.deferOptionalWarmup=interactive;
+        if (loadingScreen) startup.progress=[&](const auto& step) { shaderProgress(step,.08f,.64f); };
+        if (capture) startup.progress=[](const auto& progress) {
+            if (progress.phase=="Graphics ready")
+                std::cout<<progress.completed<<" startup shader programs ready ("<<progress.compiled
+                    <<" compiled, "<<progress.cached<<" restored)"<<std::endl;
+        };
+        rf::gfx::Renderer renderer(platform,prefs.menu.graphics.renderer,std::move(startup));
+        prefs.menu.graphicsTier=relay::performanceTier(renderer.capabilities(),software);
+        if (prefs.adaptivePerformance) {
+            prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,prefs.menu.graphicsTier);
+            renderer.setSettings(prefs.menu.graphics.renderer);
+        }
+        if (loadingScreen) loadingScreen->update("Loading interface",.74f);
+        Interface ui(renderer,install/"assets");
+        if (loadingScreen) {
+            renderer.warmupDeferredShaders([&](const auto& step) { shaderProgress(step,.77f,.15f); });
+            loadingScreen->update("Loading game data",.94f);
+        }
+        Game game(platform,renderer,audio,ui,data,std::move(prefs));
+        if (captureOpening) {
+            game.showOpening(nullptr,jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (verifySession) {
+            game.verifySession();
+            return 0;
+        }
+        if (verifyCityUpdate) {
+            game.verifyCityUpdate(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (career) {
+            game.captureCareer(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (workshop) {
+            game.captureWorkshop(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (newCar) {
+            game.captureCar(jsd::utf8_path(argv[2]),capturedCar);
+            return 0;
+        }
+        if (benchmark) {
+            game.captureBenchmark(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (benchmarkSuite) {
+            game.captureBenchmarkSuite(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (profile) {
+            game.captureRenderProfile(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (capture) {
+            game.capture(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        std::optional<PerformanceTrace> trace;
+        if (tracePerformance) trace.emplace(platform,jsd::utf8_path(argv[2]));
+        game.showOpening(&*loadingScreen);
+        game.startInteractive(trace?&*trace:nullptr,*loadingScreen);
+        loadingScreen->update("Opening main menu",1.f,true);
+        Controls controls(platform);
+        using Clock=std::chrono::steady_clock;
+        auto previous=Clock::now();
+        for (;;) {
+            const auto now=Clock::now();
+            const double seconds=std::chrono::duration<double>(now-previous).count();
+            previous=now;
+            if (trace) trace->observeInterval(seconds);
+            if (!game.frame(seconds,controls.poll(game.canOrbit(),game.drivingView(),game.mapOpen()))) return 0;
+            if (platform.width<=0 || platform.height<=0) SDL_Delay(16);
+            else if (!game.drivingView()) SDL_Delay(1);
+        }
+    } catch (const jsd::shell::StartupCancelled&) {
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr<<"Apex Relay: "<<e.what()<<'\n';
+        return 1;
+    }
+}
+
+} // namespace relay::app

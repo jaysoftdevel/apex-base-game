@@ -1,0 +1,54 @@
+#pragma once
+
+#include "vehicle.hpp"
+#include "road_markings.hpp"
+#include <array>
+#include <span>
+
+namespace relay {
+class CityLayout;
+struct WeatherFrame;
+
+
+struct TrafficCar {
+    TrafficCar(jsd::PhysicsWorld&,CarClass,Color,unsigned id);
+    Vehicle vehicle;
+    unsigned id;
+    int turnSignal{};
+    float impactCooldown{},scrapeCooldown{};
+    void respondToImpact(float severity);
+    void requestHorn(bool impact=true);
+private:
+    friend class AmbientTraffic;
+    void queueHorn(bool impact,bool sound);
+    void updatePlayerHorn(float dt);
+    unsigned lane{},next{};
+    unsigned hornSequence{};
+    float station{},wait{},targetSpeed{},hornCooldown{},recovering{},laneError{};
+    float playerWait{},playerHornTime{};
+    bool enterNext{},sawCrossing{},hornPending{},impactHorn{};
+    bool blockedByPlayer{};
+};
+
+struct TrafficHorn {
+    unsigned id;
+    V3 position;
+    bool impact{};
+};
+
+class AmbientTraffic {
+public:
+    static constexpr unsigned maxCars=18;
+    static void prepareNetwork();
+    void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt);
+    void finishTick(jsd::PhysicsWorld&);
+    std::span<const TrafficCar> cars() const { return cars_; }
+    TrafficCar* find(jsd::Body);
+    std::vector<TrafficHorn> takeHorns();
+private:
+    void plan(const Vehicle& player,const WeatherFrame&);
+    std::vector<TrafficCar> cars_;
+    unsigned spawnSerial_{};
+    float spawnTime_{},planTime_{};
+};
+}

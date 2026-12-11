@@ -1,0 +1,56 @@
+#include "game.hpp"
+#include "city_preload.hpp"
+#include "load_progress.hpp"
+#include "loading_screen.hpp"
+#include <iostream>
+
+namespace relay::app {
+
+void Game::preloadMenuCity() {
+    if (!loadingScreen_ || screen_!=Screen::Title || scene_.cityReady() ||
+        race_ || quit_ || Clock::now()<preloadAfter_) return;
+    if (!cityPreload_) {
+        const auto approach=layout_.track(Venue::River).at(-74.f);
+        preloadOrigin_=layout_.recoveryPoint(approach.position,approach.tangent).first;
+        try {
+            cityPreload_=std::make_unique<CityPreload>(renderer_,layout_,preloadOrigin_);
+        } catch (const std::system_error& error) {
+            preloadAfter_=Clock::time_point::max();
+            std::clog<<"Apex Relay city preload: "<<error.what()<<'\n';
+            return;
+        }
+    }
+    cityPreload_->serviceMenuFrame();
+}
+
+void Game::prepareCity(std::optional<V3> start) {
+    const bool ready=scene_.cityReady();
+    if (ready && !start) return;
+    const auto started=Clock::now();
+    bool visible=loadingScreen_ && !ready;
+    if (visible) loadingScreen_->begin("Preparing Glassport");
+    const auto progress=[&](std::string_view phase,float completion) {
+        if (!loadingScreen_ || (ready && !visible &&
+            (completion>=1.f || Clock::now()-started<std::chrono::milliseconds(100)))) {
+            pollLoadEvents(platform_);
+            return;
+        }
+        if (!visible) {
+            loadingScreen_->begin(phase);
+            visible=true;
+        }
+        loadingScreen_->update(phase,completion);
+    };
+
+    if (ready) scene_.warmCity(*start,130.f,progress);
+    else if (cityPreload_) {
+        auto preloaded=cityPreload_->finish([&](std::string_view phase,float completion) {
+            progress(phase,completion*.90f);
+        });
+        cityPreload_.reset();
+        scene_.prepare(progress,start.value_or(preloadOrigin_),std::move(preloaded),preloadOrigin_);
+    } else scene_.prepare(progress,start);
+    if (visible) loadingScreen_->update("Ready to drive",1.f,true);
+}
+
+} // namespace relay::app

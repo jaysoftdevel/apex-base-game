@@ -1,0 +1,3400 @@
+#include <algorithm>
+#include <string>
+#include "app/supersample_guard.hpp"
+#include "race.hpp"
+#include "race_records.hpp"
+#include "scene/city_environment.hpp"
+#include "city_benchmark.hpp"
+#include "city_survey.hpp"
+#include "legacy_vehicle_limits.hpp"
+#include "navigation.hpp"
+#include "occlusion_grid.hpp"
+#include "paint_finishes.hpp"
+#include "vehicle/tire_contact.hpp"
+#include "workshop.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace {
+using namespace relay;
+void require(bool result,const char* message) {
+    if (!result)
+        throw std::runtime_error(message);
+}
+void supersamplingUnderLoad() {
+    app::SupersampleGuard guard;
+    guard.reset(2.f);
+    require(guard.observe(10,8,110.)==2.f && guard.observe(11,8,110.)==2.f &&
+        guard.observe(12,9,110.)==2.f && guard.observe(13,10,110.)==1.f,
+        "Max must reduce oversampling only after three distinct slow GPU frames");
+    require(guard.observe(14,12,10.)==1.f && guard.observe(15,13,10.)==1.f,
+        "A resolution change must discard outstanding measurements from the old resolution");
+    for (std::uint64_t frame=14;frame<163;++frame)
+        require(guard.observe(frame+2,frame,10.)==1.f,"Max restored oversampling before the GPU had stable headroom");
+    require(guard.observe(165,163,10.)==1.25f,"Max must restore oversampling in quarter steps");
+    guard.reset(.85f);
+    require(guard.observe(170,168,250.)==.85f,"The guard must respect a native or lower render scale");
+}
+void sceneryVisibility() {
+    using rf::CullingFrustum;
+    constexpr V3 eye{},forward{0,0,1};
+    const auto projection=rf::cameraVisibilityMatrix(eye,forward,90.f,1.f,.05f,100.f);
+    const CullingFrustum guard(projection);
+    const CullingFrustum screen(rf::cameraVisibilityMatrix(eye,forward,90.f,1.f,.05f,100.f,1.f));
+    const rf::VisibilityBounds margin{{22,0,20},{.2f,.2f,.2f}};
+    require(guard.intersects(margin) && !screen.intersects(margin) &&
+        guard.intersects({{24.5f,0,20},{.7f,.5f,.5f}}) &&
+        !guard.intersects({{25.5f,0,20},{.2f,.2f,.2f}}) &&
+        !guard.intersects({{0,0,-12},{1,1,1}}),
+        "The camera prefetch margin failed to cover 20 percent of the viewport extent");
+    const int mask=guard.clip({{0,0,20},{2,2,2}});
+    require(mask==0 && guard.clip({{0,0,20},{1,1,1}},mask)==0,
+        "A contained visibility node did not pass its plane mask on to its children");
+
+    OcclusionGrid occlusion(projection);
+    occlusion.add({{-7,-6,12},{14,0,0},{0,12,0},{0,0,-1}},eye,100.f);
+    require(occlusion.hides({{0,0,24},{1,1,1}}) &&
+        !occlusion.hides({{0,0,8},{1,1,1}}) &&
+        !occlusion.hides({{12,0,24},{3,2,1}}) &&
+        !occlusion.hides({{0,0,4},{1,1,4}}),
+        "A solid facade failed to hide rear geometry or clipped a partly visible box");
+    OcclusionGrid turned(rf::cameraVisibilityMatrix(eye,{1,0,0},90.f,1.f,.05f,100.f));
+    turned.add({{-7,-6,12},{14,0,0},{0,12,0},{0,0,-1}},eye,100.f);
+    require(!turned.hides({{24,0,0},{1,1,1}}),"A camera turn left an occluder in the viewport");
+}
+void geometry() {
+    const OpenWorld world;
+    const auto& city=cityLayout();
+    for (const auto venue:seriesVenues) {
+        const auto& track=world.track(venue);
+        const auto streets=city.route(venue);
+        require(track.length()>1900.f && track.length()<4000.f && track.gateCount()==int(streets.size()),
+            "A race lost its route or a street checkpoint");
+        for (std::size_t i=0;i<streets.size();++i) {
+            const auto& street=city.streetBetween(streets[i],streets[(i+1)%streets.size()]);
+            const auto gate=track.at(track.gateDistance(int(i)));
+            const auto road=street.project(gate.position);
+            require(std::abs(road.offset)<.03f &&
+                std::abs(rf::dot(gate.tangent,rf::normalized(street.tangent(road.along))))>.998f,
+                "A race gate is out of line with its street");
+        }
+        for (float s=0;s<track.length();s+=5.39f) {
+            const auto point=track.at(s);
+            for (float side:{-2.2f,0.f,2.2f}) {
+                const auto p=track.lane(s,side);
+                const auto hit=track.project(p);
+                require(city.roadClearance(p)<-.30f && std::abs(p.y-world.elevation(p.x,p.z))<.0002f,
+                    "The racing lanes leave the paved road or disagree with open world terrain");
+                if (std::abs(point.curvature)<.01f)
+                    require(std::abs(track.gap(s,hit.s))<.82f && std::abs(hit.offset-side)<.10f,
+                        "Straight lane projection drifted");
+            }
+        }
+        for (float s:{-32.f,-24.f,-16.f,-8.f}) {
+            for (float lane:{-2.17f,2.17f}) {
+                const auto p=track.lane(s,lane);
+                require(city.roadClearance(p)<-1.f && std::abs(track.curvatureAt(s))<.001f,
+                    "A grid position is in a corner or on the curb");
+            }
+        }
+        require(!track.turns().empty(),"Course has no upcoming turn cues");
+        const auto first=track.turns().front();
+        const auto forward=track.nextTurn(first.apex,20.f),reverse=track.nextTurn(first.apex,20.f,true);
+        require(forward && reverse && forward->distance==0.f && reverse->distance==0.f &&
+            std::abs(forward->curvature+reverse->curvature)<1e-6f,"Turn cue did not reverse with direction");
+        require(std::abs(track.gap(track.length()-2.5f,1.5f)-4.f)<.01f,"Start-line wrap");
+    }
+}
+void terrainResponses() {
+    const auto& city=cityLayout();
+    const Track orchard(Venue::Orchard);
+    for (float offset:{-4.f,-1.f,0.f,1.f,4.f}) {
+        require(std::abs(orchard.lane(orchard.length()-.003f,offset).y-orchard.lane(.003f,offset).y)<.01f,
+            "Road profile jumps at the lap seam");
+    }
+    const auto road=std::find_if(city.streets().begin(),city.streets().end(),[](const CityStreet& s) {
+        return s.kind==StreetKind::Orchard && s.length>45.f;
+    });
+    const auto p=road->at(road->length*.5f,road->halfWidth+.73f);
+    const auto middle=road->at(road->length*.5f);
+    const auto shoulder=city.ground(p.x,p.z).material,asphalt=city.ground(middle.x,middle.z).material;
+    require(asphalt.surface==Surface::Asphalt && shoulder.surface==Surface::Gravel &&
+        shoulder.roughness>asphalt.roughness && shoulder.rolling>asphalt.rolling && shoulder.grip<asphalt.grip,
+        "Paved streets and loose shoulders lost their separate contact behavior");
+    const auto& bank=city.streetBetween(183,184);
+    const float s=bank.length*.49f;
+    const auto groundAt=[&](float offset) {
+        const auto point=bank.at(s,offset);
+        return city.ground(point.x,point.z,true);
+    };
+    const auto apex=groundAt(0.f),inside=groundAt(-4.f),outside=groundAt(4.f);
+    require(apex.material.surface==Surface::Asphalt && apex.normal.y>.99f &&
+        outside.height-inside.height>.30f && rf::dot(apex.normal,bank.lateral(s))<-.038f,
+        "Orchard's bank did not reach the driving surface");
+    const auto lip=groundAt(bank.halfWidth+.015f),kerb=groundAt(bank.halfWidth+.48f);
+    const auto runoff=groundAt(bank.halfWidth+2.4f);
+    require(kerb.material.surface==Surface::Kerb && kerb.height-lip.height>.055f &&
+        runoff.material.surface==Surface::Concrete && runoff.material.loose<.02f,
+        "Orchard's raised kerb and paved runoff lost their tire contact surfaces");
+    const auto pool=std::find_if(city.pools().begin(),city.pools().end(),[&](const CityPool& pool) {
+        const V3 outside=pool.position+pool.side*(pool.width+.25f);
+        return pool.depth>.009f && pool.width>.85f && city.ground(pool.position.x,pool.position.z).material.waterDepth>.009f &&
+            city.ground(outside.x,outside.z).material.waterDepth<.0015f;
+    });
+    require(pool!=city.pools().end(),"No deep puddle has a matching tire-contact footprint");
+    const auto play=[&](V3 wheelPosition) {
+        jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+        const auto type=CarClass::Boss302;
+        Vehicle car(world,type,{},carSpec(type).color,8.f);
+        const auto forward=rf::normalized(V3{pool->forward.x,0,pool->forward.z});
+        const auto right=rf::cross({0,1,0},forward);
+        V3 spawn=wheelPosition-forward*car.localWheel(1).z-right*car.localWheel(1).x;
+        spawn.y=city.elevation(spawn.x,spawn.z);
+        car.place(world,spawn,forward);
+        world.velocity(car.body,forward*43.f);
+        car.finishTick(world);
+        for (unsigned i=0;i<car.wheels.size();++i) car.wheels[i].omega=43.f/car.spec().radius(i<2);
+        for (int i=0;i<20;++i) {
+            world.clearForces(car.body);
+            car.apply(world,city,{},1.f/120.f);
+        }
+        return car.wheels[1];
+    };
+    const auto intoPool=play(pool->position),besidePool=play(pool->position+pool->side*(pool->width+.25f));
+    require(intoPool.grounded && besidePool.grounded && intoPool.surface.waterDepth>besidePool.surface.waterDepth+.004f &&
+        intoPool.hydroplaning>besidePool.hydroplaning+.18f && intoPool.gripLimit<besidePool.gripLimit*.90f,
+        "A wheel hitting standing water did not lose enough grip");
+    require(intoPool.normalLoad>0.f && intoPool.deflection>.003f && intoPool.deflection<.042f,
+        "Loaded tire compliance was lost");
+}
+void worldConnections() {
+    const OpenWorld world;
+    const auto& city=cityLayout();
+    for (const auto& event:world.events()) {
+        require(world.nearbyEvent(event.position)==event.venue &&
+            !world.nearbyEvent(event.position+V3{0,7.f,0}) &&
+            !world.nearbyEvent(event.position+V3{0,0,27.f}),"The race has an invalid approach zone");
+        const auto approach=world.track(event.venue).at(-10.f);
+        const auto [start,heading]=world.recoveryPoint(approach.position,approach.tangent);
+        require(rf::distance(start,event.position)<.001f && rf::dot(heading,event.forward)>.999f &&
+            city.roadClearance(start)<-2.5f,
+            "A race launch does not line up with its open world street");
+    }
+    const auto deck=std::find_if(city.streets().begin(),city.streets().end(),[](const CityStreet& s) {
+        return s.kind==StreetKind::Bridge && s.length>85.f;
+    });
+    require(deck!=city.streets().end(),"No full river bridge");
+    auto spawn=deck->at(4.f);
+    spawn.y=world.elevation(spawn.x,spawn.z);
+    Race drive(world,CarClass::Boss302,{},spawn,deck->direction);
+    auto& car=drive.racers.front().vehicle;
+    bool crossedWater=false;
+    for (unsigned i=0;i<2300;++i) {
+        const auto p=car.state.position;
+        const float s=rf::clamp(rf::dot(p-deck->start,deck->direction),0.f,deck->length);
+        if (s>deck->length-9.f) break;
+        crossedWater|=city.waterDistance(p.x,p.z)<-10.f;
+        const auto local=rf::transformPoint(rf::inverse(car.pose(1.f)),deck->at(s+11.f));
+        const float angle=std::atan2(2.f*car.spec().wheelbase*local.x,std::max(5.f,local.x*local.x+local.z*local.z));
+        const float speed=car.longitudinalSpeed();
+        drive.tick(1.f/120.f,{rf::clamp((14.f-speed)/6.f),rf::clamp((speed-14.f)/6.f),
+            rf::clamp((angle-car.state.angularVelocity.y*.08f)/car.steerRange(),-1.f,1.f)});
+    }
+    require(crossedWater && car.speed>7.f && drive.racers.front().recoveries==0 &&
+        rf::flatDistance(car.state.position,deck->at(deck->length))<13.f,"A bridge does not support a driveable river crossing");
+}
+void waterfrontRecovery() {
+    const OpenWorld map;
+    const auto& city=cityLayout();
+    V3 river{};
+    for (std::size_t i=1;i+1<city.river().size();++i) {
+        const auto& station=city.river()[i];
+        if (!city.waterAt(station.position.x,station.position.z) || city.roadClearance(station.position)<12.f) continue;
+        river=station.position;
+        break;
+    }
+    V3 lake{};
+    for (const auto point:city.lake()) lake+=point;
+    lake=lake/float(city.lake().size());
+    require(city.waterAt(river.x,river.z) && city.waterAt(lake.x,lake.z),"The rendered river and lake have no water footprint");
+    const auto [spawn,forward]=city.recoveryPoint(river);
+    Race drive(map,CarClass::Boss302,{},spawn,forward);
+    auto& car=drive.racers.front().vehicle;
+    unsigned resets=0;
+    for (const auto water:{river,lake}) {
+        auto incoming=water;
+        incoming.y=CityLayout::waterLevel+.50f;
+        car.place(drive.world(),incoming,forward);
+        const float fuel=car.fuel;
+        drive.tick(1.f/120.f,{});
+        const auto expected=city.closestStreetRecovery(water,forward).first;
+        const auto landed=car.state.position;
+        require(drive.waterRecoveries()==++resets && drive.racers.front().recoveries==resets &&
+            city.roadClearance(landed)<-1.f && rf::flatDistance(landed,expected)<.12f && car.speed<.01f &&
+            std::abs(car.fuel-fuel)<.001f,
+            "The car did not return to the nearest legal lane as soon as it reached open water");
+    }
+
+    PromenadeGround deck;
+    const float low=CityLayout::waterLevel+2.f;
+    deck.addQuad({river.x-4.f,low,river.z-7.f},{river.x-4.f,low+.70f,river.z+7.f},
+        {river.x+4.f,low+.70f,river.z+7.f},{river.x+4.f,low,river.z-7.f});
+    const auto top=deck.top(river.x,river.z);
+    require(top && std::abs(top->height-low-.35f)<.001f && top->normal.y>.99f && top->normal.z<-.035f,
+        "The promenade height and slope disagree with its triangles");
+    drive.addPromenade(deck);
+    const auto hit=drive.world().rayCast({river.x,low+4.f,river.z},{river.x,low-1.f,river.z});
+    require(hit && std::abs(hit->position.y-top->height)<.002f,"The promenade deck does not also block the chassis");
+    car.place(drive.world(),{river.x,top->height,river.z},{0,0,1});
+    drive.setWeather({Weather::Showers,0.,12.f,.80f,.48f,.1f,.91f});
+    for (int i=0;i<60;++i) drive.tick(1.f/120.f,{0.f,.74f});
+    require(drive.waterRecoveries()==resets && std::all_of(car.wheels.begin(),car.wheels.end(),[](const Wheel& wheel) {
+        return wheel.grounded && wheel.surface.surface==Surface::WetConcrete;
+    }),"The sloped promenade lost tire support or flooded a car on the deck");
+}
+void waypointRouting() {
+    const OpenWorld world;
+    const auto& city=cityLayout();
+    const auto& garage=city.garage();
+    const auto& canal=city.streets()[garage.approach.street];
+    const V3 start=canal.at(38.f);
+    const auto marker=world.roadWaypoint(canal.at(72.f,3.1f));
+    require(marker.road.street==garage.approach.street && std::abs(marker.road.along-72.f)<.01f &&
+        marker.name==canal.name,"map pins do not snap to the selected street");
+    Navigation route;
+    route.select(city,start,marker);
+    require(route.path().size()>2 && std::abs(route.remaining()-34.f)<.01f && !route.cue().turn &&
+        rf::dot(route.cue().incoming,canal.direction)>.98f,"a destination on the same street uses the wrong path");
+    const auto plannedRevision=route.revision();
+    const std::vector<RouteMark> anchors(route.marks().begin(),route.marks().end());
+    for (int i=1;i<=20;++i) {
+        const float distance=.73f*float(i);
+        route.update(city,canal.at(38.f+distance,canal.laneCenter(true,0)+.2f*std::sin(float(i))));
+        require(route.revision()==plannedRevision && route.marks().size()==anchors.size() &&
+            std::abs(route.progress()-distance)<.015f,"tracking a route rebuilt its stationary arrows");
+        for (unsigned m=0;m<anchors.size();++m) {
+            require(rf::distance(anchors[m].position,route.marks()[m].position)<.0001f &&
+                rf::distance(anchors[m].heading,route.marks()[m].heading)<.0001f,"a waypoint arrow moved with the car");
+        }
+    }
+    route.update(city,canal.at(55.f));
+    require(std::abs(route.remaining()-17.f)<.01f,"the remaining route did not advance");
+    route.update(city,marker.position);
+    require(route.arrived() && route.path().empty(),"arriving did not end route guidance");
+    route.update(city,canal.at(24.f));
+    require(!route.target(),"guidance stayed active after leaving the destination");
+
+    const auto& north=city.streetBetween(65,66);
+    const auto crossRiver=world.roadWaypoint(north.at(north.length*.55f));
+    route.select(city,start,crossRiver);
+    bool crossed=false,markedIntersection=false;
+    for (std::size_t i=1;i<route.path().size();++i) {
+        const auto a=route.path()[i-1],b=route.path()[i];
+        const auto p=rf::mix(a,b,.5f);
+        require(rf::flatDistance(a,b)<3.3f && city.roadClearance(p)<.01f,"guidance left the pavement or broke at a junction");
+        crossed|=city.waterDistance(p.x,p.z)<-8.f;
+    }
+    for (const auto& mark:route.marks()) {
+        markedIntersection|=std::any_of(city.junctions().begin(),city.junctions().end(),[&](const CityJunction& node) {
+            return node.streets.size()>=3 && rf::flatDistance(mark.position,node.position)<node.radius*.80f;
+        });
+    }
+    const auto revision=route.revision(), count=route.marks().size();
+    for (int i=0;i<240;++i) route.update(city,start);
+    require(markedIntersection && count>5 && route.marks().size()==count && route.revision()==revision,
+        "lane markings did not survive a stop or cross an intersection");
+    require(crossed && route.cue().turn && route.remaining()>120.f,"a cross-city route did not use a river crossing");
+    auto drive=route;
+    for (std::size_t i=1;i+8<route.plannedPath().size();++i) {
+        drive.update(city,route.plannedPath()[i]+V3{0,.41f,0});
+        require(drive.revision()==revision && std::abs(drive.progress()-route.stations()[i])<1.1f,
+            "driving through an intersection shifted the planned guide");
+    }
+    const auto fork=city.streetBetween(5,39).at(37.f);
+    route.update(city,fork);
+    require(!route.path().empty() && rf::flatDistance(route.path().front(),fork)<2.1f,
+        "a wrong turn did not route from the new street");
+    route.select(city,start,world.waypoints().front());
+    require(route.path().size()>=3 && rf::flatDistance(route.path().back(),garage.stall())<.1f &&
+        route.cue().turn,"garage route must extend from the road into the bay");
+    route.update(city,garage.at(0.f,garage.apron+3.3f));
+    require(route.path().size()>=2 && !route.cue().turn && rf::dot(route.cue().incoming,garage.outward)<-.99f,
+        "the route sent a car lined up with the garage back to the road center");
+    require(!garage.parked(garage.door) && garage.parked(garage.stall()) &&
+        !garage.parked(garage.stall()+V3{0,5.5f,0}) &&
+        city.ground(garage.stall().x,garage.stall().z,true).material.surface==Surface::Concrete,
+        "the workshop's parking and pavement do not agree");
+}
+
+void motorwayRoutingGraph() {
+    const auto& city=cityLayout();
+    const auto& highway=city.highway();
+    const auto& sections=highway.sections();
+    const auto start=city.streets()[city.garage().approach.street].at(38.f);
+    std::array<std::array<bool,2>,3> verified{};
+    for (unsigned index=0;index<sections.size();++index) {
+        const auto& ramp=sections[index];
+        if (ramp.mainline() || ramp.connector() || ramp.entrance) continue;
+        auto& checked=verified.at(ramp.mergeHighway)[ramp.mergeSide>0.f];
+        if (checked) continue;
+        checked=true;
+        const RoadPoint exitArm{ramp.street,ramp.approach*.60f};
+        const Waypoint destination{ramp.name,exitArm,city.roadPosition(exitArm)};
+        Navigation route;
+        route.select(city,start,destination);
+        const auto path=route.path();
+        require(!route.unavailable() && path.size()>20 && rf::flatDistance(path.back(),destination.position)<.1f,
+            "A surface origin cannot legally reach the one-way exit arm");
+        bool motorway=false,exit=false;
+        for (std::size_t edge=1;edge<path.size();++edge) {
+            const auto middle=rf::mix(path[edge-1],path[edge],.5f);
+            const auto deck=highway.contact(middle+V3{0,.20f,0},.20f);
+            require(rf::flatDistance(path[edge-1],path[edge])<7.f &&
+                ((deck && std::abs(deck->height-middle.y)<.22f) || city.roadClearance(middle)<1.25f),
+                "A motorway route cuts across off-road space");
+            if (!deck || std::abs(deck->height-middle.y)>.22f) continue;
+            motorway|=sections[deck->section].mainline();
+            exit|=deck->section==index;
+        }
+        require(motorway && exit,"A route to an exit arm skips its motorway or ramp");
+    }
+    for (const auto& directions:verified)
+        require(directions[0] && directions[1],"The routing probe did not cover both directions of all motorways");
+    Navigation unavailable;
+    unavailable.select(city,start,{"Unknown destination",{unsigned(city.streets().size()),0.f},{-250.f,0.f,150.f}});
+    const auto revision=unavailable.revision();
+    unavailable.update(city,start);
+    require(unavailable.target() && unavailable.unavailable() && unavailable.path().empty() && unavailable.marks().empty() &&
+        unavailable.revision()==revision,"An unavailable route draws a straight line or recomputes when stationary");
+}
+
+void parkingAndFuel() {
+    class Hill final : public TerrainSurface {
+    public:
+        float elevation(float,float z) const override { return z*.17f; }
+        GroundSample ground(float x,float z,bool=false) const override {
+            return {elevation(x,z),rf::normalized(V3{0,1,-.17f}),SurfaceContact{}};
+        }
+        GroundSample tirePatch(V3 p,V3,float,float) const override { return ground(p.x,p.z); }
+    } hill;
+    for (bool reverse:{false,true}) {
+        constexpr float dt=1.f/120.f;
+        jsd::PhysicsWorld physics({0,-9.80665f,0},1);
+        Vehicle car(physics,CarClass::Boss302,{},carSpec(CarClass::Boss302).color,11.f);
+        car.place(physics,{},rf::normalized(V3{0,.17f,1}));
+        const auto tick=[&](Control input) {
+            car.apply(physics,hill,input,dt);
+            physics.step(dt);
+            car.finishTick(physics);
+        };
+        for (unsigned i=0;i<110;++i) tick({.brake=1.f,.holdAtRest=true});
+        const auto stopped=car.state.position;
+        for (unsigned i=0;i<390;++i) tick({.holdAtRest=true});
+        require(rf::flatDistance(stopped,car.state.position)<.10f && car.speed<.139f,
+            "Stopping on a grade did not hold the car after releasing the brake");
+        for (unsigned i=0;i<215;++i) tick({.throttle=.65f,.reverse=reverse,.holdAtRest=true});
+        require(car.state.velocity.z*(reverse?-1.f:1.f)>1.4f,
+            "Acceleration or reverse did not release the automatic hold");
+    }
+
+    const auto& city=cityLayout();
+    const OpenWorld world;
+    for (const auto& site:city.fuelSites()) {
+        require(!site.name.empty() && site.parked(site.bay()) && !site.parked(site.mouth(false)) &&
+                city.nearbyFuel(site.bay())==&site && city.waterDistance(site.bay().x,site.bay().z)>10.f,
+            "A gas station was missing or put its pump bay off the grade");
+        const auto& road=city.streets()[site.approach.street];
+        const auto destination=world.fuelWaypoint(site);
+        require(std::count_if(world.waypoints().begin(),world.waypoints().end(),[&](const Waypoint& waypoint) {
+            return waypoint.fuel && waypoint.name==site.name;
+        })==1,"A gas station was not selectable on the map");
+        Navigation route;
+        route.select(city,city.roadPosition({site.approach.street,site.approach.along-27.f}),destination);
+        require(!route.arrived() && route.marks().size()>3 && rf::flatDistance(route.path().back(),site.bay())<.1f,
+            "The fuel route did not connect the road to the pump");
+        require(rf::flatDistance(site.mouth(false),site.mouth(true))>34.f && site.throatHalfWidth(site.apron)>5.7f &&
+            rf::dot(site.heading(),road.heading(site.approach.along,site.streetSide>0.f))>.99f,
+            "Fuel traffic cannot enter and leave on the station side of the street");
+        jsd::PhysicsWorld pumpPhysics({0,-9.80665f,0},1);
+        Vehicle pumpCar(pumpPhysics,CarClass::Boss302,{},carSpec(CarClass::Boss302).color,11.f);
+        for (const bool exit:{false,true}) {
+            for (unsigned pump=0;pump<FuelSite::pumpCount;++pump) {
+                const auto point=site.bay(pump);
+                require(site.parked(point,pump) && site.closestPump(point)==pump &&
+                    !site.parked(point+site.right*(FuelSite::padRadius+.06f)),
+                    "A pump's round active area missed the marked stop");
+                pumpCar.place(pumpPhysics,point,site.heading());
+                require(fuelBayReady(pumpCar,site),"A stopped car could not use a pump pad");
+                require(city.ground(point.x,point.z).material.surface==Surface::Asphalt,
+                    "A refuel stop did not use the same asphalt as the marked aisle");
+                pumpPhysics.velocity(pumpCar.body,site.heading());
+                pumpCar.finishTick(pumpPhysics);
+                require(!fuelBayReady(pumpCar,site),"A moving car could use a pump pad");
+                for (const auto p:site.lanePath(exit,pump)) {
+                    const auto paving=city.paving(p.x,p.z);
+                    require(std::abs(paving.elevation-site.forecourt.y)<.045f && paving.road<0.f && paving.verge<0.f,
+                        "There was a gap in the paved path beside a fuel pump");
+                }
+            }
+            float previous=site.forecourt.y;
+            const unsigned steps=unsigned(std::ceil(site.apron/.32f));
+            for (unsigned i=0;i<=steps;++i) {
+                const auto p=site.mouth(exit)+site.outward*(site.apron*float(i)/float(steps));
+                const auto paving=city.paving(p.x,p.z);
+                require(std::abs(paving.elevation-previous)<.070f && paving.verge<0.f,
+                    "One of the station's driveway aprons failed to meet the street");
+                previous=paving.elevation;
+            }
+        }
+        route.update(city,site.bay());
+        require(route.arrived() && route.path().empty() && road.length>site.approach.along,
+            "The marked fuel bay was not a valid route destination");
+        const auto travel=site.departure.along+(site.streetSide>0.f?27.f:-27.f);
+        route.select(city,site.bay(),world.roadWaypoint(road.at(travel)));
+        require(std::any_of(route.path().begin(),route.path().end(),[&](V3 p) {
+            return rf::flatDistance(p,site.mouth(true))<.16f;
+        }),"Navigation leaving the pump bay did not use the separate exit");
+    }
+    const auto partial=quoteFuel(11.f,112,4), full=quoteFuel(10.f,112,2200);
+    require(std::abs(partial.litres-400.f/112.f)<.001f && partial.cost==4 && full.litres==10.f && full.cost==12 &&
+        quoteFuel(12.f,112,0).litres==0.f && quoteFuel(0.f,112,2200).cost==0 &&
+        quoteFuel(6.f,0,0).litres==6.f && quoteFuel(6.f,0,0).cost==0,
+        "Fuel purchases did not follow capacity, price and available cash");
+}
+
+void paintShopAndLegacyRoster() {
+    const auto& city=cityLayout();
+    const auto& body=city.bodyShop();
+    OpenWorld world;
+    const auto target=world.facilityWaypoint(Facility::BodyWorks);
+    const auto approach=body.at(0,body.apron+3.3f);
+    Navigation route;
+    route.select(city,approach,target);
+    require(target.name==GarageSite::bodyShopName && route.path().size()>=2 &&
+        rf::dot(route.cue().incoming,body.outward)<-.99f,"the body shop route misses the drive-in bay");
+    route.update(city,body.stall());
+    require(route.arrived() && !city.garage().parked(body.stall()) &&
+        city.ground(body.stall().x,body.stall().z).material.surface==Surface::Concrete,
+        "the body shop must stop the route inside its own paved bay");
+    constexpr std::array fictionalNames{
+        std::string_view{"Foundry Rook"},
+        std::string_view{"Nightshift Coil"},
+        std::string_view{"Ironwake 62"},
+        std::string_view{"Rivet H6"},
+        std::string_view{"Blackcap W"},
+        std::string_view{"Switchyard Five"},
+        std::string_view{"Cinderwake V8"},
+        std::string_view{"Breakwater Six"},
+        std::string_view{"Flint 35"},
+        std::string_view{"Gritline 16"},
+        std::string_view{"Overpass Eight"},
+        std::string_view{"Daybreak 20"},
+        std::string_view{"Ashline 18"},
+        std::string_view{"Spurline T"},
+        std::string_view{"Aftline Six"},
+        std::string_view{"Weir S6"},
+        std::string_view{"Glassline E"},
+        std::string_view{"Lockgate V6"},
+        std::string_view{"Moraine F6"},
+        std::string_view{"Forgecrest 40"},
+        std::string_view{"Slipwater Six"},
+        std::string_view{"Quarry RS"},
+        std::string_view{"Ironwood 57"},
+        std::string_view{"Meridian R6"},
+        std::string_view{"Velora GT"},
+        std::string_view{"Cipher GT"},
+        std::string_view{"Argent X10"},
+        std::string_view{"Vesper R"},
+        std::string_view{"Emberline S"},
+        std::string_view{"Caldera R"},
+    };
+    require(carCount==fictionalNames.size(),"The fleet roster changed its saved slot count");
+    for (unsigned slot=0;slot<fictionalNames.size();++slot)
+        require(carSpec(CarClass(slot)).name==fictionalNames[slot],"The fictional lineup changed its saved slot order");
+    for (unsigned model=0;model<carCount;++model) {
+        const auto car=CarClass(model);
+        for (unsigned p=0;p<upgradePartCount;++p) for (unsigned t=0;t<upgradeTiers.size();++t) {
+            const auto part=static_cast<UpgradePart>(p);
+            const auto tier=static_cast<UpgradeTier>(t);
+            require((workshopPrice(car,part,tier)>0)==(t>0 && !workshopKit(car,part,tier).name.empty()),
+                "an aftermarket performance part is missing a price");
+        }
+    }
+}
+
+void partTuning() {
+    for (unsigned model=0;model<carCount;++model) {
+        const auto& spec=carSpec(static_cast<CarClass>(model));
+        const auto stock=setupFor(spec,{});
+        require(stock.brakeTorque==spec.brakeTorque && stock.grip==spec.grip && stock.spring==spec.spring &&
+            stock.shiftSeconds==spec.shiftSeconds && stock.torque==spec.torque,"Factory upgrades changed the stock car");
+        Tune installed{};
+        for (unsigned part=0;part<unsigned(UpgradePart::Nitrous);++part) {
+            auto old=stock;
+            for (unsigned tier=1;tier<upgradeTiers.size();++tier) {
+                Tune tune{};
+                tune.parts[part]=static_cast<UpgradeTier>(tier);
+                const auto next=setupFor(spec,tune);
+                const std::array progress{next.torque>old.torque,next.finalDrive>old.finalDrive && next.shiftSeconds<old.shiftSeconds,
+                    next.brakeTorque>old.brakeTorque,next.grip>old.grip,next.spring>old.spring,next.aeroTrim>old.aeroTrim};
+                require(progress[part],"an upgrade stage did not improve its rated part property");
+                if (part!=unsigned(UpgradePart::Engine)) require(next.torque==stock.torque,"a different part changed engine power");
+                old=next;
+            }
+            installed.parts[part]=static_cast<UpgradeTier>(part%upgradeTiers.size());
+        }
+        const auto nitrous=UpgradePart::Nitrous;
+        auto used=Tune{};
+        auto shop=WorkshopProgress{};
+        const auto car=static_cast<CarClass>(model);
+        const bool fitted=shop.apply(car,used,nitrous,UpgradeTier::Performance);
+        require(fitted==!spec.electric && (setupFor(spec,used).nitrousCapacity>0.f)==fitted &&
+            !shop.canApply(car,nitrous,UpgradeTier::Racing),
+            "Only combustion cars should offer the compatible nitrous kit");
+        installed.parts[unsigned(nitrous)]=used.parts[unsigned(nitrous)];
+        const auto charger=UpgradePart::Supercharger;
+        const bool charged=shop.apply(car,used,charger,UpgradeTier::Performance);
+        const auto chargedSetup=setupFor(spec,used);
+        require(charged==!spec.electric && (chargedSetup.superchargerBoostBar>0.f)==charged &&
+            (tunedPowerKw(spec,chargedSetup)>tunedPowerKw(spec,stock))==charged &&
+            !shop.canApply(car,charger,UpgradeTier::Racing),
+            "The supercharger fitment did not change combustion engine output");
+        installed.parts[unsigned(charger)]=used.parts[unsigned(charger)];
+        std::stringstream record;
+        writeTune(record,installed);
+        Tune restored;
+        require(readTune(record,restored) && restored==installed,"part installations did not survive a save");
+        std::istringstream legacy("2 0 2");
+        require(readTune(legacy,restored,TuneFormat::Maps) && restored==Tune{2,0,2},
+            "old tuning lost its calibration or gained new parts");
+        std::istringstream previous("2 0 2 0 1 2 3 1 2 next");
+        std::string next;
+        require(readTune(previous,restored,TuneFormat::Parts) && restored.parts[unsigned(nitrous)]==UpgradeTier::Factory &&
+            restored.parts[unsigned(UpgradePart::Aero)]==UpgradeTier::Performance && (previous>>next) && next=="next",
+            "an existing six-part tune was misread after the nitrous slot was added");
+        std::stringstream previousNitrous;
+        writeTune(previousNitrous,installed,TuneFormat::Nitrous)<<" next";
+        require(readTune(previousNitrous,restored,TuneFormat::Nitrous) &&
+            restored.parts[unsigned(nitrous)]==installed.parts[unsigned(nitrous)] &&
+            restored.parts[unsigned(charger)]==UpgradeTier::Factory && (previousNitrous>>next) && next=="next",
+            "The new slot consumed data after a legacy nitrous tune");
+    }
+    const auto model=CarClass::Boss302;
+    const auto brakes=UpgradePart::Brakes;
+    WorkshopProgress progress;
+    Tune tuned{};
+    require(progress.shows(model,brakes,UpgradeTier::Street) &&
+        !progress.canApply(model,brakes,UpgradeTier::Performance),"The brake upgrade tree skipped its prerequisite");
+    require(!progress.apply(model,tuned,brakes,UpgradeTier::Racing) && tuned==Tune{},"An unavailable kit changed the tuning");
+    require(progress.apply(model,tuned,brakes,UpgradeTier::Street) && progress.apply(model,tuned,brakes,UpgradeTier::Performance) && progress.apply(model,tuned,brakes,UpgradeTier::Racing) &&
+        progress.apply(model,tuned,brakes,UpgradeTier::Factory) && progress.canApply(model,brakes,UpgradeTier::Racing),
+        "Installing a factory kit lost previously unlocked parts");
+    WorkshopProgress imported;
+    tuned.parts[unsigned(brakes)]=UpgradeTier::Street;
+    imported.includeInstalled(model,tuned);
+    require(imported.has(brakes,UpgradeTier::Street) && imported.shows(model,brakes,UpgradeTier::Street),
+        "A previously installed kit disappeared from an older profile");
+}
+
+void cityNetwork() {
+    const auto& city=cityLayout();
+    const auto& streets=city.streets();
+    const auto& nodes=city.junctions();
+    require(streets.size()>=515 && nodes.size()>=292,"Glassport is missing streets or downtown blocks");
+    for (unsigned intersection:{277u,278u,279u,280u})
+        require(nodes[intersection].streets.size()>=4,"A new downtown intersection lost a street connection");
+    const auto& boulevard=city.streetBetween(282,285);
+    const auto& avenue=city.streetBetween(284,285);
+    require(nodes[285].streets.size()>=4 && std::abs(rf::dot(boulevard.direction,avenue.direction))<.01f,
+        "Harbor Boulevard and Market Avenue do not form a connected downtown grid");
+    unsigned bridges=0,bends=0;
+    for (const auto& street:streets) {
+        const float middle=street.length*.5f;
+        for (bool forward:{false,true}) {
+            if (street.rampDirection && forward!=(street.rampDirection>0)) continue;
+            const auto right=rf::cross(street.heading(middle,forward),{0,1,0});
+            for (unsigned lane=0;lane<street.lanesPerDirection();++lane) {
+                const auto p=street.at(middle,street.laneCenter(forward,lane));
+                const float offset=rf::dot(p-street.at(middle),right);
+                const bool aligned=street.rampDirection?std::abs(offset)<.01f:offset>1.f;
+                require(aligned && city.ground(p.x,p.z).material.surface==Surface::Asphalt,
+                    "A right-side travel lane crosses the centerline or leaves the pavement");
+            }
+        }
+        bridges+=unsigned(street.kind==StreetKind::Bridge);
+        if (street.curved()) {
+            ++bends;
+            require(street.length>street.chord && rf::dot(rf::normalized(street.tangent(0.f)),rf::normalized(street.tangent(2.f)))>.99999f,
+                "A road bend changed a junction approach or failed to add distance");
+            for (float s=7.f;s<street.length-7.f;s+=6.1f) for (float side:{-1.f,1.f}) {
+                const float offset=side*(street.halfWidth-.52f);
+                const auto p=street.at(s,offset);
+                const auto hit=street.project(p);
+                const auto material=city.paving(p.x,p.z);
+                require(std::abs(hit.along-s)<.035f && std::abs(hit.offset-offset)<.018f &&
+                    material.road<-.40f && material.verge<-.40f && city.ground(p.x,p.z).material.surface==Surface::Asphalt,
+                    "A swept lane disagrees with road projection, pavement or tire contact");
+            }
+        }
+        if (street.kind==StreetKind::Avenue || street.kind==StreetKind::Bridge)
+            require(street.halfWidth>=10.85f && street.lanesPerDirection()>=2 && street.sidewalk>=3.f,
+                "A major road lost its extra travel lanes or bridge walkway");
+        const auto limits=city.bounds();
+        for (float s=0.f;s<=street.length;s+=2.45f) {
+            const auto p=street.at(s);
+            const auto sample=city.ground(p.x,p.z,true);
+            require(city.roadClearance(p)<-3.f && sample.normal.y>.91f && sample.material.surface==Surface::Asphalt,
+                "Glassport asphalt has a step, break or undriveable grade");
+            require(street.kind==StreetKind::Bridge || city.waterDistance(p.x,p.z)>=-.9f,
+                "An unbridged street crosses water");
+            require(p.x>limits.lo.x+35.f && p.x<limits.hi.x-35.f && p.z>limits.lo.z+35.f && p.z<limits.hi.z-35.f,
+                "A Glassport street meets the map border");
+        }
+    }
+    require(bridges>=8,"The Glassport crossing network is incomplete");
+    for (bool forward:{false,true}) {
+        const float middle=avenue.length*.5f;
+        const auto heading=avenue.heading(middle,forward);
+        const auto [position,direction]=city.recoveryPoint(avenue.at(middle),heading);
+        require(rf::distance(position,avenue.at(middle,avenue.laneCenter(forward,0)))<.22f && rf::dot(direction,heading)>.99f,
+            "Free-drive recovery did not use the correct lane for the car's heading");
+    }
+    require(bends>=12,"Too few Glassport streets have continuous curves");
+    for (const unsigned node:{5u,133u,277u,285u}) {
+        const auto& junction=nodes[node];
+        for (int i=-12;i<=12;++i) for (int j=-12;j<=12;++j) {
+            const V3 p=junction.position+V3{2.38f*float(i),0,2.38f*float(j)};
+            const auto paving=city.paving(p.x,p.z);
+            require(paving.verge<=city.sidewalkClearance(p)+.002f &&
+                std::abs(paving.elevation-city.elevation(p.x,p.z))<.002f,
+                "A shared junction or sidewalk boundary disagrees with the city ground");
+        }
+    }
+    const auto square=city.paving(162.f,351.f);
+    require(square.verge<0.f && city.ground(162.f,351.f).material.surface==Surface::Concrete,
+        "Civic Square lost its continuous paved surface");
+    const auto& curve=*std::find_if(streets.begin(),streets.end(),[](const auto& street){return street.curved();});
+    const auto index=unsigned(&curve-streets.data());
+    const RoadPoint start{index,curve.length*.19f},finish{index,curve.length*.81f};
+    Navigation navigation;
+    navigation.select(city,city.roadPosition(start),{curve.name,finish,city.roadPosition(finish),false});
+    require(navigation.path().size()>6 && std::abs(navigation.remaining()-(finish.along-start.along))<.6f,
+        "Waypoint navigation shortcuts a curved street");
+    for (const auto p:navigation.path()) require(city.roadClearance(p)<-2.f,"A navigation segment left its road");
+    for (bool forward:{true,false}) {
+        const auto from=forward?start:finish,to=forward?finish:start;
+        navigation.select(city,city.roadPosition(from),{curve.name,to,city.roadPosition(to),false});
+        require(navigation.marks().size()>=2,"Navigation did not paint an approach on the curved street");
+        for (const auto& mark:navigation.marks()) {
+            const auto point=curve.project(mark.position);
+            require(std::abs(point.offset-curve.laneCenter(forward,0))<.06f &&
+                rf::dot(mark.heading,curve.heading(point.along,forward))>.995f && city.roadClearance(mark.position)<-.82f,
+                "A navigation arrow left its lane or pointed against the route");
+        }
+        navigation.update(city,city.roadPosition(to));
+        require(navigation.arrived() && navigation.marks().empty(),"Lane arrows remained after arrival");
+    }
+    for (const auto* avenue:{&city.streetBetween(12,277),&city.streetBetween(83,279),&city.streetBetween(89,280)}) {
+        require(avenue->lanesPerDirection()==3 && avenue->halfWidth>=13.35f && avenue->sidewalk>=4.f,
+            "A downtown avenue must have six travel lanes and a wide sidewalk");
+        const float middle=avenue->length*.5f;
+        for (const float side:{-1.f,1.f}) {
+            const auto lane=avenue->at(middle,side*(avenue->halfWidth-.82f));
+            const auto walk=avenue->at(middle,side*(avenue->halfWidth+avenue->sidewalk*.70f));
+            require(city.ground(lane.x,lane.z).material.surface==Surface::Asphalt && city.roadClearance(lane)<-.7f,
+                "The outer lane is outside the simulated road surface");
+            require(city.ground(walk.x,walk.z).material.surface==Surface::Concrete && city.sidewalkClearance(walk)<0.f,
+                "The wide sidewalk has an inconsistent surface or clearance");
+        }
+    }
+    const auto reachable=[&](unsigned omitted) {
+        std::vector<bool> visited(nodes.size(),false);
+        std::vector<unsigned> queue{0};
+        queue.reserve(nodes.size());
+        visited[0]=true;
+        for (std::size_t at=0;at<queue.size();++at) {
+            const auto& arms=nodes[queue[at]].streets;
+            for (const unsigned id:arms) {
+                if (id==omitted) continue;
+                const auto ends=streets[id].junctions;
+                const unsigned next=ends[0]==queue[at]?ends[1]:ends[0];
+                if (!visited[next]) { visited[next]=true; queue.push_back(next); }
+            }
+        }
+        return visited;
+    };
+    const auto connected=reachable(unsigned(streets.size()));
+    require(std::ranges::all_of(connected,[](bool visited) { return visited; }),
+        "A Glassport neighborhood is disconnected from the city");
+    for (const auto& junction:nodes) {
+        if (junction.streets.size()!=1) continue;
+        const auto& street=streets[junction.streets.front()];
+        require(street.rampDirection || street.plannedNeighborhood,
+            "An original Glassport through street became a dead end");
+    }
+
+    // Keep alternative routes around the surveyed neighborhoods when a road closes.
+    constexpr auto surveyedNodes=survey::CrownWest+std::size(survey::infillJunctions);
+    constexpr auto surveyedRoads=std::size(survey::streets)+std::size(survey::outskirtsStreets)
+        +survey::beltwayAccess.size()+std::size(survey::centerInfill)+std::size(survey::regionalInfill);
+    for (unsigned omitted=0;omitted<surveyedRoads;++omitted) {
+        const auto visited=reachable(omitted);
+        const auto lost=std::count(visited.begin(),visited.begin()+surveyedNodes,false);
+        require(lost==std::ptrdiff_t(streets[omitted].rampDirection!=0),
+            "A Glassport street is the only way back from a surveyed neighborhood");
+    }
+}
+void weatherAndSignals() {
+    WorldWeather noon(37,12.),midnight(37,0.);
+    require(noon.sample().sunDirection().y>.80f && midnight.sample().sunDirection().y<-.80f,
+        "The sky did not complete a solar orbit");
+    const auto lightingSettings=gfx::GraphicsSettings::high();
+    const auto illuminate=[](const WeatherFrame& weather,bool haze,const gfx::GraphicsSettings& settings) {
+        gfx::Environment environment;
+        environment.image={1};
+        const auto levels=scene_detail::applyCityEnvironment(environment,weather,settings,{2},true,
+            gfx::Quality::High,true,haze);
+        return std::pair{environment,levels};
+    };
+    const auto [clearDay,dayLights]=illuminate(noon.sample(),true,lightingSettings);
+    const auto [clearNight,nightLights]=illuminate(midnight.sample(),true,lightingSettings);
+    auto rainy=noon.sample();
+    rainy.kind=Weather::HeavyRain;
+    rainy.cloud=.97f;
+    rainy.fog=.58f;
+    rainy.rain=.98f;
+    const auto [rainyDay,rainLights]=illuminate(rainy,true,lightingSettings);
+    require(clearDay.sunIntensity>rainyDay.sunIntensity*5.f &&
+        clearNight.sunIntensity==0.f && clearNight.skyColor.b>clearNight.skyColor.r &&
+        rainyDay.sunAngularRadius>clearDay.sunAngularRadius &&
+        nightLights.streetLamps>rainLights.streetLamps && rainLights.streetLamps>0.f && dayLights.streetLamps==0.f,
+        "Solar energy, cloud softness or fixture output lost its weather response");
+    require(rainyDay.aerial.extinctionPerMetre>clearDay.aerial.extinctionPerMetre &&
+        rainyDay.aerial.scaleHeightMetres<clearDay.aerial.scaleHeightMetres,
+        "Rain did not confine denser haze to the near-ground layer");
+    auto noVolume=lightingSettings;
+    noVolume.volumetricFog=gfx::Quality::Off;
+    const auto [hazeOnly,hazeLights]=illuminate(rainy,true,noVolume);
+    const auto [clearAir,airLights]=illuminate(rainy,false,noVolume);
+    require(hazeOnly.aerial.extinctionPerMetre==rainyDay.aerial.extinctionPerMetre &&
+        clearAir.aerial.extinctionPerMetre==0.f && clearAir.fogDensity==0.f,
+        "Analytic haze changed with the volumetric quality setting");
+
+    auto edge=noon.sample();
+    const float exchangeHour=6.f+std::asin(.245f/.86f)*(12.f/rf::pi);
+    edge.hours=exchangeHour-.001f;
+    const auto [twilightSky,twilightLights]=illuminate(edge,true,lightingSettings);
+    edge.hours=exchangeHour+.001f;
+    const auto [daySky,dayEdgeLights]=illuminate(edge,true,lightingSettings);
+    require(twilightSky.image.value==2u && daySky.image.value==1u &&
+        twilightSky.imageLightingWeight<.0001f && daySky.imageLightingWeight<.0001f &&
+        std::abs(twilightSky.sunIntensity-daySky.sunIntensity)<.001f,
+        "The HDR sky handoff introduced a visible lighting step");
+
+    noon.advance(WorldWeather::dayDuration);
+    require(std::abs(noon.sample().hours-12.f)<.0001f,"A full day and night must last 30 minutes");
+    WorldWeather trial(711),repeat(711),otherSeed(712);
+    const auto fresh=trial.sample();
+    require(fresh.kind==Weather::Clear && fresh.rain==0.f && fresh.wetness==0.f &&
+        fresh.secondsUntilChange>=90.f && fresh.secondsUntilChange<=210.f && fresh.nextKind!=fresh.kind,
+        "A new session did not start dry with a forecast");
+    require(fresh.secondsUntilChange!=otherSeed.sample().secondsUntilChange || fresh.nextKind!=otherSeed.sample().nextKind,
+        "Changing the weather seed did not affect the forecast");
+
+    WorldWeather saved(711),restored(0);
+    saved.advance(fresh.secondsUntilChange-.5);
+    const auto beforeSave=saved.sample();
+    std::stringstream save;
+    save.precision(std::numeric_limits<double>::max_digits10);
+    saved.write(save);
+    require(restored.read(save) && restored.sample().nextKind==beforeSave.nextKind &&
+        std::abs(restored.sample().secondsUntilChange-beforeSave.secondsUntilChange)<.00001f,
+        "A saved forecast did not resume the same countdown and weather");
+    saved.advance(1.);
+    restored.advance(1.);
+    require(restored.sample().kind==beforeSave.nextKind && restored.sample().nextKind==saved.sample().nextKind &&
+        std::abs(restored.sample().secondsUntilChange-saved.sample().secondsUntilChange)<.00001f,
+        "Restored weather changed to a different forecast");
+
+    std::array<bool,unsigned(Weather::Count)> seen{};
+    unsigned age=0,minDuration=200,maxDuration=0;
+    float largestRain=0,lowestWetness=1;
+    bool drying=false,consecutiveUnsettled=false;
+    unsigned clearSeconds=0;
+    constexpr unsigned sampleSeconds=18000;
+    for (unsigned i=0;i<sampleSeconds;++i) {
+        const auto before=trial.sample();
+        trial.advance(1.);
+        repeat.advance(.5); repeat.advance(.5);
+        const auto after=trial.sample();
+        const auto repeated=repeat.sample();
+        require(after.kind==repeated.kind && after.nextKind==repeated.nextKind &&
+            std::abs(after.secondsUntilChange-repeated.secondsUntilChange)<.001f && std::abs(after.hours-repeated.hours)<.001f,
+            "Weather events depend on frame duration for the same seed");
+        require(after.nextKind!=after.kind && after.secondsUntilChange>0.f,
+            "Weather forecast repeated the current conditions or expired");
+        clearSeconds+=unsigned(after.kind==Weather::Clear);
+        seen[unsigned(after.kind)]=true;
+        largestRain=std::max(largestRain,after.rain);
+        lowestWetness=std::min(lowestWetness,after.wetness);
+        drying|=after.rain<.001f && after.wetness>.20f && before.wetness>after.wetness;
+        if (after.kind==before.kind) {
+            ++age;
+            require(after.nextKind==before.nextKind && std::abs(before.secondsUntilChange-after.secondsUntilChange-1.f)<.001f,
+                "Weather countdown or forecast changed before the scheduled event");
+        } else {
+            minDuration=std::min(age,minDuration);
+            maxDuration=std::max(age,maxDuration);
+            consecutiveUnsettled|=before.kind!=Weather::Clear && after.kind!=Weather::Clear;
+            require(after.kind==before.nextKind && before.secondsUntilChange<=1.001f,
+                "Weather did not change as scheduled");
+            require(std::abs(before.rain-after.rain)<.16f,"Weather snapped between events");
+            age=1;
+        }
+        const auto a=signalAspect(i*.25,71u,false),b=signalAspect(i*.25,71u,true);
+        require(a==SignalAspect::Red || b==SignalAspect::Red,"Cross traffic has a simultaneous green or amber signal");
+    }
+    require(std::all_of(seen.begin(),seen.end(),[](bool found){return found;}) && maxDuration>minDuration+30u &&
+        largestRain>.91f && lowestWetness<.10f && drying && consecutiveUnsettled && clearSeconds>sampleSeconds*45u/100u,
+        "Weather events lacked variety or the pavement failed to dry between rain");
+    WorldWeather skipped(711);
+    skipped.advance(sampleSeconds);
+    const auto final=trial.sample(),jumped=skipped.sample();
+    require(jumped.kind==final.kind && jumped.nextKind==final.nextKind &&
+        std::abs(jumped.secondsUntilChange-final.secondsUntilChange)<.001f,
+        "Advancing across several weather events changed the forecast sequence");
+    const OpenWorld layout;
+    const auto& route=layout.track(Venue::River);
+    WeatherSurface outdoor(route,&layout);
+    const auto straight=cityLayout().streets().front().at(22.f);
+    WeatherFrame frame;
+    frame.wetness=frame.rain=0.f;
+    outdoor.setWeather(frame);
+    const auto dry=outdoor.tirePatch(straight,{1,0,0},.34f,.26f);
+    frame.wetness=1.f;
+    frame.rain=.91f;
+    outdoor.setWeather(frame);
+    const auto wet=outdoor.tirePatch(straight,{1,0,0},.34f,.26f);
+    require(dry.material.surface==Surface::Asphalt && wet.material.surface==Surface::Wet &&
+        wet.material.grip<dry.material.grip*.81f && wet.material.waterDepth>.0013f && wet.height==dry.height,
+        "Rain did not wet the outdoor tire contact");
+    for (const auto venue:seriesVenues) {
+        const auto p=layout.track(venue).lane(0.f,0.f);
+        require(outdoor.ground(p.x,p.z).material.surface==Surface::Wet,"Rain did not reach a city race grid");
+    }
+}
+void ambientTraffic() {
+    const OpenWorld map;
+    const auto& city=cityLayout();
+    const auto& motorways=city.highway().sections();
+    const auto check=[&](V3 ground,V3 forward,bool expressway) {
+        Race race(map,CarClass::ToyotaCorolla,{},ground,forward);
+        unsigned moving=0,stoppedAtRed=0;
+        std::array<unsigned,2> motorwayTraffic{};
+        constexpr float step=1.f/60.f;
+        for (unsigned tick=0;tick<60u*40u;++tick) {
+            WeatherFrame weather;
+            weather.seconds=double(tick)/60.;
+            race.setWeather(weather);
+            race.tick(step,{.brake=1.f});
+            require(race.traffic().size()<=AmbientTraffic::maxCars,"Traffic exceeded its local physics budget");
+            if (tick%15u) continue;
+            for (const auto& actor:race.traffic()) {
+                const auto& vehicle=actor.vehicle;
+                require(vehicle.state.motion==jsd::MotionType::Dynamic,"Ambient traffic must use dynamic vehicle bodies");
+                const auto transform=vehicle.pose(1.f);
+                const auto direction=rf::transformVector(transform,{0,0,1});
+                auto position=rf::transformPoint(transform,{});
+                position.y-=vehicle.spec().ride;
+                if (const auto elevated=city.highway().contact(position,.65f)) {
+                    if (!motorways[elevated->section].mainline() || std::abs(elevated->offset)<Highway::innerLaneEdge)
+                        continue;
+                    require(rf::dot(direction,elevated->direction)*Highway::travelSign(std::copysign(1.f,elevated->offset))>.78f,
+                        "Ambient traffic traveled the wrong way on a motorway");
+                    if (expressway && vehicle.speed>12.f) {
+                        ++moving;
+                        ++motorwayTraffic[elevated->offset>0.f];
+                    }
+                    continue;
+                }
+                const auto pavement=city.paving(position.x,position.z);
+                require(pavement.road<.15f,"Ambient traffic drove off the paved street");
+                if (expressway || !pavement.street || pavement.junction) continue;
+                const auto& street=*pavement.street;
+                const auto projection=street.project(position);
+                const float along=rf::dot(direction,street.heading(projection.along,true));
+                if (std::abs(along)>.94f && projection.along>28.f && projection.along<street.length-28.f) {
+                    require(street.rampDirection || along*projection.offset>0.f,
+                        "Ambient traffic traveled in the wrong street lane");
+                    if (vehicle.speed>7.f) ++moving;
+                }
+                if (vehicle.speed>.17f) continue;
+                const bool towards=along>0.f;
+                const auto streetId=unsigned(pavement.street-city.streets().data());
+                const auto marks=approachMarkings(city,streetId,!towards);
+                const float distance=(towards?street.length-projection.along:projection.along)-marks.stop;
+                if (marks.stop>0.f && distance>1.8f && distance<4.f &&
+                    signalAspect(weather.seconds,street.junctions[towards],marks.alternate)==SignalAspect::Red)
+                    ++stoppedAtRed;
+            }
+        }
+        require(moving>30,"Ambient traffic failed to keep moving through nearby roads");
+        require(!expressway || (motorwayTraffic[0]>15u && motorwayTraffic[1]>15u),
+            "A motorway carriageway does not carry traffic");
+        require(expressway || stoppedAtRed>10,"Ambient traffic did not stop at signal-controlled street approaches");
+    };
+    check(city.junctions()[foundryWestJunction].position,{0,0,1},false);
+    constexpr std::array stationFractions{.45f,.28f,.67f};
+    for (unsigned i=0;i<stationFractions.size();++i) {
+        const auto station=motorways[i].at(motorways[i].length()*stationFractions[i]);
+        check(station.at(-Highway::laneCenter(1)),rf::cross(station.right,{0,1,0}),true);
+    }
+}
+void boundaryAndRivals() {
+    for (auto venue:seriesVenues) {
+        Race free(venue,CarClass::Boss302,{},1,initialGrid(),true);
+        require(free.freeDrive() && free.racers.size()==1 && free.countdown()==0.f,"Free Drive did not start solo");
+        auto& car=free.racers.front().vehicle;
+        car.damage.engine=1.f;
+        car.fuel=0.f;
+        require(free.resetPlayer() && !car.disabled() && !free.finished(),"Free Drive service failed to recover the car");
+    }
+    Race race(Venue::River,CarClass::Boss302,{2,1,1},2,initialGrid());
+    require(race.racers.front().vehicle.setup.torque==setupFor(carSpec(CarClass::Boss302),{2,1,1}).torque,"player was given a rival power limit");
+    for (unsigned i=1;i<race.racers.size();++i) {
+        const auto& rival=race.racers[i].vehicle;
+        const float ratio=rival.setup.torque/setupFor(rival.spec(),{0,1,1}).torque;
+        require(ratio>=.66f && ratio<=.83f && std::abs(ratio-driver(i).power)<.0001f,"rival engine output does not follow the lowered pace");
+    }
+}
+void tireContactForces() {
+    using namespace vehicle_detail;
+    constexpr float along=4100.f,across=3500.f;
+    const TireContact rolling{along,across,0.f}, turning{along,across,-.68f};
+    require(rolling.longitudinalForce(0.f)==0.f && rolling.lateralForce(0.f)==0.f &&
+        rolling.longitudinalForce(.001f)>0.f && rolling.longitudinalForce(-.001f)<0.f,
+        "A rolling tire generated force at zero slip or selected the wrong direction during launch");
+    const float unbraked=turning.lateralForce(0.f);
+    require(unbraked<0.f && std::abs(turning.lateralForce(-.96f))<.84f*std::abs(unbraked) &&
+        turning.longitudinalForce(-.96f)<0.f && turning.longitudinalForce(.96f)>0.f,
+        "Combined slip failed to trade cornering grip for drive and brake force");
+    require(std::abs(rolling.longitudinalForce(6.f)-along)<.002f &&
+        std::abs(TireContact{along,across,-6.f}.lateralForce(0.f)+across)<.002f,
+        "The two tire directions lost their independent friction limits");
+    for (float lateral:{-4.1f,-.93f,-.16f,0.f,.44f,1.3f,4.1f}) {
+        const TireContact patch{along,across,lateral},reverse{along,across,-lateral};
+        float prior=-along-.01f;
+        for (int step=-80;step<=80;++step) {
+            const float slip=float(step)*.05f;
+            const float fx=patch.longitudinalForce(slip),fy=patch.lateralForce(slip);
+            require(fx>=prior-.002f && std::hypot(fx/along,fy/across)<=1.00001f &&
+                std::abs(fx+reverse.longitudinalForce(-slip))<.002f &&
+                std::abs(fy+reverse.lateralForce(-slip))<.002f,
+                "The tire exceeded its combined budget, produced an asymmetric reverse force, or broke the wheel solver");
+            prior=fx;
+        }
+    }
+    require(tireSlipReference(0.f)>0.f && tireSlipReference(-.01f)==tireSlipReference(.01f) &&
+        tireSlidingRetention(.50f,.63f,true)==1.f && tireSlidingRetention(5.f,.63f,true)<.64f,
+        "Tire adhesion did not keep a continuous crawl state or shed grip in full sliding");
+}
+float brakingRun(float wetness,float damage) {
+    constexpr float dt=1.f/120.f;
+    Track track(Venue::Westbank);
+    WeatherSurface terrain(track,nullptr);
+    WeatherFrame weather;
+    weather.wetness=wetness;
+    weather.rain=wetness*.80f;
+    terrain.setWeather(weather);
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Vehicle car(world,CarClass::Boss302,{},carSpec(CarClass::Boss302).color,8.f);
+    car.place(world,track,12.f,0.f);
+    car.damage.tires.fill(damage);
+    constexpr float speed=22.f;
+    world.velocity(car.body,track.at(12.f).tangent*speed);
+    car.finishTick(world);
+    for (unsigned i=0;i<car.wheels.size();++i) car.wheels[i].omega=speed/car.spec().radius(i<2);
+    bool controlled=false;
+    for (int step=0;step<660;++step) {
+        car.apply(world,terrain,{0,1,0,0,false},dt);
+        world.step(dt);
+        car.finishTick(world);
+        for (const auto& tire:car.wheels) {
+            require(std::isfinite(tire.slipAngle) && std::isfinite(tire.slipRatio) && tire.gripUsed>=0.f && tire.gripUsed<=1.001f,
+                "combined tire reaction exceeded its force envelope");
+            controlled|=tire.absRelease>.05f;
+        }
+        if (car.longitudinalSpeed()<.55f) {
+            require(controlled,"brake modulation did not operate during a stop");
+            return track.gap(12.f,track.project(car.state.position).s);
+        }
+    }
+    throw std::runtime_error("braking run failed to stop");
+}
+void grip() {
+    const float dry=brakingRun(0.f,0.f);
+    const float wet=brakingRun(1.f,0.f);
+    const float damaged=brakingRun(1.f,.64f);
+    std::cout<<"Braking from 79 km/h / dry "<<dry<<" m, wet "<<wet<<" m, wet with damage "<<damaged<<" m\n";
+    require(dry>18.f && wet>1.15f*dry && damaged>1.16f*wet,"braking did not respond to available tire grip");
+}
+void checkpoints() {
+    Track track(Venue::Lakeside);
+    Progress p;
+    p.relocate(track,track.lane(-5,0,.4f));
+    p.update(track,track.lane(1,0,.4f),1,1);
+    require(p.passed==1,"start gate missed");
+    p.update(track,track.lane(track.gateDistance(2)+1.f,0,.4f),2,1);
+    require(p.passed==1,"out-of-order gate scored");
+    for (int i=1;i<=track.gateCount();++i) {
+        p.relocate(track,track.lane(track.gateDistance(i)-1.5f,0,.4f));
+        p.update(track,track.lane(track.gateDistance(i)+1.f,0,.4f),float(i+2),1);
+    }
+    require(p.finish>0 && p.best>0,"valid lap not classified");
+}
+void raceRecordsAndProgress() {
+    const auto trial=raceEventKey(Venue::Westbank,RaceFormat::TimeTrial);
+    const auto career=raceEventKey(Venue::Westbank,RaceFormat::Career,RaceRules{PerformanceClass::Sport,DriverSkill::Expert});
+    const auto rookie=raceEventKey(Venue::Westbank,RaceFormat::Career,RaceRules{PerformanceClass::Sport,DriverSkill::Rookie});
+    const RaceRules regionalRules{PerformanceClass::Sport,DriverSkill::Skilled};
+    const auto regional=raceEventKey(Venue::MoorlandEndurance,RaceFormat::Career,regionalRules);
+    RaceRecords records;
+    require(records.record(trial,{105002,49200,CarClass::Boss302,1,1}).bestTime,"First finish did not set a race record");
+    const auto better=records.record(trial,{102404,49600,CarClass::Boss302,1,1});
+    require(better.rank==1 && better.bestTime && !better.bestLap,"Fastest race and fastest lap were not tracked separately");
+    for (unsigned i=0;i<10;++i) records.record(trial,{111000+i*1000,52000+i*500,CarClass::Boss302,1,1});
+    const auto extra=records.record(trial,{122000,48000,CarClass::Boss302,1,1});
+    require(extra.rank==0 && extra.bestLap && records.find(trial)->runs.size()==eventRankingSize &&
+        records.find(trial)->runs[0].time==102404 && records.find(trial)->bestLap==48000,
+        "The local ranking failed to keep the fastest finishes and the best lap");
+    records.record(career,{280112,68000,CarClass::Boss302,3,8});
+    const auto regionalFinish=records.record(regional,{680200,168100,CarClass::Boss302,1,8});
+    require(regionalFinish.rank==1 && eventPrize(regional.venue,regionalRules,0)>0,
+        "An endurance win in the outer districts did not earn its record and prize");
+    require(!records.find(rookie) && !records.find(raceEventKey(Venue::Orchard,RaceFormat::TimeTrial)),
+        "A finish leaked into a different difficulty or circuit");
+    require(raceEventLaps(career)==eventLaps(Venue::Westbank,PerformanceClass::Sport) &&
+        timeMilliseconds(127.0027)==127003,"Record formatting disagreed with the race clock or lap count");
+    const auto file=std::filesystem::temp_directory_path()/("apex-event-records-"+
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".txt");
+    records.save(file);
+    const auto saved=RaceRecords::load(file);
+    std::filesystem::remove(file);
+    const auto* trialBoard=saved.find(trial);
+    const auto* careerBoard=saved.find(career);
+    const auto* regionalBoard=saved.find(regional);
+    require(regionalBoard && regionalBoard->runs.size()==1 && regionalBoard->runs[0].time==680200,
+        "A regional event result did not survive a reload");
+    require(trialBoard && careerBoard && trialBoard->runs[0].time==102404 && trialBoard->bestLap==48000 &&
+        careerBoard->runs[0].place==3 && careerBoard->runs[0].entries==8,"Race records did not survive a reload");
+
+    const Track track(Venue::Westbank);
+    Progress progress;
+    progress.distance=track.length()*2.f;
+    require(progress.completion(track,2)==0.f,"Starting grid counted toward race progress");
+    progress.passed=track.gateCount()+1;
+    progress.distance=track.length()*1.25f;
+    require(std::abs(progress.completion(track,2)-.625f)<.001f,"Percentage measured only the current lap");
+    progress.passed=2*track.gateCount();
+    progress.distance=2.f*track.length();
+    progress.lapStart=60.f;
+    progress.retired=true;
+    require(progress.completion(track,2)<1.f,"An unclassified finish reached 100 percent");
+    progress.retired=false;
+    progress.relocate(track,track.lane(-1.f,0.f,.45f));
+    progress.update(track,track.lane(1.f,0.f,.45f),120.f,2,.01f);
+    require(progress.completion(track,2)==1.f && std::abs(progress.finish-119.995f)<.0002f &&
+        std::abs(progress.best-59.995f)<.0002f,"The final crossing did not classify progress and interpolate the race clock");
+
+    for (auto venue:seriesVenues) {
+        constexpr float dt=1.f/120.f;
+        Race race(venue,CarClass::Boss302,{},1,initialGrid(),false,RaceGrid::Solo);
+        while (race.countdown()>0.f) race.tick(dt,{});
+        auto& driver=race.racers.front();
+        const auto start=race.track.at(14.f);
+        driver.vehicle.place(race.world(),race.track,14.f,0.f);
+        driver.vehicle.setAutomatic(false);
+        race.world().velocity(driver.vehicle.body,start.tangent*23.f);
+        driver.vehicle.finishTick(race.world());
+        driver.progress.relocate(race.track,driver.vehicle.state.position);
+        driver.progress.passed=race.track.gateCount()+1;
+        driver.progress.distance=race.track.length();
+        driver.progress.finish=1.8f;
+        driver.progress.best=1.5f;
+        for (unsigned i=0;i<120 && !race.finished();++i) race.tick(dt,{});
+        require(race.finished(),"The completed solo race was not classified");
+        const auto elapsed=race.elapsed(), fuel=driver.vehicle.fuel;
+        for (unsigned i=0;i<120u*18u;++i) race.tick(dt,{0,1,1,1,true});
+        require(race.track.gap(start.s,driver.progress.projection.s)>170.f &&
+            driver.progress.projection.distance<race.track.halfWidth() &&
+            driver.vehicle.longitudinalSpeed()>8.f && driver.vehicle.automatic,
+            "The finished car did not continue under autopilot around the circuit");
+        require(race.elapsed()==elapsed && driver.vehicle.fuel==fuel && driver.progress.finish==1.8f &&
+            driver.progress.best==1.5f && driver.progress.completion(race.track,1)==1.f && race.classified()[0],
+            "Live Results modified the official timing, classification or fuel");
+    }
+}
+
+void racingLineGuidance() {
+    const auto k2=[](V3 a,V3 b,V3 c) {
+        auto x=b-a,y=c-b,z=c-a;
+        x.y=y.y=z.y=0.f;
+        const float turn=x.x*y.z-x.z*y.x;
+        return 4.f*turn*turn/std::max(.01f,rf::dot(x,x)*rf::dot(y,y)*rf::dot(z,z));
+    };
+    for (const auto venue:seriesVenues) {
+        Race race(venue,CarClass::Boss302,{},2,initialGrid(),false,RaceGrid::Solo);
+        const auto& track=race.track;
+        const auto& guide=race.racingLine();
+        float centerEnergy=0.f,guideEnergy=0.f,maxOffset=0.f;
+        for (float s=0.f;s<track.length();s+=2.f) {
+            const auto sample=guide.at(s);
+            require(cityLayout().roadClearance(sample.position)<-.65f &&
+                sample.targetSpeed>3.f && sample.targetSpeed<=sample.criticalSpeed+.001f && sample.braking>0.f,
+                "The guide used an unpaved lane or an invalid braking envelope");
+            maxOffset=std::max(maxOffset,std::abs(sample.offset));
+            centerEnergy+=k2(track.at(s-4.6f).position,track.at(s).position,track.at(s+4.6f).position);
+            guideEnergy+=k2(guide.at(s-4.6f).position,sample.position,guide.at(s+4.6f).position);
+        }
+        require(guideEnergy<centerEnergy*.95f && maxOffset>.50f &&
+            rf::flatDistance(guide.at(-.01f).position,guide.at(.01f).position)<.04f,
+            "The guide did not straighten the line through corners or close at the lap seam");
+        const auto turn=std::max_element(track.turns().begin(),track.turns().end(),[](const CourseTurn& a,const CourseTurn& b) {
+            return std::abs(a.curvature)<std::abs(b.curvature);
+        });
+        const auto apex=guide.at(turn->apex);
+        const auto approaching=guide.at(turn->apex-30.f);
+        const float midway=rf::mix(apex.targetSpeed,apex.criticalSpeed,.65f);
+        require(racingLineStress(apex,apex.targetSpeed)==0.f && racingLineStress(apex,midway)>0.f &&
+            racingLineStress(apex,midway)<1.f && racingLineStress(apex,apex.criticalSpeed+6.f,7.f)>.95f &&
+            racingLineStress(apex,apex.criticalSpeed+6.f,70.f)<.1f && approaching.targetSpeed>apex.targetSpeed,
+            "Advisory colors did not distinguish target pace, a critical approach and early braking room");
+        race.setWeather({.kind=Weather::HeavyRain,.rain=.9f,.wetness=1.f});
+        const auto rain=race.racingLine().at(turn->apex);
+        race.racers.front().vehicle.damage.tires.fill(.65f);
+        const auto worn=race.racingLine().at(turn->apex);
+        require(rain.targetSpeed<apex.targetSpeed*.94f && worn.targetSpeed<rain.targetSpeed*.94f &&
+            worn.braking<apex.braking,"Advisory speed did not respond to wet pavement and tire wear");
+    }
+}
+
+void tuningAndImpact() {
+    for (unsigned i=0;i<carCount;++i) {
+        const auto model=static_cast<CarClass>(i);
+        const auto& spec=carSpec(model);
+        const auto baseline=setupFor(spec,{0,1,1});
+        const auto power=setupFor(spec,{2,1,1});
+        const auto economy=setupFor(spec,{0,1,2});
+        require(power.torque>baseline.torque && power.finalDrive>baseline.finalDrive,"power tuning has no effect");
+        require(economy.consumption<baseline.consumption && economy.torque<baseline.torque,"efficiency tradeoff missing");
+        require(std::abs(tunedPowerKw(spec,baseline)-spec.powerKw)<.001f &&
+            tunedPowerKw(spec,power)>spec.powerKw && tunedPowerKw(spec,economy)<spec.powerKw,
+            "garage power did not follow the engine torque multiplier");
+        jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+        Vehicle v(world,model,{},spec.color,10.f);
+        require(v.condition()==1.f,"undamaged vehicle condition is not full");
+        require(std::abs(v.localWheel(0).z-v.localWheel(2).z-spec.wheelbase)<.0001f &&
+                std::abs(v.localWheel(1).x-v.localWheel(0).x-spec.track(true))<.0001f &&
+                std::abs(v.localWheel(3).x-v.localWheel(2).x-spec.track(false))<.0001f,
+                "the simulated axles disagree with the chassis dimensions");
+        require(spec.axlePosition(true)<spec.length*.5f && spec.axlePosition(false)>-spec.length*.5f &&
+                spec.massCenter()>spec.axlePosition(false) && spec.massCenter()<spec.axlePosition(true),
+                "axle or center of mass outside the chassis envelope");
+        for (int gear=1;gear<=int(spec.gears.size());++gear) {
+            if (gear<=spec.gearCount) {
+                v.gear=gear;
+                require(v.driveRatio()>0,"configured forward gear gives no torque");
+            } else require(spec.gears[unsigned(gear-1)]==0,"unused gear slot contains a ratio");
+        }
+        const auto before=v.state;
+        const auto impact=v.collide(before,before.position+V3{.5f,0,spec.length*.44f},{0,0,-1},24);
+        require(impact.shedHood && v.healthPower()<.55f && v.damage.tires[1]>0 &&
+            v.condition()<1.f-v.damage.engine*.5f,"impact damage did not reach the condition display");
+        const auto rearImpact=v.collide(before,before.position+V3{0,0,-spec.length*.44f},{0,0,1},24);
+        require(rearImpact.shedWing==(spec.aero.surfaces[AeroRearWing].area>0.f),"rear impact detached the wrong part");
+        v.damage={};
+        v.damage.engine=.98f;
+        require(v.disabled() && v.condition()==0.f,"a destroyed engine still shows remaining condition");
+        v.damage={};
+        v.damage.tires[3]=.8f;
+        require(v.condition()<.52f && !v.disabled(),"tire damage did not reduce condition");
+    }
+}
+void aerodynamicGrip() {
+    constexpr float dt=1.f/120.f;
+    constexpr float referenceSpeed=200.f/3.6f;
+    for (unsigned i=0;i<carCount;++i) {
+        const auto& spec=carSpec(static_cast<CarClass>(i));
+        const auto setup=setupFor(spec,{});
+        const auto lowDrag=setupFor(spec,{0,0,1});
+        const auto highDownforce=setupFor(spec,{0,2,1});
+        const AeroFlow fast{.speed=referenceSpeed,.spoilerDeployment=1.f};
+        const auto rest=aerodynamicLoads(spec,setup,{},{});
+        const auto slow=aerodynamicLoads(spec,setup,{},{.speed=referenceSpeed*.5f,.spoilerDeployment=1.f});
+        const auto straight=aerodynamicLoads(spec,setup,{},fast);
+        const auto low=aerodynamicLoads(spec,lowDrag,{},fast);
+        const auto high=aerodynamicLoads(spec,highDownforce,{},fast);
+        const auto yawed=aerodynamicLoads(spec,setup,{},{.speed=referenceSpeed,.forward=.6f,.spoilerDeployment=1.f});
+        const auto backwards=aerodynamicLoads(spec,setup,{},{.speed=referenceSpeed,.forward=-1.f});
+        const auto highRide=aerodynamicLoads(spec,setup,{},{.speed=referenceSpeed,.frontRideDelta=.20f,.rearRideDelta=.20f,.spoilerDeployment=1.f});
+        const auto stalled=aerodynamicLoads(spec,setup,{},
+            {.speed=referenceSpeed,.frontRideDelta=-spec.aero.floorClearance,.rearRideDelta=-spec.aero.floorClearance,.spoilerDeployment=1.f});
+        const auto damaged=aerodynamicLoads(spec,setup,{.aero=.75f,.hoodLost=true,.wingLost=true},fast);
+        float panelSum=0.f;
+        for (float load:straight.surfaces) panelSum+=load;
+        require(rest.downforce()==0.f && rest.drag==0.f && std::abs(straight.downforce()-4.f*slow.downforce())<.02f,
+            "downforce is not quadratic with speed at fixed ride height");
+        require(straight.front>0.f && straight.rear>0.f && std::abs(panelSum-straight.downforce())<.02f &&
+            straight.surfaces[AeroBody]<0.f,"air load no longer includes the correct axle split or body lift");
+        require(low.downforce()<straight.downforce() && high.downforce()>straight.downforce() && low.drag<straight.drag && high.drag>straight.drag,
+            "aero tuning did not trade drag for downforce");
+        require(yawed.drag>straight.drag && yawed.downforce()<straight.downforce()*.41f && backwards.downforce()==0.f && backwards.drag>0.f,
+            "airflow direction did not affect aerodynamic forces");
+        require(highRide.surfaces[AeroFloor]<straight.surfaces[AeroFloor] && stalled.surfaces[AeroFloor]<straight.surfaces[AeroFloor] &&
+            damaged.surfaces[AeroRearWing]==0.f && damaged.downforce()<straight.downforce(),"ride height, stall or crash damage lost its aero effect");
+        std::cout<<spec.name<<" at 200 km/h / front "<<straight.front<<" N, rear "<<straight.rear<<" N\n";
+    }
+    const auto& wingCar=carSpec(CarClass::Boss302);
+    const auto wingTune=setupFor(wingCar,{});
+    const float incidence=aeroIncidence(wingCar,wingTune,AeroRearWing,0.f);
+    const auto aligned=aerodynamicLoads(wingCar,wingTune,{},
+        {.speed=referenceSpeed,.forward=std::cos(incidence),.vertical=-std::sin(incidence)});
+    const auto stalledWing=aerodynamicLoads(wingCar,wingTune,{},
+        {.speed=referenceSpeed,.forward=.84f,.vertical=.54f});
+    const auto straightWing=aerodynamicLoads(wingCar,wingTune,{}, {.speed=referenceSpeed});
+    require(std::abs(aligned.surfaces[AeroRearWing])<.15f && stalledWing.surfaces[AeroRearWing]<straightWing.surfaces[AeroRearWing],
+        "The actual wing angle does not set the zero-incidence point or the stall response");
+
+    Track track(Venue::Lakeside);
+    const V3 direction=track.at(12.f).tangent;
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Vehicle coupe(world,CarClass::Boss302,{},carSpec(CarClass::Boss302).color,8.f);
+    coupe.place(world,track,12.f,0.f);
+    const auto hold=[&](Vehicle& car,float speed) {
+        world.velocity(car.body,direction*speed);
+        car.finishTick(world);
+        for (int tick=0;tick<78;++tick) {
+            world.clearForces(car.body);
+            car.apply(world,track,{},dt);
+        }
+    };
+    hold(coupe,22.f);
+    require(coupe.spoilerDeployment==0.f,"Fixed spoiler cannot deploy");
+    const float calm=coupe.downforce;
+    coupe.apply(world,track,{},dt,direction*(-5.f));
+    require(coupe.downforce>calm*1.35f,"Headwind did not increase the relative-air load");
+    const auto hypercar=CarClass::Chiron300Plus;
+    Vehicle chiron(world,hypercar,{},carSpec(hypercar).color,8.f);
+    chiron.place(world,track,12.f,0.f);
+    hold(chiron,22.f);
+    require(chiron.spoilerDeployment==0.f,"The Chiron wing must begin retracted");
+    hold(chiron,referenceSpeed);
+    require(chiron.spoilerDeployment>.94f,"The Chiron wing did not deploy at speed");
+    hold(chiron,5.f);
+    require(chiron.spoilerDeployment<.06f,"The Chiron wing did not retract at low speed");
+
+    const auto tireLoad=[&](unsigned trim) {
+        jsd::PhysicsWorld trackWorld(V3{0,-9.80665f,0},1);
+        Vehicle testCar(trackWorld,CarClass::Boss302,{0,trim,1},carSpec(CarClass::Boss302).color,10.f);
+        testCar.place(trackWorld,track,12.f,0.f);
+        trackWorld.velocity(testCar.body,direction*44.f);
+        testCar.finishTick(trackWorld);
+        for (unsigned i=0;i<testCar.wheels.size();++i) testCar.wheels[i].omega=44.f/testCar.spec().radius(i<2);
+        std::array<float,2> load{};
+        for (int tick=0;tick<62;++tick) {
+            testCar.apply(trackWorld,track,{},dt);
+            trackWorld.step(dt);
+            testCar.finishTick(trackWorld);
+            if (tick<32) continue;
+            for (unsigned i=0;i<testCar.wheels.size();++i) load[i/2]+=testCar.wheels[i].normalLoad/30.f;
+        }
+        return load;
+    };
+    const auto low=tireLoad(0),high=tireLoad(2);
+    require(high[0]>low[0]+10.f && high[1]>low[1]+10.f,
+        "aerodynamic forces did not raise tire contact loads at both axles");
+}
+void speedSensitiveSteering() {
+    constexpr float dt=1.f/120.f;
+    require(steeringFromStick(.099f)==0.f && steeringFromStick(-.099f)==0.f &&
+        steeringFromStick(1.f)==1.f && steeringFromStick(-1.f)==-1.f &&
+        steeringFromStick(.45f)>.20f && steeringFromStick(.45f)<.35f &&
+        steeringFromStick(-.45f)==-steeringFromStick(.45f),"stick dead zone or progressive response changed");
+    Track track(Venue::Westbank);
+    for (unsigned model=0;model<carCount;++model) {
+        const auto type=static_cast<CarClass>(model);
+        jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+        Vehicle car(world,type,{},carSpec(type).color,8.f);
+        const float atRest=car.steeringLimit(0.f);
+        require(std::abs(atRest-car.spec().steeringLockDegrees*rf::pi/180.f)<.0001f,"standing lock differs from the rack stop");
+        float previous=atRest;
+        for (float speed=.25f;speed<=88.f;speed+=.25f) {
+            const float current=car.steeringLimit(speed);
+            require(current>0.f && current<previous && current==car.steeringLimit(-speed),
+                "steering lock must decrease smoothly with either direction of speed");
+            previous=current;
+        }
+        require(car.steeringLimit(4.f)>atRest*.93f && car.steeringLimit(7.f)>atRest*.70f && car.steeringLimit(28.f)<atRest*.25f &&
+            car.steeringLimit(55.f)<atRest*.14f,"low-speed turning lock and highway steering are too similar");
+        const auto setSpeed=[&](V3 direction,float speed) {
+            world.velocity(car.body,direction*speed);
+            car.finishTick(world);
+        };
+        car.place(world,track,8.f,0.f);
+        const auto course=track.at(8.f);
+        setSpeed(course.tangent,3.f);
+        const auto planted=car.wheels.front();
+        car.apply(world,track,{0,0,1},dt);
+        const auto& current=car.wheels.front();
+        const auto halfway=car.interpolatedWheels(.5f).front();
+        require(std::abs(halfway.steer-rf::mix(planted.steer,current.steer,.5f))<1.e-6f &&
+            std::abs(halfway.springLength-rf::mix(planted.springLength,current.springLength,.5f))<1.e-6f &&
+            halfway.contactBlend>=0.f && halfway.contactBlend<=1.f,
+            "wheel pose snapped ahead of the interpolated chassis");
+        for (int frame=0;frame<36;++frame) car.apply(world,track,{0,0,1},dt);
+        require(std::abs(car.steering-car.steerRange())<.001f && car.wheels[1].steer>car.wheels[0].steer &&
+            car.wheels[2].steer==0.f && car.wheels[3].steer==0.f,"applied steering lost Ackermann steering geometry");
+        setSpeed(course.tangent,46.f);
+        car.apply(world,track,{0,0,1},dt);
+        const float straight=car.steerRange();
+        require(car.steering<=straight+.0001f,"previous low-speed lock leaked into high-speed steering");
+        setSpeed(course.tangent,-46.f);
+        require(std::abs(car.steerRange()-straight)<.002f,"reverse speed unlocked the rack");
+        setSpeed(course.side,46.f);
+        require(std::abs(car.steerRange()-straight)<.002f,"lateral speed bypassed the steering limiter");
+
+        const auto pulse=[&](bool digital,unsigned frames) {
+            car.place(world,track,8.f,0.f);
+            setSpeed(course.tangent,44.f);
+            Control input{0,0,1};
+            input.digitalSteering=digital;
+            for (unsigned frame=0;frame<frames;++frame) car.apply(world,track,input,dt);
+            return car.steering;
+        };
+        const float tap=pulse(true,7),analog=pulse(false,7);
+        require(tap>0.f && tap<analog*.61f && pulse(true,72)>straight*.88f,
+            "keyboard steering did not soften taps and retain full lock on a sustained press");
+    }
+}
+void stabilityAndDrift() {
+    class Skidpad final : public TerrainSurface {
+    public:
+        float elevation(float,float) const override { return 0.f; }
+        GroundSample ground(float,float,bool=false) const override {
+            const auto type=wet?Surface::Wet:Surface::Asphalt;
+            const auto& s=surfaceSpec(type);
+            return {0.f,{0,1,0},{type,s.grip,s.rolling,s.loose,s.peakRatio,s.peakAngle,s.slidingGrip,wet?.0013f:0.f}};
+        }
+        GroundSample tirePatch(V3,V3,float,float) const override { return ground(0,0); }
+        bool wet=false;
+    } pad;
+    constexpr float step=1.f/120.f, degrees=180.f/rf::pi;
+    const auto angle=[](const Vehicle& car) {
+        return std::atan2(rf::dot(rf::transformVector(car.pose(1.f),{1,0,0}),car.state.velocity),
+            std::max(2.f,car.longitudinalSpeed()));
+    };
+    for (unsigned i=0;i<carCount;++i) {
+        const auto model=static_cast<CarClass>(i);
+        jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+        Vehicle car(world,model,{},carSpec(model).color,15.f);
+        const auto tick=[&](const Control& control) {
+            world.clearForces(car.body);
+            car.apply(world,pad,control,step);
+            world.step(step);
+            car.finishTick(world);
+        };
+        const auto launch=[&](V3 moving,float yaw=0.f,float height=0.f) {
+            car.place(world,{0,height,0},{0,0,1});
+            if (height==0.f) for (int frame=0;frame<88;++frame) tick({});
+            world.velocity(car.body,moving);
+            world.angularVelocity(car.body,{0,yaw,0});
+            car.finishTick(world);
+            for (unsigned k=0;k<4;++k) car.wheels[k].omega=moving.z/car.spec().radius(k<2);
+            car.gear=moving.z>47.f?4:moving.z>29.f?3:2;
+        };
+        pad.wet=false;
+        {
+            const auto feedback=[&](unsigned wheel) {
+                return tireFeedback(car.wheels[wheel],car.spec(),car.brake);
+            };
+            launch({0,0,27});
+            for (int n=0;n<40;++n) {
+                tick({0.f,.22f,0.f});
+                for (unsigned k=0;k<4;++k) {
+                    const auto tire=feedback(k);
+                    require(tire.braking==0.f && tire.handbrake==0.f && tire.cornering<.035f,
+                        "Ordinary braking produced skid or cornering feedback");
+                }
+            }
+            launch({0,0,32});
+            float brakePeak=0.f;
+            for (int n=0;n<68;++n) {
+                tick({0,1.f,0.f});
+                for (unsigned k=0;k<2;++k) brakePeak=std::max(brakePeak,feedback(k).braking);
+            }
+            require(brakePeak>.19f,"Hard service braking did not leave front tire feedback");
+
+            launch({0,0,22});
+            float handPeak=0.f;
+            for (int n=0;n<45;++n) {
+                tick({0,0,.37f,1.f});
+                require(feedback(0).handbrake==0.f && feedback(1).handbrake==0.f,
+                    "The parking brake marked or sounded the front wheels");
+                for (unsigned k=2;k<4;++k) handPeak=std::max(handPeak,feedback(k).handbrake);
+            }
+            require(handPeak>.26f,"A sliding rear tire did not register handbrake feedback");
+
+            const auto pullParkingBrake=[&](float speed,float pull) {
+                launch({0,0,speed});
+                float torque=0.f;
+                float rearRolling=1.f;
+                for (int n=0;n<72;++n) {
+                    tick({0,0,0,pull});
+                    for (unsigned k=0;k<2;++k)
+                        require(car.wheels[k].parkingBrakeTorque==0.f,"The parking brake applied torque to a front wheel");
+                    for (unsigned k=2;k<4;++k) {
+                        const auto& tire=car.wheels[k];
+                        torque=std::max(torque,tire.parkingBrakeTorque);
+                        if (tire.grounded && tire.groundSpeed>10.f)
+                            rearRolling=std::min(rearRolling,std::abs(tire.omega)*car.spec().radius(false)/tire.groundSpeed);
+                    }
+                }
+                for (int n=0;n<60;++n) tick({});
+                require(car.wheels[2].parkingBrakeTorque<torque*.001f,"The parking brake remained applied after release");
+                for (int n=0;n<100;++n) tick({});
+                for (unsigned k=2;k<4;++k) {
+                    const auto& tire=car.wheels[k];
+                    require(tire.grounded && std::abs(tire.slipRatio)<.12f,"A rear tire stayed locked after releasing the parking brake");
+                }
+                return std::array{torque,rearRolling};
+            };
+            const float lowSpeedTorque=pullParkingBrake(22.f,1.f)[0];
+            const auto [highSpeedTorque,dryRearRolling]=pullParkingBrake(58.f,1.f);
+            const float partialTorque=pullParkingBrake(58.f,.5f)[0];
+            pad.wet=true;
+            const auto [wetTorque,wetRearRolling]=pullParkingBrake(58.f,1.f);
+            pad.wet=false;
+            require(lowSpeedTorque>0.f && std::abs(highSpeedTorque-lowSpeedTorque)<lowSpeedTorque*.05f &&
+                std::abs(wetTorque-highSpeedTorque)<highSpeedTorque*.05f &&
+                partialTorque>highSpeedTorque*.40f && partialTorque<highSpeedTorque*.60f,
+                "Parking brake torque changed with the road surface or failed to follow the lever position");
+            require(dryRearRolling<.72f && wetRearRolling<.72f,"The parking brake could not slow the rear wheels at highway speed");
+
+            const auto airWheelSpeed=[&](float pull) {
+                launch({0,0,24.f},0.f,8.f);
+                for (int n=0;n<31;++n) tick({0,0,0,pull});
+                std::array<float,4> speed{};
+                for (unsigned k=0;k<4;++k) {
+                    require(!car.wheels[k].grounded,"The airborne brake fixture touched the road");
+                    speed[k]=car.wheels[k].omega;
+                }
+                return speed;
+            };
+            const auto freeWheels=airWheelSpeed(0.f);
+            const auto rearBrakedWheels=airWheelSpeed(1.f);
+            for (unsigned k=0;k<2;++k)
+                require(rearBrakedWheels[k]>freeWheels[k]-.5f && car.wheels[k].brakeTorque==0.f,
+                    "The parking brake slowed a front wheel in the air");
+            for (unsigned k=2;k<4;++k)
+                require(rearBrakedWheels[k]>=0.f && rearBrakedWheels[k]<freeWheels[k]*.60f,
+                    "The parking brake did not slow an airborne rear wheel");
+
+            launch({0,0,25});
+            std::array<float,4> cornerPeaks{};
+            for (int n=0;n<77;++n) {
+                tick({.20f,0.f,1.f});
+                for (unsigned k=0;k<4;++k) cornerPeaks[k]=std::max(cornerPeaks[k],feedback(k).cornering);
+            }
+            require(std::max(cornerPeaks[0],cornerPeaks[2])>.25f &&
+                std::max(cornerPeaks[0],cornerPeaks[2])>std::max(cornerPeaks[1],cornerPeaks[3])+.06f,
+                "Sharp cornering feedback missed the loaded outside tires");
+        }
+        launch({0,0,60});
+        float peakSlip=0.f;
+        for (int n=0;n<236;++n) {
+            tick({.35f,0.f,n<66?1.f:n<92?-.65f:0.f});
+            peakSlip=std::max(peakSlip,std::abs(angle(car)));
+        }
+        if (peakSlip>=.106f || std::abs(angle(car))>=.029f || car.speed<=52.f)
+            throw std::runtime_error(std::string(car.spec().name)+" lost grip in a high-speed correction. Peak slip " +
+                std::to_string(peakSlip*degrees)+" degrees, final slip "+std::to_string(angle(car)*degrees)+
+                " degrees at "+std::to_string(car.speed)+" m/s");
+
+        launch({0,0,31});
+        for (int n=0;n<58;++n) tick({.23f,0.f,.78f});
+        for (int n=0;n<105;++n) tick({.16f,0.f,0.f});
+        require(std::abs(car.steering)<.016f && std::abs(angle(car))<.033f &&
+            std::abs(car.state.angularVelocity.y)<.15f && car.driftBlend<.01f,
+            "The car still turned or slid after the steering input returned to centre");
+
+        launch({-13,0,34},.78f);
+        for (int n=0;n<240;++n) tick({0,.27f,0});
+        if (std::abs(angle(car))>=.12f || car.speed<=18.f || car.gear<=0)
+            throw std::runtime_error(std::string(car.spec().name)+" did not stabilize a slide on the brakes. Final slip " +
+                std::to_string(angle(car)*degrees)+" degrees at "+std::to_string(car.speed)+" m/s");
+
+        pad.wet=true;
+        launch({-10,0,32},.65f);
+        for (int n=0;n<250;++n)
+            tick({.20f,.06f,rf::clamp(angle(car)*degrees*.052f,-1.f,1.f)});
+        require(std::abs(angle(car))<.095f && std::abs(car.state.angularVelocity.y)<.23f && car.speed>21.f,
+            "Countersteer could not recover a wet slide");
+
+        const auto brakeInWetSlide=[&](float pedal) {
+            launch({-11,0,32},.62f);
+            for (int n=0;n<144;++n)
+                tick({0.f,pedal,rf::clamp(angle(car)*degrees*.043f,-1.f,1.f)});
+            return car.speed;
+        };
+        const float coastSpeed=brakeInWetSlide(0.f);
+        const float brakedSpeed=brakeInWetSlide(.50f);
+        require(brakedSpeed<coastSpeed*.95f && std::abs(angle(car))<25.f/degrees,
+            "Braking during a wet slide failed to scrub speed while preserving countersteer");
+
+        launch({0,0,50});
+        for (int n=0;n<58;++n) tick({.23f,0.f,.84f});
+        for (int n=0;n<105;++n) tick({.16f,0.f,0.f});
+        require(std::abs(angle(car))<.0524f && car.speed>44.f,
+            "The car carried a high-speed slide after the controls returned to centre on a wet road");
+
+        pad.wet=false;
+        launch({0,0,23});
+        unsigned controlledFrames=0;
+        for (int n=0;n<360;++n) {
+            const float beta=angle(car)*degrees;
+            const float steer=n<49?.92f:n<258?rf::clamp((beta+17.5f)*.135f,-.82f,.50f):rf::clamp(beta*.072f,-1.f,1.f);
+            tick({n<44?.37f:n<256?1.f:.06f,0.f,steer,n>=12 && n<44?.90f:0.f,false,n>43 && n<252?.90f:0.f});
+            controlledFrames+=unsigned(n>=66 && n<248 && beta<-8.f && beta>-35.f && car.driftBlend>.24f);
+        }
+        if (controlledFrames<=38 || std::abs(angle(car))>=.055f || car.overdrive>=.01f || car.speed<=18.f)
+            throw std::runtime_error(std::string(car.spec().name)+" did not complete a controlled drift. " +
+                std::to_string(controlledFrames)+" controlled frames, final slip "+std::to_string(angle(car)*degrees)+
+                " degrees at "+std::to_string(car.speed)+" m/s");
+
+        launch({27,0,0});
+        tick({.8f,0,0,0,true});
+        require(car.gear>0,"Reverse engaged while the car was still sliding");
+    }
+}
+std::string checkpointBeforePaint(std::string snapshot,std::size_t racers) {
+    constexpr unsigned fieldsBeforeFitments=9;
+    constexpr unsigned linesPerRacer=5;
+    auto newline=snapshot.find('\n');
+    for (std::size_t racer=0;racer<racers;++racer) {
+        auto paint=newline+1;
+        const auto firstLineEnd=snapshot.find('\n',paint);
+        for (unsigned field=0;field<fieldsBeforeFitments+bodyPartCount;++field) {
+            const auto space=snapshot.find(' ',paint);
+            require(space<firstLineEnd,"Invalid checkpoint fitment fixture");
+            paint=space+1;
+        }
+        const auto nextField=snapshot.find(' ',paint);
+        require(nextField<firstLineEnd,"Missing checkpoint paint fixture field");
+        snapshot.erase(paint,nextField+1-paint);
+        for (unsigned line=0;line<linesPerRacer;++line) {
+            newline=snapshot.find('\n',newline+1);
+            require(newline!=std::string::npos,"Invalid checkpoint record fixture");
+        }
+    }
+    return snapshot;
+}
+
+void mustangRosterMigration() {
+    const auto& spec=carSpec(CarClass::Boss302);
+    require(spec.gearCount==4 && spec.frontDrive==0.f &&
+        std::abs(spec.wheelbase-2.7432f)<1e-5f && std::abs(spec.track(true)-1.5113f)<1e-5f,
+        "Mustang chassis or drivetrain calibration changed");
+    require(spec.upgrades.rimDiameter[0]>spec.upgrades.brakeDiameter[0] &&
+        spec.upgrades.rimDiameter[1]>spec.upgrades.brakeDiameter[1],
+        "Factory brakes do not fit the car's wheels");
+    const auto& nissan=carSpec(CarClass::GtrR35);
+    require(nissan.gearCount==6 && nissan.frontDrive>.25f && nissan.frontDrive<.5f && nissan.turbo &&
+        nissan.cylinders==6 && nissan.upgrades.brakeDiameter[0]<nissan.upgrades.rimDiameter[0] &&
+        std::abs(nissan.wheelbase-2.780f)<1e-5f,"The GT-R requires its own calibrated twin-turbo AWD drivetrain");
+    const auto& dodge=carSpec(CarClass::ChallengerHellcat);
+    require(dodge.gearCount==8 && dodge.frontDrive==0.f && dodge.cylinders==8 &&
+        dodge.powerKw==527.f && dodge.torque==881.f && std::abs(dodge.wheelbase-2.951f)<1e-5f,
+        "The Hellcat requires the calibrated 6.2-litre V8 and eight-speed rear-wheel drivetrain");
+    const auto& acura=carSpec(CarClass::AcuraNsx);
+    require(acura.gearCount==9 && acura.gears.back()==.634f && acura.finalDrive==3.583f &&
+        acura.frontDrive>0.f && acura.frontDrive<.5f && acura.turbo && acura.cylinders==6 &&
+        acura.powerKw==427.3f && acura.radius(false)>acura.radius(true) && acura.tread(false)>acura.tread(true),
+        "The NSX requires its nine-speed AWD drivetrain and staggered tires");
+    const auto& chiron=carSpec(CarClass::Chiron300Plus);
+    require(chiron.gearCount==7 && chiron.cylinders==16 && chiron.turbo && chiron.powerKw==1177.f &&
+        chiron.torque==1600.f && chiron.frontDrive>.25f && chiron.frontDrive<.5f &&
+        chiron.aero.activeRearWing && chiron.upgrades.speedLimit==440.f/3.6f &&
+        chiron.radius(false)>chiron.radius(true) && chiron.tread(false)>chiron.tread(true),
+        "The Chiron requires its own calibrated W16 drivetrain, active wing and tires");
+    const auto& audi=carSpec(CarClass::AudiTtRs);
+    require(audi.gearCount==7 && audi.cylinders==5 && audi.turbo && audi.powerKw==294.f &&
+        audi.torque==480.f && audi.frontDrive>.5f && audi.frontDrive<.7f &&
+        std::abs(audi.gears[1]*audi.finalDrive-2.526f*3.450f)<1e-5f &&
+        std::abs(audi.gears[4]*audi.finalDrive-.788f*4.058f)<1e-5f &&
+        audi.upgrades.speedLimit==250.f/3.6f && audi.wheelbase==2.505f,
+        "The TT RS requires the five-cylinder quattro and the calibrated two-output S tronic");
+    const auto& corvette=carSpec(CarClass::CorvetteC7);
+    require(corvette.gearCount==7 && corvette.cylinders==8 && !corvette.turbo &&
+        corvette.powerKw==343.02f && corvette.torque==630.45f && corvette.frontDrive==0.f &&
+        corvette.gears[1]==2.066f && corvette.gears[6]==.478f && corvette.finalDrive==3.42f &&
+        corvette.wheelbase==2.710f && corvette.tread(false)>corvette.tread(true),
+        "The C7 Stingray requires its LT1 V8, Z51 gearing and staggered tires");
+    const auto& supra=carSpec(CarClass::SupraA90);
+    require(supra.gearCount==8 && supra.cylinders==6 && supra.turbo &&
+        supra.powerKw==249.81f && supra.torque==494.88f && supra.frontDrive==0.f &&
+        supra.gears[0]==5.250f && supra.gears[7]==.640f && supra.finalDrive==3.154f &&
+        supra.wheelbase==2.470f && supra.tread(false)>supra.tread(true),
+        "The Supra requires its B58 inline-six, eight-speed gearbox and staggered tires");
+    require(checkpointCarSlots(RaceCheckpoint::Challenger)==3u && checkpointCarSlots(RaceCheckpoint::AcuraNsx)==4u &&
+        checkpointCarSlots(RaceCheckpoint::Chiron300Plus)==5u && checkpointCarSlots(RaceCheckpoint::AudiTtRs)==6u &&
+        checkpointCarSlots(RaceCheckpoint::CorvetteC7)==7u && checkpointCarSlots(RaceCheckpoint::SupraA90)==8u &&
+        checkpointCarSlots(currentRaceCheckpoint)==carCount,
+        "The Supra changed the archived roster boundaries");
+
+    std::stringstream inventory;
+    inventory<<"APEX_CAREER 3\n6240 130 17 1\n2 0 0 0 0 0 0 0\n17 151000 24 0 ";
+    writeWear(inventory,Damage{.body=.51f,.engine=.22f},3);
+    inventory<<' ';
+    writeTune(inventory,{2,0,1},TuneFormat::Nitrous);
+    for (unsigned i=0;i<tunePartCount(TuneFormat::Nitrous);++i) inventory<<" 1";
+    for (unsigned i=0;i<bodyPartCount;++i) inventory<<" 0 1";
+    const auto migrated=Career::read(inventory);
+    require(migrated.active()==productionCar && migrated.car().tune==Tune{} && migrated.funds()==6240 &&
+        migrated.balanceDue()==130 && migrated.licensed(PerformanceClass::Sport) && migrated.car().wear.body<.4f,
+        "Existing career progress did not carry over to the Daybreak 20");
+
+    Race previous(Venue::River,CarClass::Boss302,{},1,initialGrid(),true);
+    auto& oldCar=previous.racers.front().vehicle;
+    oldCar.state.position.y+=priorCheckpointRide[17]-spec.ride;
+    const float priorY=oldCar.state.position.y;
+    oldCar.fuel=32.f;
+    oldCar.gear=5;
+    oldCar.rpm=4000;
+    oldCar.damage.body=.24f;
+    std::stringstream checkpoint;
+    previous.writeCheckpoint(checkpoint);
+    auto content=checkpointBeforePaint(checkpoint.str(),previous.racers.size());
+    content.replace(content.find('\n')+1,1,"17");
+    std::istringstream saved(content);
+    Race resumed(Venue::River,CarClass::Boss302,{},1,initialGrid(),true);
+    resumed.readCheckpoint(saved,RaceCheckpoint::RivalTiming);
+    const auto& starter=resumed.racers.front().vehicle;
+    require(starter.fuel==32.f && starter.gear==4 && starter.damage.body==.24f &&
+        std::abs(starter.state.position.y-priorY-(spec.ride-priorCheckpointRide[17]))<1e-5f,
+        "Old race checkpoint did not carry over fuel, wear or position");
+}
+void rivalIntervals() {
+    constexpr float step=1.f/120.f;
+    constexpr float speed=19.f;
+    constexpr auto model=CarClass::Boss302;
+    Race race(Venue::Westbank,model,{},2,initialGrid());
+    const auto grid=race.rivalIntervals(race.order());
+    require(grid.ahead && grid.behind && !grid.ahead->seconds && !grid.behind->seconds,
+        "The starting grid reported time before anyone crossed the line");
+
+    while (race.countdown()>0.f) race.tick(step,{});
+    const float line=race.track.length();
+    const std::array offsets{0.f,15.2f,-11.4f};
+    const std::array lanes{0.f,-2.8f,2.8f};
+    const auto place=[&](unsigned index,float distance) {
+        auto& car=race.racers[index].vehicle;
+        car.place(race.world(),race.track,distance,lanes[index]);
+        race.world().velocity(car.body,race.track.at(distance).tangent*speed);
+        car.finishTick(race.world());
+    };
+    for (unsigned index=0;index<race.racers.size();++index) {
+        auto& racer=race.racers[index];
+        if (index>=offsets.size()) {
+            racer.progress.retired=true;
+            // Park the retired cars clear of the test section.
+            racer.vehicle.place(race.world(),race.track,230.f+8.f*float(index),0.f);
+            continue;
+        }
+        const float distance=line-31.f+offsets[index];
+        place(index,distance);
+        racer.progress.passed=race.track.gateCount();
+        racer.progress.distance=distance;
+        racer.progress.relocate(race.track,racer.vehicle.state.position);
+    }
+
+    const auto check=[&](float ahead,float behind,const char* message) {
+        const auto gaps=race.rivalIntervals(race.order());
+        require(gaps.ahead && gaps.ahead->racer==1 && gaps.ahead->seconds &&
+            std::abs(*gaps.ahead->seconds-ahead)<.035f && gaps.behind && gaps.behind->racer==2 &&
+            gaps.behind->seconds && std::abs(*gaps.behind->seconds-behind)<.035f,message);
+    };
+    for (unsigned frame=1;frame<=300;++frame) {
+        for (unsigned index=0;index<offsets.size();++index)
+            place(index,line-31.f+offsets[index]+float(frame)*step*speed);
+        race.tick(step,{});
+        if (frame==139) check(.8f,.6f,"Intervals were lost when the leading car crossed onto the next lap");
+    }
+    check(.8f,.6f,"Relative timing did not compare the same point on the correct lap");
+    require(race.racers.front().progress.lap(race.track,race.laps())==2,"The interval test did not cross the lap line");
+    race.racers.front().vehicle.bodyStyle.paint=3;
+    race.racers.front().vehicle.bodyStyle.options[unsigned(BodyPart::Skirts)]=1;
+    race.racers.front().vehicle.bodyStyle.finishes[unsigned(BodyPart::Skirts)]=8;
+    std::stringstream session;
+    race.writeCheckpoint(session);
+    Race restored(Venue::Westbank,model,{},2,initialGrid());
+    restored.readCheckpoint(session);
+    require(restored.racers.front().vehicle.bodyStyle.paint==3,"Continue lost the applied paint finish");
+    require(restored.racers.front().vehicle.bodyStyle.finish(BodyPart::Skirts)==8,
+        "Continue lost the fitted part's independent finish");
+    const auto restoredGaps=restored.rivalIntervals(restored.order());
+    require(restoredGaps.ahead && restoredGaps.ahead->seconds && std::abs(*restoredGaps.ahead->seconds-.8f)<.035f &&
+        restoredGaps.behind && restoredGaps.behind->seconds && std::abs(*restoredGaps.behind->seconds-.6f)<.035f,
+        "Continue lost a measured interval");
+
+    const auto snapshot=session.str();
+    std::istringstream fleetSave(snapshot);
+    Race singleMake(Venue::Westbank,productionCar,{},2,initialGrid());
+    singleMake.readCheckpoint(fleetSave,currentRaceCheckpoint,true);
+    const auto& migrated=singleMake.racers.front().vehicle;
+    require(std::ranges::all_of(singleMake.racers,[](const auto& racer) { return racer.vehicle.model==productionCar; }),
+        "An archived race added a retired car to the grid");
+    require(migrated.bodyStyle.paint==3u && migrated.bodyStyle[BodyPart::Skirts]==0u &&
+        migrated.bodyStyle.finish(BodyPart::Skirts)==0u,"An archived race did not preserve paint and clear old fitments");
+    require(rf::distance(migrated.state.velocity,race.racers.front().vehicle.state.velocity)<.002f,
+        "An archived race did not restore the saved velocity");
+    const auto finishes=snapshot.find("PART_FINISHES\n");
+    require(finishes!=std::string::npos,"The race checkpoint omitted part finishes");
+    std::istringstream preFinishes(snapshot.substr(0,finishes));
+    restored.readCheckpoint(preFinishes,RaceCheckpoint(paintCheckpointVersion));
+    require(restored.racers.front().vehicle.bodyStyle.paint==3 &&
+        restored.racers.front().vehicle.bodyStyle.finish(BodyPart::Skirts)==0,
+        "A checkpoint from the previous release did not retain the correct factory part finish");
+    const auto timing=snapshot.find("RIVAL_TIMING\n");
+    require(timing!=std::string::npos,"The race checkpoint omitted its timing history");
+    std::istringstream old(checkpointBeforePaint(snapshot.substr(0,timing),race.racers.size()));
+    restored.readCheckpoint(old,RaceCheckpoint::CurrentRoster);
+    old>>std::ws;
+    const auto pending=restored.rivalIntervals(restored.order());
+    require(old.peek()==std::char_traits<char>::eof() && restored.racers.front().vehicle.bodyStyle.paint==0 &&
+        pending.ahead && pending.behind &&
+        !pending.ahead->seconds && !pending.behind->seconds,"An old checkpoint invented prior passage times");
+
+    race.racers[1].progress.retired=true;
+    const auto leading=race.rivalIntervals(race.order());
+    require(!leading.ahead && leading.behind && leading.behind->racer==2,
+        "A retired opponent was selected instead of the next classified car");
+    race.racers[1].progress.retired=false;
+    race.racers[1].progress.finish=1.f;
+    race.racers[0].progress.finish=1.5f;
+    race.racers[2].progress.finish=2.f;
+    check(.5f,.5f,"Classified gaps did not use the official finish times");
+}
+void stopping() {
+    constexpr float step=1.f/120.f;
+    Track track(Venue::Westbank);
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Vehicle vehicle(world,CarClass::Boss302,{},carSpec(CarClass::Boss302).color,12.f);
+    vehicle.place(world,track,1,0);
+    for (int i=0;i<1008;++i) {
+        const auto c=i<624?Control{1,0,0,0,false}:Control{0,1,0,0,false};
+        vehicle.apply(world,track,c,step);
+        world.step(step);
+        vehicle.finishTick(world);
+        require(std::isfinite(vehicle.state.position.y) && vehicle.state.position.y<14.f,"unstable suspension");
+        if (i==623)
+            require(vehicle.longitudinalSpeed()>18.f && vehicle.gear>=2,"The Mustang failed to launch and upshift");
+    }
+    require(vehicle.longitudinalSpeed()<11.f && vehicle.longitudinalSpeed()>-1.f,"braking distance regression");
+    for (int i=0;i<300;++i) {
+        vehicle.apply(world,track,{.7f,0,0,0,true},step);
+        world.step(step);
+        vehicle.finishTick(world);
+    }
+    require(vehicle.gear<0 && vehicle.longitudinalSpeed()<-3.f,"reverse failed");
+}
+void automaticTransmission() {
+    constexpr float step=1.f/120.f;
+    constexpr auto model=CarClass::MercedesAmgGtR;
+    Track track(Venue::Westbank);
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Vehicle car(world,model,{},carSpec(model).color,12.f);
+    const auto gearAtSpeed=[&](float speed,int gear) {
+        car.place(world,track,1.f,0.f);
+        const auto forward=rf::transformVector(car.pose(1.f),{0,0,1});
+        world.velocity(car.body,forward*speed);
+        car.finishTick(world);
+        car.gear=gear;
+    };
+    const auto apply=[&] {
+        car.apply(world,track,{.throttle=1.f},step);
+        world.step(step);
+        car.finishTick(world);
+    };
+    gearAtSpeed(0.f,1);
+    car.setAutomatic(false);
+    car.shift(-1);
+    apply();
+    require(!car.automatic && car.gear==0,"Manual downshift did not select neutral");
+    for (unsigned i=0;i<20u;++i) apply();
+    require(car.gear==0 && std::abs(car.longitudinalSpeed())<.2f,"Manual mode did not hold neutral");
+    car.setAutomatic(true);
+    apply();
+    require(car.gear==1,"Automatic mode could not engage first gear from neutral");
+
+    gearAtSpeed(30.f,0);
+    car.setAutomatic(true);
+    apply();
+    require(car.gear==3,"Automatic mode did not recover a rolling neutral gear at a safe ratio");
+
+    gearAtSpeed(45.6f,4);
+    car.throttle=1.f;
+    car.rpm=car.spec().redline;
+    apply();
+    require(car.gear==5,"Automatic mode stayed at the limiter when the next gear could pull");
+
+    gearAtSpeed(4.f,1);
+    car.throttle=1.f;
+    car.rpm=car.spec().redline;
+    apply();
+    require(car.gear==1,"Wheelspin triggered an upshift at launch speed");
+}
+void superchargerShift() {
+    constexpr float step=1.f/120.f;
+    constexpr auto model=CarClass::Boss302;
+    Track track(Venue::Westbank);
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Tune kit;
+    kit.parts[unsigned(UpgradePart::Supercharger)]=UpgradeTier::Performance;
+    Vehicle vehicle(world,model,kit,carSpec(model).color,12.f);
+    vehicle.place(world,track,1,0);
+    vehicle.setAutomatic(false);
+    const auto drive=[&](unsigned ticks) {
+        for (unsigned i=0;i<ticks;++i) {
+            vehicle.apply(world,track,{.throttle=1.f},step);
+            world.step(step);
+            vehicle.finishTick(world);
+        }
+    };
+    drive(145);
+    const auto pressure=vehicle.superchargerPressureBar;
+    require(pressure>.22f && vehicle.gear==1,"Supercharger did not build pressure under load");
+    vehicle.shift(1);
+    drive(8);
+    require(vehicle.gear==2 && vehicle.shiftTimer>0.f && vehicle.superchargerPressureBar<pressure*.48f,
+        "Supercharger pressure persisted through a shift cut");
+    drive(92);
+    require(vehicle.superchargerPressureBar>.18f,"Supercharger did not rebuild pressure after a shift");
+    vehicle.applyTune({});
+    require(vehicle.superchargerPressureBar==0.f,"Factory fitment retained aftermarket pressure");
+}
+void electricDrive() {
+    constexpr float step=1.f/120.f;
+    const auto model=CarClass::TeslaModelSP100d;
+    const auto& spec=carSpec(model);
+    require(spec.electric && spec.gearCount==1 && spec.operatingMass(50.f)==spec.operatingMass(90.f),
+        "Electric drive requires a single reduction and constant battery mass");
+    Track track(Venue::Westbank);
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Vehicle car(world,model,{},spec.color,50.f);
+    car.place(world,track,1,0);
+    car.setAutomatic(false);
+    car.shift(1);
+    const auto tick=[&](Control control,int frames) {
+        for (int i=0;i<frames;++i) {
+            car.apply(world,track,control,step);
+            world.step(step);
+            car.finishTick(world);
+        }
+    };
+    tick({1,0,0,0,false},360);
+    require(car.gear==1 && car.longitudinalSpeed()>12.f && car.fuel<49.99f,
+        "The motor must launch in drive and draw battery power");
+    tick({},28);
+    const float beforeRegen=car.fuel;
+    tick({},82);
+    require(car.fuel>beforeRegen,"Lifting off while moving must recover battery energy");
+    tick({0,1,0,0,false},380);
+    tick({.7f,0,0,0,true},190);
+    require(car.gear<0 && car.longitudinalSpeed()<-2.f,"Electric reverse must move without selecting a forward ratio");
+}
+void collisionIntegration() {
+    constexpr float step=1.f/120.f;
+    Race race(Venue::Lakeside,CarClass::Boss302,{},1,initialGrid());
+    for (int i=0;i<460;++i) race.tick(step,{});
+    auto& v=race.racers[0].vehicle;
+    constexpr float s=-21.f;
+    const auto point=race.track.at(s);
+    const std::array<WorldObstacle,1> wall{WorldObstacle{race.track.lane(s,race.track.halfWidth()+1.16f,.72f),
+        {.55f,.80f,7.f},std::atan2(point.tangent.x,point.tangent.z)}};
+    race.addObstacles(wall);
+    const float yaw=std::atan2(point.side.x,point.side.z);
+    const Quat rotation{0,std::sin(yaw*.5f),0,std::cos(yaw*.5f)};
+    race.world().teleport(v.body,race.track.lane(s,race.track.halfWidth()-2.30f,v.spec().ride),rotation,true);
+    race.world().velocity(v.body,point.side*29.f);
+    v.finishTick(race.world());
+    bool detached=false;
+    for (int i=0;i<66;++i) {
+        race.tick(step,{});
+        for (const auto& hit:race.takeImpacts())
+            detached|=hit.racer==0 && hit.impact.shedHood;
+    }
+    require(detached && !race.debris().empty() && v.healthPower()<.70f,"wall collision did not alter the drivetrain and spawn physical debris");
+    require(v.damage.scarCount>0 && v.damage.scars[0].abrasion>.3f &&
+        rf::length(v.damage.scars[0].offset)>.06f &&
+        std::any_of(race.debris().begin(),race.debris().end(),[](const Debris& piece) {return piece.panel==CrashPart::Hood;}),
+        "The contact did not leave a local dent and detach the original hood");
+
+    const auto& spec=v.spec();
+    v.damage={};
+    v.place(race.world(),race.track,s,0.f);
+    const auto body=v.pose(1.f);
+    const auto dent=v.collide(v.state,rf::transformPoint(body,{spec.width*.46f,-.025f,spec.axlePosition(true)-spec.massCenter()}),
+        rf::transformVector(body,{-1,0,0}),34.f,rf::transformVector(body,{0,0,14}));
+    require((dent.detached&crashPart(CrashPart::RightFrontWheel)) && !v.missingWheel(0),
+        "A severe front quarter impact removed the wrong wheel");
+    v.apply(race.world(),race.terrain(),{},step);
+    require(!v.wheels[1].grounded && v.wheels[1].normalLoad==0.f,"A detached wheel still applied suspension force");
+    v.damage={};
+    const auto p=rf::transformPoint(body,{-spec.width*.49f,.12f,-.02f});
+    v.scrape(p,rf::transformVector(body,{1,0,0}),rf::transformVector(body,{0,0,14}),.9f);
+    require(v.damage.missingParts()==0 && v.damage.scarCount==1 && v.damage.scars[0].abrasion>.70f &&
+        rf::length(v.damage.scars[0].offset)<.035f,"Side scraping caused a major collision or lost the paint wear");
+
+    v.damage={};
+    const V3 frontCorner{spec.width*.31f,-.025f,spec.length*.49f};
+    const auto contact=rf::transformPoint(body,frontCorner-V3{0,0,spec.massCenter()});
+    const auto inward=rf::transformVector(body,{0,0,-1});
+    const auto first=v.collide(v.state,contact,inward,14.58f);
+    const float shallow=rf::length(v.damage.scars[0].offset);
+    require(first.detached==0u && shallow>.04f,"A moderate collision skipped directly to tearing off parts");
+    const auto next=v.collide(v.state,contact,inward,14.58f);
+    require(v.damage.scarCount==1 && rf::length(v.damage.scars[0].offset)>shallow+.01f &&
+        (next.detached&crashPart(CrashPart::FrontBumper)) && !v.damage.missing(CrashPart::RearBumper),
+        "Repeated hits must crush and weaken the struck panel");
+    require(rf::length(v.damage.dentAt(frontCorner,.2f))>.06f &&
+        rf::length(v.damage.dentAt({-frontCorner.x,frontCorner.y,frontCorner.z},.2f))<.001f,
+        "Localized deformation spread to the opposite corner");
+
+    Vehicle chiron(race.world(),CarClass::Chiron300Plus,{},spec.color,10.f);
+    const auto& exotic=chiron.spec();
+    const auto chassis=chiron.pose(1.f);
+    const auto front=rf::transformPoint(chassis,{exotic.width*.31f,-.025f,exotic.length*.49f-exotic.massCenter()});
+    const auto slide=chiron.collide(chiron.state,front,rf::transformVector(chassis,{0,0,-1}),24.f,
+        rf::transformVector(chassis,{-16.f,0,0}));
+    require(chiron.damage.scarCount==2 && rf::dot(chiron.damage.scars[0].offset,chiron.damage.scars[1].offset)<0.f &&
+        !(slide.detached&crashPart(CrashPart::FrontBumper)),
+        "A glancing impact should crease the Chiron's integrated bumper without spawning an invisible part");
+}
+void visualCrashSeverity() {
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    constexpr std::array speeds{5.f,14.5f,24.f,34.f};
+    for (unsigned index=0;index<carCount;++index) {
+        const auto model=CarClass(index);
+        const auto& spec=carSpec(model);
+        Vehicle car(world,model,{},spec.color,10.f);
+        car.place(world,V3{0,0,float(index)*8.f},V3{.8f,0,.6f});
+        const auto pose=car.pose(1.f);
+        const float y=spec.height*.34f-spec.ride;
+        const std::array contacts{
+            std::pair{V3{0,y,spec.length*.49f},V3{0,0,-1}},
+            std::pair{V3{0,y,-spec.length*.49f},V3{0,0,1}},
+            std::pair{V3{spec.width*.49f,y,0},V3{-1,0,0}},
+            std::pair{V3{0,spec.height-spec.ride,0},V3{0,-1,0}}
+        };
+        for (const auto& [center,inward]:contacts) {
+            const auto point=rf::transformPoint(pose,center-V3{0,0,spec.massCenter()});
+            const auto normal=rf::transformVector(pose,inward);
+            std::array<float,speeds.size()> folds{};
+            for (std::size_t hit=0;hit<speeds.size();++hit) {
+                car.damage={};
+                car.collide(car.state,point,normal,speeds[hit]);
+                require(car.damage.scarCount>0,"A crash failed to record a dent for visual deformation");
+                const auto& scar=car.damage.scars.front();
+                require(rf::dot(rf::normalized(scar.offset),inward)>.999f,
+                    "Crash deformation was not transformed into car coordinates");
+                folds[hit]=scar.visualCrush();
+            }
+            require(folds[0]==0.f && folds[1]>.03f && folds[1]<.30f && folds[2]>.85f && folds[2]<1.f && folds[3]==1.f,
+                "Whole-part folding did not increase with crash severity");
+        }
+
+        car.damage={};
+        const auto scrape=rf::transformPoint(pose,{-spec.width*.49f,y,-spec.massCenter()});
+        car.scrape(scrape,rf::transformVector(pose,{1,0,0}),rf::transformVector(pose,{0,0,18}),1.f);
+        require(car.damage.scarCount==1 && car.damage.scars.front().abrasion>.8f &&
+            car.damage.scars.front().visualCrush()==0.f,"Paint scrape incorrectly folded a vehicle panel");
+    }
+
+    // The existing wear layout carries one dent without a rendering-specific field.
+    std::istringstream saved("0.32 0.18 0.2 0 0 0 0 0 0 0 0 1 0 0 2.2 0 0 -0.2 1 0 0 0.9 0.7");
+    OwnedCar owned;
+    readWear(saved,owned.wear);
+    require(owned.wear.scarCount==1 && owned.wear.scars.front().visualCrush()>.95f,
+        "A saved collision lost its whole-part visual deformation");
+    owned.service(CarClass::Boss302,Service::Restore);
+    require(owned.wear.scarCount==0 && owned.wear.scars.front().visualCrush()==0.f,
+        "Full body repair did not remove the deformation input");
+}
+void roadsideSignBreakaway() {
+    for (const float speed:{3.f,19.f}) {
+        Race race(Venue::Lakeside,CarClass::Boss302,{},1,initialGrid(),true,RaceGrid::Solo);
+        const auto station=race.track.at(-21.f);
+        const auto start=race.track.lane(-21.f,0.f);
+        const auto strike=start+station.tangent*4.f;
+        const V3 post{strike.x,race.terrain().elevation(strike.x,strike.z)+1.4f,strike.z};
+        const std::array obstacles{WorldObstacle{post,{.06f,1.4f,.06f},0.f,0u}};
+        race.addObstacles(obstacles);
+        auto& car=race.racers.front().vehicle;
+        car.place(race.world(),start,station.tangent);
+        race.world().velocity(car.body,station.tangent*speed);
+        car.finishTick(race.world());
+        const auto& sign=race.roadsideSigns().front();
+        const auto initial=race.world().state(sign.body);
+        float travelSpeed=0.f,tumble=0.f;
+        for (unsigned tick=0;tick<120u;++tick) {
+            race.tick(1.f/120.f,{});
+            const auto body=race.world().state(sign.body);
+            travelSpeed=std::max(travelSpeed,rf::dot(body.velocity,station.tangent));
+            tumble=std::max(tumble,rf::length(body.angularVelocity));
+        }
+        const auto body=race.world().state(sign.body);
+        if (speed<7.f) {
+            require(!sign.broken && body.motion==jsd::MotionType::Static &&
+                rf::distance(body.position,initial.position)<.001f && car.damage.body<.01f,
+                "A low-speed bump broke a mounted sign or caused excessive damage");
+        } else {
+            require(sign.broken && body.motion==jsd::MotionType::Dynamic &&
+                travelSpeed>4.f && travelSpeed<speed*1.4f && tumble>1.f &&
+                rf::dot(body.position-initial.position,station.tangent)>.8f &&
+                rf::dot(car.state.position-strike,station.tangent)>2.f,
+                "A high-speed sign strike did not release and tumble the post under the solved impact");
+            require(car.damage.scarCount>0u && car.damage.body>.005f && car.damage.body<.13f &&
+                car.damage.missingParts()==0u,"A sign strike did not leave properly localized car damage");
+        }
+    }
+}
+void roadsideFurnitureBreakaway() {
+    struct Fixture {
+        RoadsideKind kind;
+        V3 halfExtent;
+        float speed;
+    };
+    constexpr std::array fixtures{
+        Fixture{RoadsideKind::TrashBin,{.30f,.50f,.30f},16.f},
+        Fixture{RoadsideKind::Bench,{.97f,.46f,.33f},23.f},
+        Fixture{RoadsideKind::BusShelter,{1.50f,1.32f,.64f},34.f},
+        Fixture{RoadsideKind::StreetLight,{.14f,3.55f,.14f},29.f},
+        Fixture{RoadsideKind::TrafficLight,{.15f,2.55f,.15f},29.f}
+    };
+    constexpr float step=1.f/120.f;
+    for (const auto& fixture:fixtures) {
+        Race race(Venue::Lakeside,CarClass::Boss302,{},1,initialGrid(),true,RaceGrid::Solo);
+        const auto track=race.track.at(-21.f);
+        const auto start=race.track.lane(-21.f,0.f);
+        const auto strike=start+track.tangent*5.25f;
+        const V3 origin{strike.x,race.terrain().elevation(strike.x,strike.z)+fixture.halfExtent.y,strike.z};
+        const std::array obstacles{WorldObstacle{origin,fixture.halfExtent,.37f,0u,fixture.kind}};
+        race.addObstacles(obstacles);
+        auto& car=race.racers.front().vehicle;
+        car.place(race.world(),start,track.tangent);
+        race.world().velocity(car.body,track.tangent*fixture.speed);
+        car.finishTick(race.world());
+
+        unsigned breaks=0;
+        float displacement=0.f;
+        for (unsigned frame=0;frame<100u;++frame) {
+            race.tick(step,{});
+            for (const auto& impact:race.takeRoadsideImpacts()) {
+                require(impact.kind==fixture.kind && impact.appearance==0u && std::isfinite(impact.energy) && impact.energy>0.f,
+                    "A fixture impact lost its identity or solved energy");
+                breaks+=impact.broke;
+            }
+            const auto body=race.roadsideState(race.roadsideSigns().front(),1.f);
+            displacement=std::max(displacement,rf::distance(body.position,origin));
+        }
+        require(race.roadsideSigns().front().broken && breaks==1u && displacement>.25f,
+            "A moving car failed to release and displace a breakaway fixture");
+    }
+}
+void roadsideStreaming() {
+    Race race(Venue::Lakeside,CarClass::Boss302,{},1,initialGrid(),true,RaceGrid::Solo);
+    auto& car=race.racers.front().vehicle;
+    const auto heading=race.track.at(-21.f).tangent;
+    const auto near=race.track.lane(-21.f,0.f);
+    auto far=near+V3{435.f,0.f,0.f};
+    far.y=race.terrain().elevation(far.x,far.z);
+    car.place(race.world(),near,heading);
+    const std::array fixtures{
+        WorldObstacle{near+heading*6.f+V3{0,.50f,0},{.30f,.50f,.30f},0.f,0u,RoadsideKind::TrashBin},
+        WorldObstacle{far+heading*6.f+V3{0,.46f,0},{.97f,.46f,.33f},0.f,1u,RoadsideKind::Bench}
+    };
+    race.addObstacles(fixtures);
+    const auto props=race.roadsideSigns();
+    require(props[0].body!=jsd::Body{} && props[1].body==jsd::Body{},
+        "Distant street fixtures reserved physics bodies at startup");
+    car.place(race.world(),far,heading);
+    race.tick(1.f/120.f,{});
+    require(props[0].body==jsd::Body{} && props[1].body!=jsd::Body{} &&
+        rf::distance(race.roadsideState(props[0],1.f).position,fixtures[0].position)<.01f,
+        "Roadside physics did not follow traffic or retain the pose of dormant fixtures");
+}
+void terrainCrashIntegration() {
+    constexpr float step=1.f/120.f;
+    Race race(Venue::Lakeside,CarClass::Boss302,{},1,initialGrid(),true,RaceGrid::Solo);
+    auto& car=race.racers.front().vehicle;
+    for (unsigned i=0;i<180;++i) race.tick(step,{.brake=1.f});
+    require(car.damage.scarCount==0u,"Ordinary suspension settling damaged the chassis");
+
+    auto rolling=car.state;
+    rolling.position=race.track.lane(-14.f,0.f,car.spec().ride+1.1f);
+    rolling.velocity=race.track.at(-14.f).tangent*12.f+V3{0,-18.f,0};
+    rolling.rotation={0,0,1,0};
+    car.restoreMotion(race.world(),rolling);
+    for (unsigned i=0;i<36;++i) race.tick(step,{});
+    const auto scars=std::span(car.damage.scars).first(car.damage.scarCount);
+    require(car.damage.body>.015f && std::ranges::any_of(scars,[&](const PanelScar& scar) {
+        return scar.center.y>car.spec().height*.68f-car.spec().ride &&
+            scar.abrasion>.25f && rf::length(scar.offset)>.025f;
+    }),"The roof of an overturned car did not deform on the terrain");
+}
+void trafficCollisionIntegration() {
+    constexpr float step=1.f/120.f;
+    const OpenWorld map;
+    const auto& city=cityLayout();
+    const auto& avenue=city.streetBetween(12,277);
+    const float station=avenue.length*.51f;
+    const V3 heading=avenue.heading(station,true);
+    const auto ground=[&](V3 p) {
+        p.y=city.elevation(p.x,p.z);
+        return p;
+    };
+    const V3 collision=ground(avenue.at(station,avenue.laneCenter(true,0)));
+    Race race(map,CarClass::ToyotaCorolla,{},ground(avenue.at(station,-avenue.halfWidth*.69f)),heading);
+    for (unsigned i=0;i<240u && race.traffic().size()<2u;++i)
+        race.tick(step,{.brake=1.f});
+    require(race.traffic().size()>=2u,"Open world did not spawn traffic for the collision test");
+
+    const auto& attacker=race.traffic()[0].vehicle;
+    const auto& target=race.traffic()[1].vehicle;
+    const auto attackerBody=attacker.body,targetBody=target.body;
+    require(race.world().state(attackerBody).motion==jsd::MotionType::Dynamic &&
+        race.world().state(targetBody).motion==jsd::MotionType::Dynamic,"Traffic collision involved an immovable car");
+    const float yaw=std::atan2(heading.x,heading.z)*.5f;
+    const Quat forward{0,std::sin(yaw),0,std::cos(yaw)},backward{0,std::cos(yaw),0,-std::sin(yaw)};
+    const V3 targetStart=collision+V3{0,target.spec().ride+.025f,0};
+    const float gap=(attacker.spec().length+target.spec().length)*.46f+1.9f;
+    const V3 attackStart=ground(collision-heading*gap)+V3{0,attacker.spec().ride+.025f,0};
+    race.world().teleport(attackerBody,attackStart,forward,true);
+    race.world().teleport(targetBody,targetStart,backward,true);
+    race.world().velocity(attackerBody,heading*48.f);
+
+    const auto driver=[&](jsd::Body body)->const Vehicle* {
+        for (const auto& actor:race.traffic())
+            if (actor.vehicle.body==body) return &actor.vehicle;
+        return nullptr;
+    };
+    bool hit=false;
+    float push=0.f;
+    for (unsigned i=0;i<28u;++i) {
+        race.tick(step,{.brake=1.f});
+        for (const auto& event:race.takeImpacts())
+            hit|=event.racer==fieldSize && event.impact.detached!=0u && rf::distance(event.impact.point,collision)<7.f;
+        if (const auto* result=driver(targetBody))
+            push=std::max(push,rf::dot(result->state.velocity,heading));
+    }
+    const auto* damagedTarget=driver(targetBody);
+    const auto* damagedAttacker=driver(attackerBody);
+    require(hit && damagedTarget && damagedAttacker && damagedTarget->damage.scarCount>0u &&
+        damagedAttacker->damage.scarCount>0u && !race.debris().empty(),
+        "Two traffic cars did not receive visible impact damage and physical debris");
+    require(push>4.f && rf::dot(damagedTarget->state.position-targetStart,heading)>.35f,
+        "A traffic impact did not push the struck car in the direction of the collision");
+}
+void playerReset() {
+    constexpr float dt=1.f/120.f;
+    Race race(Venue::Westbank,CarClass::Boss302,{},1,initialGrid());
+    require(!race.resetPlayer(),"reset allowed during the starting countdown");
+    for (int i=0;i<465;++i) race.tick(dt,{});
+    auto& player=race.racers.front();
+    player.progress.passed=2;
+    player.progress.distance=race.track.gateDistance(1)+15.f;
+    player.progress.best=51.6f;
+    player.progress.lapStart=42.1f;
+    player.vehicle.damage.body=.31f;
+    player.vehicle.damage.alignment=.12f;
+    const auto& spec=player.vehicle.spec();
+    const float before=player.progress.distance;
+    const float fuel=player.vehicle.fuel;
+    const float elapsed=race.elapsed();
+    auto& blocker=race.racers[1].vehicle;
+    blocker.place(race.world(),race.track,before-5.f,0.f);
+    race.world().teleport(player.vehicle.body,race.track.lane(before,12.f,spec.ride),{},true);
+    race.world().velocity(player.vehicle.body,{1.f,4.f,11.f});
+    race.world().angularVelocity(player.vehicle.body,{0,3,0});
+    player.vehicle.finishTick(race.world());
+    require(race.resetPlayer(),"reset failed with an adjacent lane available");
+    require(player.progress.passed==2 && player.progress.distance<=before-5.f &&
+            player.progress.best==51.6f && player.progress.lapStart==42.1f && race.elapsed()==elapsed,
+            "reset changed checkpoint, lap or race time bookkeeping");
+    require(std::abs(player.progress.projection.offset)>2.5f &&
+            std::abs(player.progress.projection.offset)<race.track.halfWidth()-1.f,
+            "player reset into a car or outside the track lane");
+    require(rf::length(player.vehicle.state.velocity)<.01f && rf::length(player.vehicle.state.angularVelocity)<.01f &&
+            player.vehicle.automatic && player.vehicle.gear==1 && player.recoveries==1 &&
+            std::abs(player.vehicle.fuel-(fuel-.12f))<.001f &&
+            player.vehicle.damage.body==.31f && player.vehicle.damage.alignment==.12f,
+            "reset lost damage or retained motion");
+    player.progress.retired=true;
+    require(!race.resetPlayer(),"reset allowed after retirement");
+}
+void careerEconomyAndGrids() {
+    Career career;
+    require(career.active()==productionCar && career.car().wear.engine>0.f &&
+        career.funds()==2200 && !career.licensed(PerformanceClass::Sport),"Career starter or licence changed");
+    const auto street=RaceRules{PerformanceClass::Street,DriverSkill::Rookie};
+    require(career.finish(Venue::River,street,8).prize==0,"career awarded a DNF");
+    career.finish(Venue::River,street,0);
+    career.finish(Venue::Westbank,street,4);
+    require(career.licensed(PerformanceClass::Sport),"Licence progression failed");
+    require(career.spend(unsigned(career.funds())),"could not exercise an empty account");
+    career.car().wear.engine=1.f;
+    career.car().wear.body=.998f;
+    career.car().wear.hoodLost=true;
+    career.car().fuel=0.f;
+    require(career.tow() && career.balanceDue()==towCharge && !career.repair(Service::Restore) &&
+        career.repair(Service::Roadworthy) && !career.car().disabled() && career.car().wear.hoodLost,
+        "emergency credit, roadworthy repair, or full repair restrictions failed");
+    const auto debt=career.balanceDue();
+    const auto award=career.finish(Venue::Westbank,street,0);
+    require(award.withheld && career.balanceDue()==debt-award.withheld && career.funds()==award.prize-award.withheld,
+        "repair credit was not deducted from the next payout");
+    auto& style=career.car().body.installed;
+    style.paint=3;
+    style.options[unsigned(BodyPart::Rims)]=1;
+    style.finishes[unsigned(BodyPart::Rims)]=7;
+    career.car().body.owned[unsigned(BodyPart::Rims)]=3;
+    const auto file=std::filesystem::temp_directory_path()/("apex-career-check-"+
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".txt");
+    career.save(file);
+    const auto old=Career::load(file);
+    require(old && old->car().wear.hoodLost && old->car().wear.scarCount==0,"Legacy career damage could not be loaded");
+    career.car().wear.detached=crashPart(CrashPart::RightMirror)|crashPart(CrashPart::RearBumper);
+    career.car().wear.addScar({{.7f,.2f,.35f},{-.15f,0,0},{0,0,1},.70f,.83f});
+    career.finish(Venue::River,street,0);
+    career.save(file);
+    const auto loaded=Career::load(file);
+    std::filesystem::remove(file);
+    require(loaded && loaded->active()==productionCar &&
+        loaded->funds()==career.funds() && loaded->balanceDue()==career.balanceDue() &&
+        loaded->car().body.installed.paint==3u && loaded->car().body.installed[BodyPart::Rims]==0u &&
+        loaded->car().body.installed.finish(BodyPart::Rims)==0u &&
+        loaded->car().wear.engine==career.car().wear.engine,
+        "Career save lost the Daybreak 20 or failed to migrate its paint");
+    require(loaded->car().wear.missing(CrashPart::RightMirror) && loaded->car().wear.missing(CrashPart::RearBumper) &&
+        loaded->car().wear.scarCount==1 && loaded->car().wear.scars[0].offset.x==-.15f &&
+        loaded->car().wear.scars[0].abrasion==.83f,"Detailed paint and panel damage did not survive the save");
+    require(career.repair(Service::Restore) && !career.car().wear.hoodLost && career.car().wear.body==0.f &&
+        career.car().wear.engine==0.f && career.car().wear.scarCount==0 && career.car().wear.missingParts()==0 &&
+        career.car().body.installed.paint==3u,
+        "full restoration changed the paint finish");
+
+    const auto& city=cityLayout();
+    const OpenWorld cityWorld;
+    for (Facility facility:{Facility::Repair,Facility::MotorExchange,Facility::SelectMotors}) {
+        const auto& building=city.facility(facility);
+        const auto start=building.stall();
+        const auto apron=building.at(0.f,building.apron-2.15f);
+        require(!city.waterAt(start.x,start.z) && building.parked(start) && city.occupiesGarage(start) &&
+            city.paving(apron.x,apron.z).driveway && city.ground(start.x,start.z).material.surface==Surface::Concrete,
+            "new facility needs a clear paved approach and a drivable bay");
+        Navigation directions;
+        directions.select(city,cityWorld.event(Venue::River).position,cityWorld.facilityWaypoint(facility));
+        require(directions.target() && directions.target()->name==building.label() && directions.path().size()>1,
+            "new facility could not be reached via road navigation");
+    }
+    for (const auto venue:seriesVenues) for (unsigned c=0;c<performanceClassCount;++c) {
+        const auto group=PerformanceClass(c);
+        const auto tune=divisionTune(group);
+        require(performanceClass(CarClass::Boss302,tune)==group,"A division tune should match its performance class");
+        float previousPace=0.f,previousReaction=0.f;
+        for (unsigned s=0;s<driverSkillCount;++s) {
+            const auto rules=RaceRules{group,DriverSkill(s)};
+            Race race(venue,CarClass::Boss302,tune,eventLaps(venue,group),initialGrid(),false,RaceGrid::Full,rules);
+            require(race.racers.size()==fieldSize && race.opponent(1).pace>previousPace &&
+                race.opponent(1).reaction>previousReaction && eventPrize(venue,rules,0)>eventPrize(venue,rules,7),
+                "Race skill did not change pace, reaction, or payout for the selected course");
+            previousPace=race.opponent(1).pace;
+            previousReaction=race.opponent(1).reaction;
+            for (const auto& row:race.racers)
+                require(row.vehicle.model==CarClass::Boss302,"Race grid contains another chassis");
+        }
+    }
+    std::cout<<"48 venue, class, and skill grids verified\n";
+}
+
+void highwayEntranceGuidance() {
+    const auto& city=cityLayout();
+    const auto& roads=city.streets();
+    const auto directions=highwayEntranceDirections(city);
+    std::vector<bool> entrances(roads.size());
+    for (const auto& ramp:city.highway().sections())
+        if (!ramp.mainline() && !ramp.connector() && ramp.entrance)
+            entrances[ramp.street]=true;
+    unsigned upstream=0,immediate=0;
+    for (unsigned approach=0;approach<roads.size();++approach) {
+        if (roads[approach].rampDirection || roads[approach].kind==StreetKind::Drag) continue;
+        for (const bool forward:{false,true}) {
+            const auto junction=roads[approach].junctions[forward];
+            const auto& plan=directions[approach][forward];
+            float shortest=std::numeric_limits<float>::infinity();
+            for (const auto branch:city.junctions()[junction].streets) {
+                if (branch==approach || roads[branch].kind==StreetKind::Drag) continue;
+                const bool leavesForward=roads[branch].junctions[0]==junction;
+                if (entrances[branch] && leavesForward) shortest=0.f;
+                if (roads[branch].rampDirection || !directions[branch][leavesForward]) continue;
+                shortest=std::min(shortest,roads[branch].length+directions[branch][leavesForward]->distance);
+            }
+            require(bool(plan)==std::isfinite(shortest),"A highway signed approach has incorrect ramp reachability");
+            if (!plan) continue;
+            require(plan->entrance<entrances.size() && entrances[plan->entrance] && plan->branch!=approach &&
+                std::abs(plan->distance-shortest)<.03f &&
+                std::ranges::find(roads[plan->branch].junctions,junction)!=roads[plan->branch].junctions.end(),
+                "A highway signed approach is not selecting the nearest reachable ramp");
+            const bool leavesForward=roads[plan->branch].junctions[0]==junction;
+            if (plan->branch==plan->entrance) {
+                require(leavesForward && plan->distance==0.f,"An entrance guide uses an inbound ramp");
+                ++immediate;
+                continue;
+            }
+            const auto& next=directions[plan->branch][leavesForward];
+            require(!roads[plan->branch].rampDirection && next && next->entrance==plan->entrance &&
+                plan->distance>next->distance &&
+                std::abs(plan->distance-next->distance-roads[plan->branch].length)<.03f,
+                "Directional guides do not lead continuously to their advertised entrance");
+            ++upstream;
+        }
+    }
+    require(upstream>=200u && immediate>=20u,"Highway guidance is missing local connections or entrance approaches");
+}
+
+void expandedCity() {
+    const auto& city=cityLayout();
+    const auto& bounds=city.bounds();
+    require(bounds.hi.x-bounds.lo.x>=6720.f && bounds.hi.z-bounds.lo.z>=6380.f,
+        "The regional map does not reach twice the previous radius");
+    const auto& highway=city.highway();
+    const auto& sections=highway.sections();
+    require(sections.size()>17 && Highway::lanesPerDirection==3,
+        "The expressway network has too few corridors or ramps");
+    require(Highway::laneWidth>=4.f && Highway::innerShoulderWidth>=2.f && Highway::outerShoulderWidth>=3.f,
+        "Highway lanes or safety shoulders are too narrow");
+    const auto& ring=sections.front();
+    require(ring.ring() && ring.length()>13000.f &&
+        rf::flatDistance(ring.stations.front().center,ring.stations.back().center)<.01f &&
+        rf::dot(ring.stations.front().right,ring.stations.back().right)>.99999f,
+        "The Beltway lost its smooth closed loop");
+    const auto& northSouth=sections[1];
+    const auto& eastWest=sections[2];
+    for (unsigned index:{1u,2u}) {
+        const auto& corridor=sections[index];
+        const auto extent=corridor.stations.back().center-corridor.stations.front().center;
+        const float span=index==1?std::abs(extent.z):std::abs(extent.x);
+        const float lateral=index==1?std::abs(extent.x):std::abs(extent.z);
+        require(corridor.mainline() && !corridor.ring() && span>3400.f && lateral<span*.24f,
+            "A cross-city highway fails to span opposite sides of the city");
+    }
+
+    const auto limits=[](const HighwaySection& road) {
+        rf::AABB box{road.stations.front().center,road.stations.front().center};
+        for (const auto& station:road.stations) for (float side:{-1.f,1.f}) {
+            const auto edge=station.at(road.edge(station,side));
+            box.lo.x=std::min(box.lo.x,edge.x);
+            box.lo.z=std::min(box.lo.z,edge.z);
+            box.hi.x=std::max(box.hi.x,edge.x);
+            box.hi.z=std::max(box.hi.z,edge.z);
+        }
+        return box;
+    };
+    const auto beltwayBounds=limits(ring);
+    const auto& streets=city.streets();
+    const auto withinBeltway=[&](V3 point) {
+        bool inside=false;
+        for (std::size_t n=1;n<ring.stations.size();++n) {
+            const auto a=ring.stations[n-1].center,b=ring.stations[n].center;
+            if ((a.z>point.z)!=(b.z>point.z) && point.x<(b.x-a.x)*(point.z-a.z)/(b.z-a.z)+a.x)
+                inside=!inside;
+        }
+        return inside;
+    };
+    // The Beltway is the only mainline with an outer carriageway. Its own
+    // street ramps may reach the countryside. Only the turning links at its
+    // own interchanges can cross the ring to its outside carriageway.
+    for (unsigned index=1;index<sections.size();++index) {
+        const auto& road=sections[index];
+        if ((!road.mainline() && road.mergeHighway==0u) || road.sourceHighway==0u) continue;
+        for (const auto& at:road.stations) for (float lateral:{road.edge(at,-1.f),0.f,road.edge(at,1.f)})
+            require(withinBeltway(at.at(lateral)),"Cross-city motorway pavement extends outside the Beltway");
+    }
+
+    float urbanRoadMetres=0.f,outerRoadMetres=0.f;
+    std::array<unsigned,4> plannedByDistrict{},diagonalByDistrict{},outerNeighborhoods{};
+    const auto metropolitan=[](const CityStreet& road) { return road.plannedNeighborhood && !road.outskirts; };
+    constexpr float diagonalThreshold=.208f; // Sine of 12 degrees from the cardinal axes.
+    for (const auto& road:streets) {
+        if (road.rampDirection) continue;
+        const unsigned spans=std::max(1u,unsigned(std::ceil(road.length/55.f)));
+        const float spacing=road.length/float(spans);
+        for (unsigned i=0;i<spans;++i) {
+            const auto p=road.at((float(i)+.5f)*spacing);
+            if (withinBeltway(p)) urbanRoadMetres+=spacing;
+            else {
+                outerRoadMetres+=spacing;
+                require(!metropolitan(road),"A generated metropolitan street extends past the Beltway");
+            }
+        }
+        const auto center=road.at(road.length*.5f);
+        const unsigned district=unsigned(center.x>0.f)+2u*unsigned(center.z>0.f);
+        if (!metropolitan(road)) {
+            if (road.plannedNeighborhood && road.outskirts && road.kind==StreetKind::Local && !withinBeltway(center)) {
+                ++outerNeighborhoods[district];
+                for (float station=5.f;station<road.length-5.f;station+=12.f) {
+                    const auto point=road.at(station);
+                    require(city.waterDistance(point.x,point.z)>road.halfWidth &&
+                        !highway.reserves(point,road.halfWidth),
+                        "A suburban street crosses the water or obstructs a highway");
+                }
+            }
+            continue;
+        }
+        const auto bearing=road.heading(road.length*.5f,true);
+        ++plannedByDistrict[district];
+        diagonalByDistrict[district]+=std::min(std::abs(bearing.x),std::abs(bearing.z))>diagonalThreshold;
+    }
+    for (unsigned district=0;district<plannedByDistrict.size();++district)
+        require(plannedByDistrict[district]>15u && diagonalByDistrict[district]*5u>=plannedByDistrict[district],
+            "A metropolitan district is still dominated by north-south and east-west streets");
+
+    unsigned plannedJunctions=0,obliqueJunctions=0;
+    for (unsigned id=0;id<city.junctions().size();++id) {
+        const auto& junction=city.junctions()[id];
+        std::vector<V3> directions;
+        for (const unsigned street:junction.streets) {
+            const auto& road=streets[street];
+            if (!metropolitan(road) || road.rampDirection) continue;
+            const bool forward=road.junctions[0]==id;
+            directions.push_back(road.heading(forward?0.f:road.length,forward));
+        }
+        if (directions.size()<2) continue;
+        ++plannedJunctions;
+        bool oblique=false;
+        for (std::size_t a=0;a<directions.size();++a) for (std::size_t b=a+1;b<directions.size();++b) {
+            const float dot=std::abs(rf::dot(directions[a],directions[b]));
+            oblique|=dot>.28f && dot<.91f;
+        }
+        obliqueJunctions+=oblique;
+    }
+    require(plannedJunctions>30u && obliqueJunctions*8u>=plannedJunctions,
+        "The generated street alignments reproduce a single rectangular grid");
+
+    unsigned ruralSites=0;
+    for (float x=bounds.lo.x+160.f;x<bounds.hi.x-160.f;x+=170.f)
+        for (float z=bounds.lo.z+160.f;z<bounds.hi.z-160.f;z+=170.f) {
+            const V3 point{x,0.f,z};
+            if (withinBeltway(point) || city.waterAt(x,z) || highway.reserves(point,25.f)) continue;
+            const auto use=city.landUse(point);
+            require((use==LandUse::Meadow || use==LandUse::Orchard) && city.urbanDensity(point)<.14f,
+                "The road network beyond the Beltway is zoned for metropolitan development");
+            ++ruralSites;
+        }
+    unsigned blocks=0,served=0;
+    float farthestFromStreet=0.f;
+    for (float x=beltwayBounds.lo.x+90.f;x<beltwayBounds.hi.x;x+=170.f)
+        for (float z=beltwayBounds.lo.z+90.f;z<beltwayBounds.hi.z;z+=170.f) {
+            const V3 point{x,0.f,z};
+            if (!withinBeltway(point) || city.waterAt(x,z) || highway.reserves(point,20.f)) continue;
+            require(city.urbanDensity(point)>=.25f && city.landUse(point)!=LandUse::Meadow,
+                "A neighborhood inside the Beltway is zoned as countryside");
+            ++blocks;
+            const auto nearest=city.nearestRoad(point);
+            const auto& road=streets[nearest.street];
+            const float distance=rf::flatDistance(point,road.at(nearest.along));
+            farthestFromStreet=std::max(farthestFromStreet,distance);
+            served+=!road.rampDirection && distance<=125.f;
+        }
+    require(blocks>250 && 100u*served>=95u*blocks && farthestFromStreet<300.f,
+        "The interior street network leaves substantial unserved blocks");
+    require(ruralSites>250u && outerRoadMetres*float(blocks)<.55f*urbanRoadMetres*float(ruralSites),
+        "The outer road network is as dense as the metropolitan streets");
+    require(std::ranges::all_of(outerNeighborhoods,[](unsigned count){return count>=2u;}),
+        "A quadrant outside the Beltway lacks a residential street network");
+
+    struct FrontageCoverage { unsigned sites{},served{}; };
+    std::array<FrontageCoverage,4> outerCoverage{};
+    float farthestOuterSite=0.f;
+    for (float x=bounds.lo.x+80.f;x<bounds.hi.x-80.f;x+=125.f) {
+        for (float z=bounds.lo.z+80.f;z<bounds.hi.z-80.f;z+=125.f) {
+            const V3 point{x,0.f,z};
+            if (city.insideBeltway(point) || city.landUse(point)!=LandUse::Meadow ||
+                city.waterDistance(x,z)<25.f || highway.reserves(point,25.f)) continue;
+            const auto nearest=city.nearestRoad(point);
+            const float distance=rf::flatDistance(point,streets[nearest.street].at(nearest.along));
+            auto& coverage=outerCoverage[unsigned(x>0.f)+2u*unsigned(z>0.f)];
+            ++coverage.sites;
+            coverage.served+=distance<=95.f;
+            farthestOuterSite=std::max(farthestOuterSite,distance);
+        }
+    }
+    require(farthestOuterSite>0.f && farthestOuterSite<225.f &&
+        std::ranges::all_of(outerCoverage,[](FrontageCoverage coverage) {
+            return coverage.sites>0u && coverage.served*4u>=coverage.sites*3u;
+        }),"Buildable land outside the Beltway lacks nearby street access");
+
+    constexpr auto previousRoadCount=std::size(survey::streets)+std::size(survey::outskirtsStreets)+survey::beltwayAccess.size();
+    constexpr auto originalInfillCount=std::size(survey::centerInfill)+std::size(survey::regionalInfill);
+    const auto addedStreets=std::span(streets).subspan(previousRoadCount,originalInfillCount);
+    for (const auto& road:addedStreets) {
+        const auto& from=city.junctions()[road.junctions[0]];
+        const auto& to=city.junctions()[road.junctions[1]];
+        const float reach=road.halfWidth+road.sidewalk;
+        require(road.length>from.radius+to.radius+13.f,"An infill street is covered by its junctions");
+        for (float station=5.f;station<road.length-5.f;station+=5.f) {
+            const auto center=road.at(station);
+            require(city.waterDistance(center.x,center.z)>reach,"An unbridged neighborhood street crosses water");
+            if (station<=from.radius+20.f || station>=road.length-to.radius-20.f) continue;
+            for (float side:{-1.f,1.f}) {
+                const auto edge=road.at(station,side*(road.halfWidth-.40f));
+                const auto paving=city.paving(edge.x,edge.z);
+                require(paving.street==&road && paving.road<-.1f,
+                    "A neighborhood street overlaps another street between junctions");
+            }
+        }
+    }
+
+    const auto verifyClearance=[&](const HighwaySection& section) {
+        const auto* approach=section.mainline() || section.connector()?nullptr:&streets[section.street];
+        const auto* terminal=approach?&city.junctions()[approach->junctions[1]]:nullptr;
+        std::array<unsigned,2> samples{};
+        const auto grade=[](const HighwayStation& a,const HighwayStation& b) {
+            return (b.center.y-a.center.y)/(b.distance-a.distance);
+        };
+        for (std::size_t i=1;i<section.stations.size();++i) {
+            const auto& a=section.stations[i-1];
+            const auto& b=section.stations[i];
+            const float slope=grade(a,b);
+            require(std::abs(slope)<(section.mainline()?.045f:.096f),
+                "A deck grade exceeds its design limit");
+            if (i>1u || section.ring()) {
+                const auto& before=i>1u?section.stations[i-2u]:section.stations[section.stations.size()-2u];
+                const auto& middle=i>1u?a:section.stations.back();
+                const float runIn=middle.distance-before.distance;
+                const float runOut=b.distance-a.distance;
+                require(std::abs(slope-grade(before,middle))*2.f/(runIn+runOut)<(section.mainline()?.0028f:.0045f),
+                    "A highway deck has an abrupt vertical crest or dip");
+            }
+            const auto at=section.at((a.distance+b.distance)*.5f);
+            for (float lateral=section.edge(at,-1.f);lateral<=section.edge(at,1.f);lateral+=1.17f) {
+                const auto p=at.at(lateral);
+                const auto ground=city.paving(p.x,p.z);
+                if (!approach || at.distance>5.f)
+                    require(p.y>=ground.elevation-.028f,"The deck clips the terrain");
+                if (ground.road<0.f && (!approach || (ground.street!=approach && ground.junction!=terminal))) {
+                    ++samples[0];
+                    require(p.y-ground.elevation>=Highway::deckThickness+Highway::streetClearance-.04f,
+                        "Overpass leaves insufficient clearance above a city street");
+                }
+                if (city.waterAt(p.x,p.z)) {
+                    ++samples[1];
+                    require(p.y-CityLayout::waterLevel>=Highway::deckThickness+Highway::waterClearance-.02f,
+                        "A bridge sits too close to the water");
+                }
+            }
+        }
+        return samples;
+    };
+    const auto clearance=verifyClearance(ring);
+    require(clearance[0]>60u && clearance[1]>60u,"The Beltway lost its street overpasses or water crossings");
+    const auto bridgePlan=highway.bridgePlan(city);
+    const auto& supports=bridgePlan.supports;
+    unsigned pairedSupports=0,recessedSupports=0,rampSupports=0;
+    std::vector<std::pair<V3,float>> foundations;
+    for (const auto& support:supports) {
+        const auto& road=sections.at(support.section);
+        const auto at=road.at(support.distance);
+        const auto forward=rf::cross(at.right,V3{0,1,0});
+        const float underside=at.center.y-Highway::deckThickness;
+        const float clearHeight=underside-HighwaySupport::bearingHeight-support.capHeight;
+        const auto deckBelow=[&](V3 p) {
+            return highway.contact({p.x,underside-.05f,p.z},0.f);
+        };
+        pairedSupports+=support.footCount==2u;
+        recessedSupports+=support.capHeight==0.f;
+        rampSupports+=!road.mainline();
+        require(support.footCount>=1u && support.footCount<=2u,"A highway support has an invalid column count");
+        for (unsigned i=0;i<support.footCount;++i) {
+            const auto& foot=support.feet[i];
+            const float edge=support.columnWidth*.5f+HighwaySupport::footingOverhang;
+            require(clearHeight-foot.ground.y>1.f,"A column was placed under an at-grade deck");
+            require(foot.foundationDepth>(foot.inWater?2.8f:.9f),"A pier has no embedded foundation");
+            foundations.emplace_back(foot.ground,edge*1.414214f);
+            for (float lateral:{-edge,0.f,edge}) for (float along:{-edge,0.f,edge}) {
+                const auto p=foot.ground+at.right*lateral+forward*along;
+                const auto lower=deckBelow(p);
+                require(city.sidewalkClearance(p)>.25f && !city.paving(p.x,p.z).driveway &&
+                    (!lower || lower->section==support.section || lower->height<city.elevation(p.x,p.z)-.11f),
+                    "A highway support obstructs a street, driveway or lower deck");
+            }
+        }
+        if (support.capHeight<=0.f) continue;
+        for (float lateral=-support.capHalfWidth;lateral<support.capHalfWidth+1.f;lateral+=1.f) {
+            const auto p=at.at(std::min(lateral,support.capHalfWidth));
+            const auto below=city.paving(p.x,p.z);
+            const auto lower=deckBelow(p);
+            require((below.verge>=.02f || clearHeight-below.elevation>=Highway::streetClearance-.01f) &&
+                (!lower || lower->section==support.section || clearHeight-lower->height>=Highway::streetClearance-.01f),
+                "A bridge cap reduces clearance over a crossing");
+        }
+    }
+    require(pairedSupports>90u && rampSupports>60u && recessedSupports>20u,
+        "Elevated routes are missing clearance-aware bridge supports");
+    for (std::size_t i=0;i<foundations.size();++i) for (std::size_t j=0;j<i;++j) {
+        const auto& [a,radiusA]=foundations[i];
+        const auto& [b,radiusB]=foundations[j];
+        require(rf::flatDistance(a,b)+.01f>=radiusA+radiusB,"Two motorway pier footings overlap");
+    }
+    unsigned longTrusses=0;
+    for (const auto& bridge:bridgePlan.spans) {
+        const auto& road=sections[bridge.section];
+        const float span=bridge.end-bridge.start;
+        require(span>=5.f && bridge.underDeckDepth>=0.f,"A motorway span has invalid structural dimensions");
+        if (span>75.f) require(bridge.trussHeight>0.f || bridge.underDeckDepth>1.3f,
+            "A long bridge span has no suitable superstructure");
+        if (bridge.trussHeight<=0.f) continue;
+        longTrusses+=span>75.f;
+        require(bridge.trussHeight>=6.35f && bridge.trussStart>=bridge.start && bridge.trussEnd<=bridge.end &&
+            bridge.trussEnd-bridge.trussStart>=span*.80f,"A motorway through truss has insufficient deck clearance");
+        for (float distance=bridge.trussStart;distance<bridge.trussEnd;distance+=4.f) {
+            const auto at=road.at(distance);
+            for (float side:{-1.f,1.f}) require(highway.hasBarrier(bridge.section,at.distance,side) &&
+                std::abs(road.edge(at,side))-.65f>=road.laneHalfWidth(),
+                "A motorway truss obstructs a merge or driving lane");
+        }
+    }
+    require(longTrusses>=5u,"Long motorway crossings lost their through trusses");
+    const auto& openings=highway.medianOpenings();
+    std::array<unsigned,3> openingsPerMainline{};
+    std::vector<V3> medianEnds;
+    for (const auto& opening:openings) {
+        const auto& road=sections.at(opening.section);
+        require(road.mainline() && opening.start>0.f && opening.end<road.length() &&
+            opening.end-opening.start>=16.f && opening.end-opening.start<=75.f,
+            "A median opening is not a short, usable lane change on a motorway");
+        ++openingsPerMainline.at(opening.section);
+        medianEnds.push_back(road.at(opening.start).center);
+        medianEnds.push_back(road.at(opening.end).center);
+        float previous=opening.start;
+        for (unsigned index=0;index<HighwayMedianOpening::coneCount;++index) {
+            const auto station=opening.coneStation(index);
+            require(station>previous && station<opening.end,"A cone is outside its median opening");
+            previous=station;
+        }
+        for (float fraction:{.13f,.5f,.87f}) {
+            const auto at=road.at(rf::mix(opening.start,opening.end,fraction));
+            for (float offset:{-Highway::laneCenter(0),0.f,Highway::laneCenter(0)}) {
+                const auto p=at.at(offset);
+                const auto deck=highway.contact(p+V3{0,.32f,0});
+                require(deck && deck->section==opening.section && std::abs(deck->height-p.y)<.06f,
+                    "Median opening lacks continuous pavement between the inner lanes");
+            }
+        }
+    }
+    require(std::ranges::all_of(openingsPerMainline,[](unsigned count){return count>=2u;}),
+        "A motorway has no recurring lane-change openings");
+
+    unsigned wallEnds=0,groundRamps=0;
+    std::vector<unsigned> medianMatches(medianEnds.size());
+    for (const auto& section:sections) groundRamps+=!section.mainline() && !section.connector();
+    for (const auto& wall:highway.walls()) {
+        require(wall.joints.size()>=2,"A highway wall has no spans");
+        if (wall.closed) {
+            require(rf::distance(wall.joints.front().center,wall.joints.back().center)==0.f &&
+                rf::distance(wall.joints.front().across,wall.joints.back().across)==0.f,
+                "A closed highway wall has a gap at its wrap point");
+        } else {
+            for (const auto* end:{&wall.joints.front(),&wall.joints.back()}) {
+                bool atRampFoot=false,atHighwayEnd=false;
+                const auto median=std::ranges::find_if(medianEnds,[&](V3 center) {
+                    return rf::distance(end->center,center)<.02f;
+                });
+                if (median!=medianEnds.end()) {
+                    ++medianMatches[std::size_t(median-medianEnds.begin())];
+                    continue;
+                }
+                for (const auto& road:sections) {
+                    if (road.connector() || road.ring()) continue;
+                    if (road.mainline()) {
+                        for (const auto& terminus:{road.stations.front(),road.stations.back()})
+                            atHighwayEnd|=rf::flatDistance(end->center,terminus.center)<road.halfWidth+8.f &&
+                                std::abs(end->center.y-terminus.center.y)<1.5f;
+                        continue;
+                    }
+                    const auto foot=road.at(24.f);
+                    for (float side:{-1.f,1.f})
+                        atRampFoot|=rf::distance(end->center,foot.at(road.edge(foot,side)))<.24f;
+                }
+                require(atRampFoot || atHighwayEnd,"An exposed highway wall has an unintended open end");
+                wallEnds+=atRampFoot;
+            }
+        }
+        auto top=wall.span(0).back().corners;
+        for (std::size_t n=1;n<wall.joints.size();++n) {
+            const auto next=wall.span(n-1).back().corners;
+            if (n>1)
+                require(rf::distance(top[1],next[0])==0.f && rf::distance(top[2],next[3])==0.f,
+                    "Adjacent highway wall spans do not share their edge");
+            require(rf::cross(next[1]-next[0],next[2]-next[0]).y>0.f &&
+                rf::cross(next[2]-next[0],next[3]-next[0]).y>0.f,
+                "A highway wall span folds across its neighbor");
+            top=next;
+        }
+    }
+    require(wallEnds==2u*groundRamps,"Highway walls gained an opening away from the city approaches or terminals");
+    require(std::ranges::all_of(medianMatches,[](unsigned count){return count==1u;}),
+        "A median opening is not bounded by two concrete wall ends");
+    unsigned longStraights=0;
+    float straight=0.f,curved=0.f;
+    for (std::size_t i=1;i<ring.stations.size();++i) {
+        const auto& a=ring.stations[i-1];
+        const auto& b=ring.stations[i];
+        const float span=b.distance-a.distance;
+        const float turn=rf::length(b.right-a.right);
+        require(span>0.f && turn/span<.012f,"Beltway has an abrupt change of direction");
+        if (turn<1.e-4f) {
+            straight+=span;
+        } else {
+            if (straight>180.f) ++longStraights;
+            straight=0.f;
+            curved+=span;
+        }
+    }
+    require(longStraights>=3 && curved>1000.f,"Beltway is missing its district straights or connecting curves");
+    for (unsigned id:{0u,1u,2u}) {
+        const auto& road=sections[id];
+        if (id!=0) verifyClearance(road);
+        for (float distance=13.f;distance<road.length()-13.f;distance+=41.f) {
+            const auto station=road.at(distance);
+            for (float side:{-1.f,1.f}) for (unsigned lane=0;lane<Highway::lanesPerDirection;++lane) {
+                const auto point=station.at(side*Highway::laneCenter(lane));
+                const auto deck=highway.contact(point+V3{0,.4f,0});
+                const float ground=city.elevation(point.x,point.z);
+                require(deck && std::abs(deck->height-point.y)<.06f && deck->normal.y>.90f && point.y>=ground-.03f,
+                    "A mainline travel lane is obstructed");
+                if (point.y-ground>Highway::streetClearance) {
+                    const auto below=highway.contact({point.x,ground+.6f,point.z});
+                    require(!below || below->section!=id,"Traffic under an overpass was put on the highway");
+                }
+                const auto safe=highway.recovery(point+V3{0,.4f,0},{});
+                require(safe && rf::dot(safe->first-station.center,rf::cross(safe->second,V3{0,1,0}))>1.f,
+                    "Highway recovery faces into opposing traffic");
+            }
+            for (const float side:{-1.f,1.f}) {
+                for (const float x:{side*(Highway::innerLaneEdge-.45f),road.edge(station,side)-side*.72f}) {
+                    const auto shoulder=station.at(x)+V3{0,.38f,0};
+                    require(highway.contact(shoulder).has_value() && highway.reserves(shoulder),
+                        "A highway safety shoulder is missing pavement or vegetation clearance");
+                }
+            }
+        }
+    }
+    const auto perpendicular=[](V3 a,V3 b) { return a.x*b.z-a.z*b.x; };
+    unsigned highwayCrossings=0;
+    for (std::size_t i=1;i<northSouth.stations.size();++i) {
+        const auto a=northSouth.stations[i-1].center,b=northSouth.stations[i].center;
+        for (std::size_t j=1;j<eastWest.stations.size();++j) {
+            const auto c=eastWest.stations[j-1].center,d=eastWest.stations[j].center;
+            const float cross=perpendicular(b-a,d-c);
+            if (std::abs(cross)<.01f) continue;
+            const float along=perpendicular(c-a,d-c)/cross,across=perpendicular(c-a,b-a)/cross;
+            if (along<0.f || along>1.f || across<0.f || across>1.f) continue;
+            const auto first=rf::mix(a,b,along),second=rf::mix(c,d,across);
+            const auto upper=first.y>second.y?first:second,lower=first.y>second.y?second:first;
+            const auto below=highway.contact(lower+V3{0,.4f,0}),above=highway.contact(upper+V3{0,.4f,0});
+            require(upper.y-lower.y>=Highway::deckThickness+Highway::streetClearance-.08f &&
+                below && above && below->section!=above->section &&
+                std::abs(below->height-lower.y)<.05f && std::abs(above->height-upper.y)<.05f,
+                "The cross-city motorways cross without separate drivable levels");
+            ++highwayCrossings;
+        }
+    }
+    require(highwayCrossings>0,"The two cross-city motorways never intersect");
+
+    struct AuxiliaryMouth {
+        float station,side;
+        bool entering;
+    };
+    std::array<std::vector<AuxiliaryMouth>,3> laneMouths;
+    for (const auto& ramp:sections) {
+        if (ramp.mainline()) continue;
+        if (!ramp.mergeTerminal)
+            laneMouths.at(ramp.mergeHighway).push_back({ramp.mergeDistance,ramp.mergeSide,ramp.entrance});
+        if (ramp.connector() && !ramp.sourceTerminal)
+            laneMouths.at(ramp.sourceHighway).push_back({ramp.sourceMergeDistance,ramp.sourceMergeSide,false});
+    }
+    for (unsigned host=0;host<laneMouths.size();++host) {
+        const auto& road=sections[host];
+        const float reach=Highway::accelerationLength(host)+3.f+Highway::taperLength(host);
+        for (const auto& at:road.stations) for (float side:{-1.f,1.f}) {
+            if (at.auxiliary(side)<.01f) continue;
+            const bool connected=std::ranges::any_of(laneMouths[host],[&](const AuxiliaryMouth& mouth) {
+                if (mouth.side!=side) return false;
+                const float relative=at.distance-mouth.station;
+                const float distance=road.ring()?std::remainder(relative,road.length()):relative;
+                const float intoLane=distance*Highway::travelSign(side)*(mouth.entering?1.f:-1.f);
+                return intoLane>=-Highway::mouthBlendLength-.01f && intoLane<=reach+.01f;
+            });
+            require(connected,"An auxiliary lane continues beyond the entry or exit that uses it");
+        }
+    }
+
+    const auto positionOn=[](const HighwaySection& road,float distance) {
+        return road.at(road.station(distance));
+    };
+    const auto verifyAuxiliary=[&](unsigned host,float distance,float side,bool entering,unsigned lanes) {
+        const auto& road=sections[host];
+        require(road.mainline() && std::abs(side)==1.f,"A ramp joins the wrong carriageway");
+        const auto travel=Highway::travelSign(side)*(entering?1.f:-1.f);
+        const float acceleration=Highway::accelerationLength(host);
+        const float end=distance+travel*acceleration;
+        require(road.ring() || (end>=0.f && end<=road.length()),
+            "A merge lane runs past the end of its motorway");
+        const float minimumWidth=Highway::auxiliaryLaneWidth*float(lanes);
+        const float center=Highway::outerLaneEdge+Highway::auxiliaryBufferWidth+minimumWidth*.5f;
+        auto last=positionOn(road,distance).at(side*center);
+        float metres=0.f;
+        const auto samples=unsigned(std::ceil(acceleration/5.f));
+        for (unsigned sample=0;sample<=samples;++sample) {
+            const float progress=acceleration*float(sample)/float(samples);
+            const auto at=positionOn(road,distance+travel*progress);
+            const float width=at.auxiliary(side);
+            require(width>=minimumWidth-.01f,
+                "An auxiliary lane tapers before providing the full merge distance");
+            const float auxiliaryOuter=Highway::outerLaneEdge+Highway::auxiliaryBuffer(width)+width;
+            require(Highway::auxiliaryBuffer(width)>=Highway::rampClearance &&
+                std::abs(road.edge(at,side))-auxiliaryOuter>=Highway::rampClearance-.01f,
+                "A merge lane is missing a two-metre clearance strip");
+            const auto next=at.at(side*center);
+            metres+=rf::flatDistance(last,next);
+            last=next;
+        }
+        require(metres>=(road.ring()?500.f:acceleration-2.f),"A merge lane lacks sufficient full-width speed-change distance");
+    };
+    const auto area=[](const jsd::SurfacePolygon& face) {
+        float sum=0.f;
+        for (std::size_t corner=2;corner<face.size();++corner) {
+            const auto p=face.front().position;
+            sum+=rf::cross(face[corner-1].position-p,face[corner].position-p).y*.5f;
+        }
+        return sum;
+    };
+    std::array<std::array<unsigned,6>,6> connectivity{};
+    unsigned entries=0,exits=0;
+    std::array<unsigned,2> downtownAccess{};
+    std::array<std::array<unsigned,2>,3> newAxisAccess{};
+    std::array<unsigned,4> accessTypes{};
+    std::array<std::array<unsigned,4>,3> surfaceAccess{};
+    std::array<std::array<unsigned,2>,3> regionalAccess{};
+    std::array<std::array<std::array<std::array<unsigned,2>,2>,2>,2> ringLinks{};
+    std::array<std::array<std::array<bool,2>,2>,2> throughTerminal{};
+    std::array<std::array<unsigned,2>,4> accessJunctions{};
+    OpenWorld world;
+    const auto goal=world.facilityWaypoint(Facility::Repair);
+    for (unsigned i=0;i<sections.size();++i) {
+        const auto& ramp=sections[i];
+        if (ramp.mainline()) continue;
+        verifyClearance(ramp);
+        const V3 first=ramp.stations.front().center,last=ramp.stations.back().center;
+        const auto& target=sections.at(ramp.mergeHighway);
+        const auto merge=positionOn(target,ramp.mergeDistance);
+        const float travel=Highway::travelSign(ramp.mergeSide)*(ramp.entrance?1.f:-1.f);
+        const auto tangent=rf::cross(merge.right,V3{0,1,0});
+        const float laneCenter=ramp.connector()?Highway::connectorLaneCenter:Highway::auxiliaryLaneCenter;
+        const float mergeCenter=ramp.mergeTerminal?Highway::terminalLaneCenter:laneCenter;
+        require((ramp.mergeTerminal || ramp.mergeGapEnd-ramp.mergeGapStart>10.f) &&
+            rf::flatDistance(last,merge.at(ramp.mergeSide*mergeCenter))<.08f &&
+            std::abs(last.y-merge.center.y)<.08f &&
+            rf::dot(rf::cross(ramp.stations.back().right,V3{0,1,0}),tangent*travel)>.995f,
+            "A ramp has a disconnected or incorrectly aligned destination merge");
+        const auto gap=positionOn(target,ramp.mergeDistance+(ramp.mergeGapStart+ramp.mergeGapEnd)*.5f).distance;
+        if (!ramp.mergeTerminal) {
+            require(!highway.hasBarrier(ramp.mergeHighway,gap,ramp.mergeSide),"An outer barrier blocks the merge");
+            verifyAuxiliary(ramp.mergeHighway,ramp.mergeDistance,ramp.mergeSide,ramp.entrance,ramp.lanes());
+        }
+        if (ramp.connector()) {
+            const auto& source=sections.at(ramp.sourceHighway);
+            const auto join=positionOn(source,ramp.sourceMergeDistance);
+            const auto sourceGap=positionOn(source,ramp.sourceMergeDistance+(ramp.sourceGapStart+ramp.sourceGapEnd)*.5f).distance;
+            const float sourceCenter=ramp.sourceTerminal?Highway::terminalLaneCenter:laneCenter;
+            require(ramp.sourceHighway!=ramp.mergeHighway &&
+                rf::flatDistance(first,join.at(ramp.sourceMergeSide*sourceCenter))<.08f &&
+                std::abs(first.y-join.center.y)<.08f &&
+                rf::dot(rf::cross(ramp.stations.front().right,V3{0,1,0}),
+                    rf::cross(join.right,V3{0,1,0})*Highway::travelSign(ramp.sourceMergeSide))>.995f &&
+                (ramp.sourceTerminal || !highway.hasBarrier(ramp.sourceHighway,sourceGap,ramp.sourceMergeSide)),
+                "An interchange connector cannot be reached from its source carriageway");
+            if (!ramp.sourceTerminal)
+                verifyAuxiliary(ramp.sourceHighway,ramp.sourceMergeDistance,ramp.sourceMergeSide,false,ramp.lanes());
+            require(ramp.lanes()>=2u && 2.f*ramp.laneHalfWidth()/float(ramp.lanes())>=3.60f,
+                "An interchange connector has fewer than two full-width lanes");
+            for (float station=0.f;station<ramp.length();station+=9.f) {
+                const auto at=ramp.at(station);
+                for (float side:{-1.f,1.f}) {
+                    const auto lane=at.at(side*Highway::rampLaneWidth*.5f);
+                    const auto pavement=highway.contact(lane+V3{0,.23f,0},.20f);
+                    require(pavement && std::abs(pavement->height-lane.y)<.06f,
+                        "A lane through a motorway interchange lacks continuous pavement");
+                }
+            }
+            const auto from=ramp.sourceHighway*2u+unsigned(ramp.sourceMergeSide>0.f);
+            const auto to=ramp.mergeHighway*2u+unsigned(ramp.mergeSide>0.f);
+            ++connectivity.at(from).at(to);
+            const bool radialEnd=ramp.sourceHighway==0u || ramp.mergeHighway==0u;
+            const float direct=rf::flatDistance(first,last);
+            const float ringSide=ramp.sourceHighway==0u?ramp.sourceMergeSide:ramp.mergeSide;
+            const bool flyover=radialEnd && Highway::travelSign(ringSide)>0.f;
+            require(ramp.length()<=(flyover?700.f:radialEnd?430.f:590.f) &&
+                (!radialEnd || flyover || ramp.length()<direct*1.35f),
+                "A motorway interchange takes an unnecessarily long route");
+            if (radialEnd) {
+                const bool intoCity=ramp.sourceHighway==0u;
+                const unsigned trunk=intoCity?ramp.mergeHighway:ramp.sourceHighway;
+                const float along=intoCity?ramp.mergeDistance:ramp.sourceMergeDistance;
+                const float side=intoCity?ramp.mergeSide:ramp.sourceMergeSide;
+                const auto& road=sections[trunk];
+                const bool farEnd=along>road.length()*.5f;
+                const float inward=farEnd?-1.f:1.f;
+                require(Highway::travelSign(side)==inward*(intoCity?1.f:-1.f),
+                    "A Beltway connector faces away from the city or its terminal");
+                ++ringLinks.at(trunk-1u)[farEnd][intoCity][ringSide>0.f];
+                if (ramp.sourceTerminal || ramp.mergeTerminal)
+                    throughTerminal.at(trunk-1u)[farEnd][intoCity]=true;
+            }
+        } else {
+            const auto& approach=streets.at(ramp.street);
+            if (ramp.entrance) ++entries;
+            else {
+                ++exits;
+                auto previous=ramp.stations.back().right;
+                for (float distance=2.f;distance<=8.f;distance+=2.f) {
+                    const auto right=ramp.at(ramp.length()-distance).right;
+                    const float turn=std::atan2(rf::length(rf::cross(previous,right)),rf::dot(previous,right));
+                    require(turn<.016f,"An exit bends sharply as it leaves the motorway");
+                    previous=right;
+                }
+            }
+            ++surfaceAccess.at(ramp.mergeHighway)[2u*unsigned(ramp.mergeSide>0.f)+unsigned(ramp.entrance)];
+            if (ramp.mergeHighway && ramp.interchange>=14u && rf::flatDistance(first,{})<1125.f) {
+                ++downtownAccess[ramp.entrance];
+                if (ramp.interchange>=27u) ++newAxisAccess[ramp.mergeHighway][ramp.entrance];
+            }
+            const bool regional=ramp.interchange>=18u;
+            if (regional) ++regionalAccess[ramp.mergeHighway][ramp.entrance];
+            if (ramp.mergeHighway!=0u)
+                require(ramp.length()+approach.length<=(regional?325.f:310.f) &&
+                    ramp.length()<rf::flatDistance(first,last)*1.29f,
+                    "A cross-city ramp takes an unnecessarily long route to its street");
+            if (ramp.mergeHighway==0 && ramp.interchange>=1u && ramp.interchange<=accessTypes.size()) {
+                const unsigned interchange=ramp.interchange-1u,carriageway=ramp.mergeSide>0.f?1u:0u;
+                accessTypes[interchange]|=1u<<(carriageway*2u+unsigned(ramp.entrance));
+                auto& terminalJunction=accessJunctions[interchange][carriageway];
+                if (terminalJunction==0u) terminalJunction=approach.junctions[0];
+                require(terminalJunction==approach.junctions[0],"Paired ramps do not connect at the same surface intersection");
+            }
+            const auto& junction=city.junctions()[approach.junctions[0]];
+            const auto& terminal=city.junctions()[approach.junctions[1]];
+            const bool joinsStreet=std::ranges::any_of(junction.streets,[&](unsigned street) {
+                return streets[street].rampDirection==0;
+            });
+            require(joinsStreet && terminal.streets.size()==1 &&
+                approach.rampDirection==(ramp.entrance?1:-1) &&
+                std::abs(approach.halfWidth-ramp.halfWidth)<.01f &&
+                approach.halfWidth-approach.laneWidth()*.5f>=Highway::rampClearance &&
+                rf::flatDistance(first,terminal.position)<.02f &&
+                std::abs(first.y-city.elevation(first.x,first.z))<.05f &&
+                rf::dot(approach.heading(approach.length,true),rf::cross(ramp.stations.front().right,V3{0,1,0}))>.9999f,
+                "A ramp does not continue its own junction arm");
+            if (ramp.mergeHighway!=0u) {
+                auto start=ramp.entrance?approach.at(ramp.approach*.77f):ramp.at(ramp.length()*.50f).center;
+                if (ramp.entrance) start.y=city.elevation(start.x,start.z);
+                Navigation directions;
+                directions.select(city,start+V3{0,.36f,0},goal);
+                const auto& path=directions.path();
+                require(path.size()>1u && rf::flatDistance(path.back(),goal.position)<.1f &&
+                    std::ranges::any_of(path,[&](V3 p) {
+                        const auto deck=highway.contact(p+V3{0,.08f,0},.20f);
+                        return deck && deck->section==(ramp.entrance?ramp.mergeHighway:i);
+                    }),"Route guidance loses a cross-city surface ramp");
+            }
+        }
+        for (std::size_t j=1;j<ramp.stations.size();++j) {
+            const auto& a=ramp.stations[j-1];
+            const auto& b=ramp.stations[j];
+            for (float side:{-1.f,1.f}) {
+                const float offset=side*(ramp.laneHalfWidth()+Highway::rampClearance);
+                const auto shoulder=rf::mix(a.at(offset),b.at(offset),.5f)+V3{0,.20f,0};
+                require(std::abs(ramp.edge(a,side))>std::abs(offset) &&
+                    highway.contact(shoulder).has_value() && highway.reserves(shoulder),
+                    "Ramp clearance strip is missing pavement or vegetation exclusion");
+            }
+        }
+        bool trimmedJoin=false;
+        for (std::size_t j=ramp.levelStart;j+1<ramp.stations.size();++j) {
+            const auto& a=ramp.stations[j];
+            const auto& b=ramp.stations[j+1];
+            const float width=ramp.halfWidth;
+            float exposed=0.f;
+            for (const auto& face:highway.surface(i,a,b,-width,width)) {
+                exposed+=area(face);
+                require(std::ranges::all_of(face,[&](const auto& point) {
+                    return std::abs(point.position.y-merge.center.y)<.09f;
+                }),"A merge drops away from the receiving deck");
+            }
+            const float full=area({{a.at(-width)},{b.at(-width)},{b.at(width)},{a.at(width)}});
+            require(exposed<=full+.003f,"Deck clipping introduced overlapping pavement");
+            trimmedJoin|=exposed>.02f && exposed<full-.02f;
+        }
+        require(trimmedJoin,"A ramp failed to taper into its destination deck");
+    }
+    require(std::ranges::all_of(surfaceAccess,[](const auto& counts) {
+        return std::ranges::all_of(counts,[](unsigned count){return count>=2u;});
+    }),"A motorway carriageway lacks frequent surface entrances or exits");
+    require(downtownAccess[0]>=4u && downtownAccess[1]>=4u,
+        "Downtown is missing additional motorway entries or exits");
+    require(newAxisAccess[1][0]>0u && newAxisAccess[1][1]>0u &&
+        newAxisAccess[2][0]>0u && newAxisAccess[2][1]>0u,
+        "The new surface connections must add both an entry and an exit on M1 and M2");
+    require(regionalAccess[0][0]>=4u && regionalAccess[0][1]>=4u &&
+        regionalAccess[1][0]>=2u && regionalAccess[1][1]>=2u &&
+        regionalAccess[2][0]>=2u && regionalAccess[2][1]>=2u,
+        "The Beltway or a cross-city motorway lacks new entrances or exits");
+    for (const auto& links:ringLinks) for (const auto& end:links) for (const auto& directions:end)
+        require(directions[0]>0u && directions[1]>0u,
+            "A cross-city motorway end cannot reach both directions of the Beltway");
+    for (const auto& axis:throughTerminal) for (const auto& end:axis)
+        require(end[0] && end[1],"An axis terminal is missing a continuous two-way connection");
+    for (unsigned from=0;from<connectivity.size();++from) {
+        std::array<bool,6> reached{};
+        std::vector<unsigned> pending{from};
+        reached[from]=true;
+        for (std::size_t i=0;i<pending.size();++i) for (unsigned to=0;to<reached.size();++to) {
+            if (!reached[to] && connectivity[pending[i]][to]) {
+                reached[to]=true;
+                pending.push_back(to);
+            }
+        }
+        require(pending.size()==reached.size(),"A mainline carriageway cannot reach the rest of the highway network");
+    }
+    for (unsigned ns:{2u,3u}) for (unsigned ew:{4u,5u})
+        require(connectivity[ns][ew] && connectivity[ew][ns],
+            "A turn between the cross-city motorways lacks a direct two-lane connector");
+    for (unsigned i=0;i<accessTypes.size();++i) {
+        require(accessTypes[i]==0xfu,"An interchange does not serve both directions of travel");
+        const auto& crossroad=city.streetBetween(accessJunctions[i][0],accessJunctions[i][1]);
+        const auto at=crossroad.at(crossroad.length*.5f);
+        const auto ground=city.ground(at.x,at.z);
+        require(crossroad.outskirts && !crossroad.rampDirection && ground.material.surface==Surface::Asphalt &&
+            !highway.contact({at.x,city.elevation(at.x,at.z)+.4f,at.z}),
+            "An interchange lacks a two-way surface street beneath the expressway");
+    }
+    std::array<unsigned,4> raceTypes{};
+    for (unsigned i:{0u,1u,2u}) for (float side:{-1.f,1.f}) {
+        const auto& road=sections[i];
+        const auto station=road.at(road.length()*.31f);
+        const auto deck=station.at(side*Highway::laneCenter(1));
+        Navigation directions;
+        directions.select(city,deck+V3{0,.41f,0},goal);
+        require(directions.path().size()>100 && std::abs(directions.path().front().y-deck.y)<.10f &&
+            rf::flatDistance(directions.path().back(),goal.position)<.1f &&
+            std::ranges::any_of(directions.path(),[&](V3 p) {
+                const auto link=highway.contact(p+V3{0,.08f,0},.20f);
+                return link && !sections[link->section].mainline() && !sections[link->section].entrance;
+            }),"Route guidance did not leave the highway deck through an exit ramp");
+        const auto heading=rf::cross(station.right,V3{0,1,0})*Highway::travelSign(side);
+        require(rf::dot(directions.path()[2]-directions.path().front(),heading)>0.f,
+            "Highway routing heads against right-hand traffic");
+    }
+    const auto beltwayEntry=std::ranges::find_if(sections,[](const HighwaySection& road) {
+        return !road.mainline() && !road.connector() && road.mergeHighway==0 && road.entrance;
+    });
+    require(beltwayEntry!=sections.end(),"A Beltway entrance is missing");
+    const auto& entry=*beltwayEntry;
+    auto approach=city.streets()[entry.street].at(entry.approach*.54f);
+    approach.y=city.elevation(approach.x,approach.z)+.35f;
+    Navigation fromApproach;
+    fromApproach.select(city,approach,goal);
+    require(std::ranges::any_of(fromApproach.path(),[&](V3 p) {
+        const auto link=highway.contact(p+V3{0,.08f,0},.20f);
+        return link && link->section==0u && std::abs(p.y-link->height)<.15f;
+    }),
+        "One-way entrance guidance did not join the beltway");
+    std::cout<<streets.size()<<" streets, "<<served<<'/'<<blocks<<" interior blocks served, "
+        <<obliqueJunctions<<'/'<<plannedJunctions<<" oblique new intersections, "
+        <<entries<<" surface entries and "<<exits<<" exits with speed-change lanes, "
+        <<openings.size()<<" median openings verified\n";
+    std::array<unsigned,4> regionalEvents{};
+    for (unsigned id=4;id<venueCount;++id) {
+        const auto venue=Venue(id);
+        const auto& track=world.track(venue);
+        const auto& info=trackInfo(venue);
+        ++raceTypes[unsigned(info.type)];
+        require(world.nearbyEvent(world.event(venue).position)==venue,"An added race shares an unusable entry marker");
+        require(info.classes && info.classes!=0xfu,"An event was left without a class restriction");
+        if (venue>=Venue::HighridgeCircuit) {
+            const auto& event=world.event(venue);
+            const auto position=event.position;
+            const unsigned district=std::abs(position.x)>std::abs(position.z)?
+                unsigned(position.x>0.f):2u+unsigned(position.z>0.f);
+            ++regionalEvents[district];
+            require(std::ranges::any_of(world.waypoints(),[venue](const Waypoint& pin) { return pin.event==venue; }) &&
+                track.length()>1100.f && track.halfWidth()>=5.6f,
+                "A regional event has no navigable entry marker or its course is too narrow");
+            for (float distance=-32.f;distance<track.length();distance+=4.f) {
+                for (float lateral:{-4.f,0.f,4.f}) {
+                    const auto point=track.lane(distance,lateral);
+                    require(city.paving(point.x,point.z).road<-.10f &&
+                        (!city.waterAt(point.x,point.z) || city.waterCrossing(point.x,point.z)) &&
+                        !highway.contact(point,.4f),
+                        "A suburban course leaves the surface road or its paved grid");
+                }
+            }
+        }
+        if (!track.closed()) {
+            require(trackInfo(venue).laps==1 && rf::flatDistance(track.at(0.f).position,track.at(track.length()).position)>30.f,
+                "Point-to-point event wraps onto its start");
+            Progress progress;
+            progress.relocate(track,track.at(-1.f).position);
+            for (float distance=0.f;distance<track.length()+3.f;distance+=1.21f)
+                progress.update(track,track.at(distance).position,1.f+distance/20.f,1u,.06f);
+            require(progress.finish>0 && progress.completion(track,1)==1.f,"Point-to-point timing did not recognize the finish");
+        }
+    }
+    require(raceTypes==std::array<unsigned,4>{6u,6u,2u,4u} &&
+        std::ranges::all_of(regionalEvents,[](unsigned count) { return count>=2u; }),
+        "Suburban events must cover all four districts with sprints, circuits, and endurance races");
+    require(std::abs(world.track(Venue::QuarterMile).length()-402.336f)<.06f &&
+        std::abs(world.track(Venue::HalfMile).length()-804.672f)<.06f,"Dragway distance calibration changed");
+    const unsigned classCount=performanceClassCount;
+    for (unsigned i=0;i<classCount;++i) {
+        const auto division=PerformanceClass(i);
+        const auto tune=divisionTune(division);
+        auto maps=tune;
+        maps.power=2;
+        maps.efficiency=0;
+        maps.aero=2;
+        require(performanceClass(CarClass::Boss302,maps)==performanceClass(CarClass::Boss302,tune),
+            "A setup adjustment changed the installed performance class");
+        for (const auto venue:championshipCourses(CarClass::Boss302,tune))
+            require(raceAllows(venue,division),"A championship round rejects the entered class");
+    }
+    Career profile;
+    std::vector<CarClass> stock;
+    for (const auto tier:{DealerTier::Budget,DealerTier::Mainstream,DealerTier::Premium,DealerTier::Exotic}) {
+        const auto offered=dealerStock(tier);
+        require(!offered.empty(),"An active dealership has no cars");
+        stock.insert(stock.end(),offered.begin(),offered.end());
+    }
+    std::sort(stock.begin(),stock.end());
+    auto expected=playableCars;
+    std::sort(expected.begin(),expected.end());
+    require(std::ranges::equal(stock,expected),"A dealership omitted a playable model or listed a retired car");
+    const auto balance=profile.funds();
+    require(profile.purchase(productionCar) && !profile.purchase(CarClass::Boss302) &&
+        profile.garage()==std::vector{productionCar} && profile.funds()==balance,
+        "The showroom charged for the starter car or offered a retired model");
+    const auto price=carPrice(CarClass::QuarryRs);
+    for (unsigned race=0;race<8u && profile.funds()<price;++race)
+        profile.finish(Venue::River,{PerformanceClass::Street,DriverSkill::Rookie},0);
+    const auto earned=profile.funds();
+    require(profile.purchase(CarClass::QuarryRs) && profile.active()==CarClass::QuarryRs &&
+        profile.funds()==earned-price,"Imported car purchase did not update the active car");
+    std::stringstream twoCars;
+    profile.write(twoCars);
+    const auto reloaded=Career::read(twoCars);
+    require(reloaded.active()==CarClass::QuarryRs && reloaded.garage()==std::vector{productionCar,CarClass::QuarryRs} &&
+        reloaded.funds()==profile.funds(), "Career save lost the imported vehicle or its purchase price");
+
+}
+
+void motorwayConeCrossing() {
+    const auto& highway=cityLayout().highway();
+    const auto& openings=highway.medianOpenings();
+    require(!openings.empty(),"The motorway has no cone-divided crossover");
+    const auto& opening=openings.front();
+    const auto& road=highway.sections()[opening.section];
+    constexpr unsigned centerCone=HighwayMedianOpening::coneCount/2u;
+    const auto crossing=road.at(opening.coneStation(centerCone));
+    const OpenWorld map;
+    Race race(map,CarClass::ToyotaCorolla,{},crossing.at(-9.f),crossing.right);
+    const auto blocked=[&](HighwayStation at) {
+        return race.world().occluded(at.at(-2.f)+V3{0,.4f,0},at.at(2.f)+V3{0,.4f,0},{.staticOnly=true});
+    };
+    require(!blocked(crossing) && blocked(road.at(opening.start-3.f)) && blocked(road.at(opening.end+3.f)),
+        "A crossover is blocked or loses the adjacent concrete walls");
+    const auto& cones=race.trafficCones();
+    require(cones.size()==openings.size()*HighwayMedianOpening::coneCount,"A motorway opening is missing cones");
+    const auto body=cones[centerCone].body;
+    const auto before=race.world().state(body);
+    require(before.motion==jsd::MotionType::Dynamic && race.world().massProperties(body).massKg<6.,
+        "A crossover cone is not a lightweight dynamic prop");
+    auto& player=race.racers.front().vehicle;
+    race.world().velocity(player.body,crossing.right*17.f);
+    player.finishTick(race.world());
+    for (unsigned tick=0;tick<55u;++tick) race.tick(1.f/60.f,{.throttle=.4f});
+    const auto after=race.world().state(body);
+    require(rf::dot(after.position-before.position,crossing.right)>.25f &&
+        rf::dot(player.state.position-crossing.center,crossing.right)>.50f && player.damage.body<=.01f,
+        "The car cannot push a cone aside and drive through the crossover");
+}
+
+void standings() {
+    Championship championship;
+    Tune selected{2,2,1};
+    selected.parts[unsigned(UpgradePart::Brakes)]=UpgradeTier::Performance;
+    championship.start(CarClass::Boss302,selected);
+    auto order = initialGrid();
+    std::array<bool,fieldSize> classified{};
+    classified.fill(true);
+    classified[2]=false;
+    for (unsigned i=0;i<roundCount;++i)
+        championship.score(order,classified);
+    require(championship.round==roundCount && championship.entries[1].points==100 && championship.entries[2].points==0,
+            "standings scoring regression");
+    require(championship.standings().front()==1,"championship tie-break order regression");
+    const auto path=std::filesystem::temp_directory_path()/
+        ("relay-series-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".txt");
+    const bool saved=championship.save(path) && championship.save(path);
+    Championship restored;
+    const bool loaded=restored.load(path);
+    require(saved && loaded && restored.model==CarClass::Boss302 && restored.round==roundCount &&
+        restored.entries[1].points==100 && restored.tune==selected,
+            "tournament persistence failed");
+    {
+        std::ofstream legacy(path,std::ios::trunc);
+        legacy<<"APEX_RELAY_SERIES 1\n1 0 2 1 0 2\n";
+        for (unsigned i=0;i<fieldSize;++i) legacy<<"0 0 0 0\n";
+    }
+    const bool loadedLegacy=restored.load(path);
+    std::filesystem::remove(path);
+    require(loadedLegacy && restored.model==CarClass::Boss302 && restored.tune==Tune{},
+        "a championship from 0.14 could not be resumed");
+}
+void fullRace(Venue venue,CarClass model,bool strict,const WeatherFrame* weather=nullptr) {
+    constexpr float step=1.f/120.f;
+    Race race(venue,model,{},trackInfo(venue).laps,initialGrid());
+    if (weather) race.setWeather(*weather);
+    while (!race.finished()) {
+        race.tick(step,{},true);
+        race.takeImpacts();
+    }
+    unsigned finished=0;
+    std::cout<<trackInfo(venue).name<<" / "<<carSpec(model).name;
+    if (weather) std::cout<<" / "<<weatherName(weather->kind);
+    std::cout<<" "<<race.elapsed()<<" s\n";
+    for (auto i:race.order()) {
+        const auto& r=race.racers[i];
+        finished+=r.progress.finish>0;
+        std::cout<<"  "<<driver(i).name<<" time="<<r.progress.finish<<" gate="<<r.progress.passed<<" recoveries="<<r.recoveries
+                 <<" damage="<<r.vehicle.damage.body<<" fuel="<<r.vehicle.fuel<<'\n';
+    }
+    if (strict)
+        require(race.racers[0].progress.finish>0 && finished>=5,"race failed to produce a competitive finish");
+}
+}
+int main() {
+    try {
+        supersamplingUnderLoad();
+        sceneryVisibility();
+        geometry();
+        boundaryAndRivals();
+        terrainResponses();
+        worldConnections();
+        waterfrontRecovery();
+        waypointRouting();
+        motorwayRoutingGraph();
+        parkingAndFuel();
+        cityNetwork();
+        superchargerShift();
+        {
+            std::array<unsigned,graphicsPresets.size()> seen{};
+            for (unsigned i=0;i<benchmarkSuitePasses;++i) {
+                const auto pass=benchmarkPass(i);
+                const auto weather=pass.weather(12.);
+                const unsigned bit=1u<<(unsigned(pass.night)*3u+unsigned(pass.surface));
+                require(!(seen[i/6u]&bit) && pass.preset==graphicsPresets[i/6u] &&
+                    (weather.hours>20.f)==pass.night && (weather.wetness>0.f)==(pass.surface!=BenchmarkSurface::Dry) &&
+                    (weather.rain>0.f)==(pass.surface==BenchmarkSurface::Rain) && weather.secondsUntilChange<0.f,
+                    "The benchmark repeated an environment or selected the wrong conditions");
+                seen[i/6u]|=bit;
+            }
+            require(std::ranges::all_of(seen,[](unsigned mask) { return mask==63u; }),
+                "The benchmark matrix omitted a graphics or weather pass");
+        }
+        {
+            const auto test=[](auto measured,unsigned level,unsigned target) {
+                BenchmarkSearch search;
+                unsigned trials=0;
+                while (!search.finished() && trials<calibrationLevels.size()) {
+                    require(!search.trials()[search.level()],"The benchmark repeated a measured quality level");
+                    search.measured(measured(search.level()));
+                    ++trials;
+                }
+                require(search.finished() && search.level()==level && search.targetHz()==target,
+                    "The benchmark chose a quality level outside its measured frame budget");
+            };
+            test([](auto n) { return BenchmarkFrameTimes{8.+n,12.+1.5*n}; },4,60);
+            test([](auto n) { return BenchmarkFrameTimes{18.+n,20.+3.*n}; },5,30);
+            test([](auto n) { return BenchmarkFrameTimes{42.+n,47.+n}; },0,30);
+            test([](auto) { return BenchmarkFrameTimes{3.,5.}; },7,60);
+        }
+        weatherAndSignals();
+        ambientTraffic();
+        checkpoints();
+        raceRecordsAndProgress();
+        racingLineGuidance();
+        tuningAndImpact();
+        partTuning();
+        paintShopAndLegacyRoster();
+        aerodynamicGrip();
+        speedSensitiveSteering();
+        stabilityAndDrift();
+        mustangRosterMigration();
+        rivalIntervals();
+        tireContactForces();
+        grip();
+        stopping();
+        automaticTransmission();
+        electricDrive();
+        collisionIntegration();
+        visualCrashSeverity();
+        roadsideSignBreakaway();
+        roadsideFurnitureBreakaway();
+        roadsideStreaming();
+        terrainCrashIntegration();
+        trafficCollisionIntegration();
+        playerReset();
+        careerEconomyAndGrids();
+        expandedCity();
+        highwayEntranceGuidance();
+        motorwayConeCrossing();
+        standings();
+        for (auto venue:seriesVenues)
+            fullRace(venue,CarClass::Boss302,true);
+        const WeatherFrame storm{Weather::HeavyRain,23.,19.f,.94f,1.f,.56f,.98f,{-7.f,0,1.f}};
+        fullRace(Venue::River,CarClass::Boss302,true,&storm);
+        std::cout<<"Simulation checks passed\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr<<e.what()<<'\n';
+        return 1;
+    }
+}

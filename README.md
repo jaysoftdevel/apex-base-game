@@ -1,0 +1,389 @@
+# Apex Game Base 0.0.1
+
+This workspace contains the Apex Relay game from the 0.100.31 baseline, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.106.
+
+See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Play the compiled release
+
+Source builds copy the current assets into the game directory. For a pack-only player build, cook the three asset packs from the updated source tree. The world, audio and vehicle packs use a shared release format.
+
+Windows 10 and 11 x64 use native Direct3D 12 with feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. Windows 10 requires build 18363.1350 or later. Builds 19041 and 19042 require revision 789 or later. The Windows offline installer includes the Agility SDK runtime. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
+
+Hold **Shift** under throttle to engage overdrive and consume nitrous when a kit is fitted. Nitrous adds up to 34% torque. Chase and Close move toward the car while widening the lens, making the car slightly larger as the background stretches. Hood and Cockpit narrow the view smoothly. Radial blur is strongest toward the edges, with a short blur toward the middle and a soft vignette. The renderer keeps the car and cockpit sharp as the streaks fade with the boost.
+
+Glassport uses right-hand traffic. The beltway and the north–south and east–west motorways each have three through lanes in both directions. Both cross-city routes connect to both directions of the beltway at each end. Two-lane turning links carry traffic between each pair of connecting carriageways. Local ramps connect the Beltway, M1 and M2 to surface streets, including six added accesses on the two cross-city motorways. Local exits begin with a gentle turn off the motorway. The Beltway uses 550-metre speed-change sections with 120-metre tapers. M1 and M2 use 140-metre speed-change sections with 72-metre tapers. Exit lanes lead into their off-ramps and end at the split. Acceleration lanes begin at their on-ramp connections. Short dotted lines tie the markings together and numbered signs guide drivers to the exits. The minimap draws the full visible highway deck and ramp curves. The three motorways use precomputed vertical profiles with gradual grade changes across shared decks. Concrete medians have 24-metre paved crossovers marked by cones that move when hit. The beltway encloses the metropolitan street network, with apartments, shops, offices, houses and workshops along the district streets. Connected suburban streets and neighborhood loops extend outside the Beltway. New residential plots fill suitable frontage, with smaller houses, local shops, and wider lots farther from downtown. The map shows eight more suburban races, 12 neighborhood workshops and eight additional fuel stops. Buildings and highway supports clear street pavement, waterfront routes, driveways and motorway decks.
+
+High and Max draw additional tree branches and leaf clusters, layered grass blades and planted flowers. The existing **Ground clutter** setting controls their visibility and range in Custom.
+
+Both backends render using linear HDR, with ACES tone mapping in High and Filmic in Max. In the OpenGL renderer, High and Max use depth-clustered lighting and HDR temporal reconstruction. The temporal pass resolves the moving HDR scene before exposure and bloom, and the reflection pass uses the same color clipping for its history. A sunset HDR panorama supplies light and reflections as the sun approaches the horizon. Wet asphalt retains its surface texture beneath a reflective water film. OpenGL High and Max combine screen-space reflections with local probes and a mirrored view of nearby rivers and lakes. The Graphics menu shows both requested and active values when a backend or driver adjusts a setting.
+
+Car paint and polished trim use separate paint and clearcoat roughness values. OpenGL combines the sky with prefiltered local reflections at scene resolution. Moving cars stay out of the OpenGL incremental city cubemap captures, and their planar reflections still appear on nearby water. Sun and spotlight filters account for the orientation of the surface receiving the shadow.
+
+On Direct3D 12, Reflection Quality enables an opaque screen-space reflection pass for suitable surfaces, including wet pavement and car paint. Reflected scene detail fades into the environment lighting as rays leave the screen. Depth of Field uses the camera lens and focus distance with the opaque depth buffer. Both renderers use the same display transfer, with a soft highlight shoulder and hue-preserving gamut compression.
+
+Glassport uses a metre-scaled photo scan for close asphalt on eligible quality settings. Source credits are recorded with the world assets. City lighting now sets the sun, sky, streetlights, and fog together from time of day and current weather.
+
+The Windows build compiles HLSL shaders ahead of time with the DirectX Shader Compiler. Bloom thresholds source HDR pixels before filtering the halo at half resolution, preserving small emissive details. Sun shadows use four hardware-filtered comparison taps with the same weights as the previous nine taps. It prepares the standard scene pipelines during startup and reuses the pipeline binaries on drivers with cache support. Direct3D 12 rejects covered fragments early and draws opaque shadow casters with a depth-only pass. The OpenGL renderer filters draw batches for the camera, shadows, and reflection captures independently. It retains valid sun shadow cascades when another cascade changes and uses roughness-filtered versions of the planar reflection. The OpenGL hardware path prepares its raster and compute shader variants during startup and reuses compatible cached binaries on subsequent starts. Linux software rendering uses Minimal for compatibility testing and render profiling.
+
+Select **Temporal** under **Upscaling** and set the **3D render scale** below 100% to reconstruct the scene from jittered samples and motion history. High and Max select the temporal upscaler for subnative render scales. The full-resolution HUD is composited after scene reconstruction.
+
+Cockpit rain follows the visible windshield, vehicle speed, wind, and rainfall. Automatic wipers clear the glass as they sweep. Higher weather quality on Direct3D 12 integrates fog over a camera-aligned 3D grid and lights the volume with the sun and nearby lamps.
+
+The service brakes distribute pressure according to weight transfer and installed hardware. Tire grip accounts for braking and cornering together. The handbrake applies progressively to the rear wheels and can lock them even at speed.
+
+Jersey barriers protect the shoulders and ramp edges. The render and collision meshes share the same joints through curves, merges and median openings. The cars retain their detailed meshes and use separate materials for lamp reflectors and outer lenses. Tire spray responds to the contact water depth, tire slip and speed.
+
+Collision damage applies to the player, race rivals, and city traffic. Heavy impacts bend the affected bodywork across adjoining factory panels and glass. Lamps and trim follow the deformed body. A glancing scrape can still scour the paint through to the primer and leave a shallow dent. Damaged vehicles retain their shape in the garage, repair preview, and at different mesh detail levels.
+
+Highway supports follow elevated deck spans. Their footing, column and cap dimensions account for the deck width, height and span. The bridge layout uses girders where there is room underneath and side trusses for wide crossings with limited clearance. On city streets, green direction signs lead to reachable motorway entrances. Street signs, trash bins, benches, bus shelters, traffic signals and street lights can break loose in a collision. The force needed to move a fixture depends on its mass and how it is mounted. Released props tumble and slide under physics. Impacts can damage the car and produce material-specific sound and debris. Damaged signals and street lights go dark.
+
+Street bridge walkways follow the surveyed road grade. The walkway mesh joins the roadway at the curb and blends into the approach. Handrail posts, bars, and bases follow the walkway height along the span. Close views show bolted footplates, weld gussets, rail sleeves, girder splices, and pier bearing anchors.
+
+Frequently used world surfaces ship with precompiled mip chains. The shared asphalt, puddle, sidewalk and road paint maps load at the selected texture limit before driving. Building façades start with a small mip and request detailed color, normal, material, and emissive maps as they come into view. Opaque albedo can upload as BC1 on compatible hardware. Normal and material maps retain their original precision. The world `.pak` keeps these precompiled chains directly readable and compresses the other entries when it saves space.
+
+### Build player packages from a source tree
+
+Build the Release configuration, then add the `jsd-cook-materials` target to build the material cooker. Use its path in `--cooker` and the matching SDL2 runtime from the game build in `--sdl`.
+
+```bash
+cmake --build build/release --target jsd-cook-materials
+python3 tools/package_runtime.py cook --cooker build/release/jsd/jsd-cook-materials --out build/player-packs
+python3 tools/package_runtime.py stage --game build/release/apex-relay \
+  --sdl build/release/jsd/dependencies/sdl2/libSDL2-2.0.so.0 --engine ../jsd-game-engine \
+  --packs build/player-packs --out build/apex-relay-v0.0.1-linux-x86_64
+```
+
+On Windows, run `cmake --build build\win --config Release --target jsd-cook-materials`. Use Python 3.10+ and pass the produced `jsd-cook-materials.exe`, `apex-relay.exe` and its matching SDL2 DLL to the same commands. If the build used the Direct3D 12 Agility SDK, packaging takes the matching runtime and license from the executable’s `D3D12` directory. Development builds can load loose assets.
+
+## Build and run on Linux
+
+The Linux and Windows builds share the same graphics presets, controls and saved preferences. The Performance preset adapts to the active driver and its capabilities.
+
+Run the build from the updated game directory. The executable reports its version with `--version`.
+
+```bash
+./build.sh /path/to/jsd-game-engine
+./run.sh
+```
+
+To use a different engine directory for one build, pass it to `./build.sh /path/to/jsd-game-engine`. The engine directory contains `JSD_PROJECT.json` and `CMakeLists.txt`. The build verifies the engine version and local dependencies, then compiles the engine and game from source. Release and Debug run from `build/release` and `build/debug` respectively. Run the engine's `install_deps.sh` to install the OpenGL and desktop build dependencies.
+
+Desktop play tries the installed OpenGL driver first. Hardware-backed Mesa drivers for AMD and Intel and the proprietary NVIDIA driver all qualify. If the driver fails under X11 GLX, the engine can retry through EGL. Mesa software rendering is the fallback where available and starts the game in Minimal. Run `./run.sh --gpu-info` to see the selected renderer, driver version, acceleration features and any failed attempts. `./run.sh --verify-renderer` runs the offscreen renderer diagnostic.
+
+| Command | Purpose |
+|---|---|
+| `./build.sh --configuration Debug` | Build the Debug executable |
+| `./run.sh --debug` | Launch the Debug game |
+| `./run.sh --benchmark /tmp/foundry` | Find the best tested graphics setup and write a report |
+| `./run.sh --benchmark-suite /tmp/glassport-suite --size 1920x1080` | Measure all 24 benchmark passes and save reports and PNGs |
+| `./build.sh --build-tests` | Compile the game and test executables |
+| `./test.sh` | Run the vehicle simulation and audio tests |
+| `./test.sh --headless` | Run tests in an existing EGL-only build |
+
+Run `./clean.sh` to remove the game's entire build directory, including release, headless, debug, and Windows artifacts there. For an out-of-tree build, pass the same `RACE_BUILD_DIR` used by `build.sh`. The cleaner checks that the custom directory was configured for this source tree. The script leaves the game sources, separate engine folder, and saved profiles in place.
+
+### Windows source build
+
+Use Command Prompt with Python 3.10+, CMake 3.21+, and Visual Studio 2022 or 2026 with Desktop development with C++ and the Windows 11 SDK 22H2 or newer. Install a DirectX Shader Compiler (`dxc.exe`) supporting Shader Model 6.6. The build looks for it in the Windows SDK and on PATH. From the engine directory, `install_deps.bat --check` checks the toolchain, and `install_deps.bat --install` can install missing prerequisites with WinGet. The game compiles JSD, SDL2, and Jolt from source.
+
+For Windows 10 releases, build with Agility SDK 1.621.0 and DXC with Shader Model 6.10 support. Pass `--agility-sdk` or set `JSD_D3D12_AGILITY_ROOT` to the extracted SDK. A fresh CMake configuration also checks the Windows NuGet package cache. The build SDK can be newer than the target Windows installation.
+
+```bat
+build.bat --check
+build.bat
+run.bat
+```
+
+| Command | Purpose |
+|---|---|
+| `build.bat "D:\Projects\JSD Engine" --configuration Debug` | Build for Windows x64 using an explicit engine path and Debug configuration |
+| `build.bat --dxc "D:\DirectX\bin\x64\dxc.exe"` | Select a DirectX Shader Compiler explicitly |
+| `build.bat --agility-sdk "D:\DirectX\Microsoft.Direct3D.D3D12.1.621.0"` | Build with this extracted Direct3D 12 Agility SDK NuGet package |
+| `run.bat --debug` | Launch the Debug game |
+| `run.bat --benchmark "D:\Benchmarks\Foundry"` | Find the best tested graphics setup and write a report |
+| `run.bat --benchmark-suite "D:\Benchmarks\Glassport" --size 1920x1080` | Measure all 24 benchmark passes and save reports and PNGs |
+| `build.bat --build-tests` | Compile the game and tests for Windows x64 |
+| `test.bat --matrix` | Verify both compiled configurations, including the game version and renderer |
+| `clean.bat` | Remove local build outputs and the Apex Relay build selected by `RACE_BUILD_DIR` |
+
+Release and Debug binaries, their matching SDL DLLs, and assets are under `build\win\Release` and `build\win\Debug`. The build records the generated SDL DLL name in each configuration. The launcher checks for that DLL before starting the game. The build reads `engine-relative.txt` when no engine path is given. `RACE_BUILD_TYPE`, `RACE_JOBS`, and `RACE_BUILD_DIR` override the Windows defaults. The build scripts also accept `--cmake`, `--generator`, and `--toolset`.
+
+If MSVC reports C1001 in `relay-simulation`, `build.bat` retries with one compiler worker. If the compiler still crashes, it retries with conservative optimization for `src/race/roadside.cpp` and `src/race/progress.cpp`. The build directory keeps the original build log, the retry logs, and the compatibility setting if it was needed.
+
+If C1001 persists, use a separate build directory to select another installed MSVC toolset. The following example uses MSVC 14.51 with Visual Studio 2026.
+
+```bat
+set "RACE_BUILD_DIR=%CD%\build\win-msvc-1451"
+build.bat "..\3d-engine" --configuration Release --generator "Visual Studio 18 2026" --toolset "version=14.51"
+```
+
+Use `apply.bat GAME ENGINE` from the versioned update folder. The installer checks both source versions. Apply, build, and launch are separate commands. After compiling the test targets, `test.bat` runs the Windows regression suite.
+
+Both platforms read the game release from `VERSION` and require the JSD source release in `ENGINE_VERSION`. For a Windows release check, build both configurations with `--build-tests`, then run `test.bat --matrix`.
+
+### GPU selection on Windows
+
+Apex Relay uses **native Direct3D 12** on Windows. The game chooses a hardware DXGI adapter that supports feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. It prefers a high-performance adapter on systems with multiple GPUs. Enhanced barriers and variable-rate shading depend on device support and rendering settings. The optional Agility SDK enables the Shader Model 6.10 resolve on supported drivers. [Direct3D 12 hardware feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels)
+
+The Windows graphics menu reports effective settings for the native renderer. FXAA is available in all presets. HDR bloom, clear coat, image-based lighting, directional shadows, wet-surface shading, speed effects and output scaling are available. Temporal antialiasing, screen-space reflections, ambient occlusion and velocity-buffer motion blur still need native Windows ports.
+
+`run.bat --gpu-info` reports the Direct3D 12 driver and detected DXGI adapters. It marks the adapter that created the active device and reports its feature level, shader model, resource binding tier and acceleration features.
+
+Windows borderless fullscreen uses the monitor’s configured desktop resolution. Windowed output follows the window’s drawable size in physical pixels. The **3D render scale** changes the internal render resolution independently of display output. The display menu shows the current output size.
+
+```bat
+run.bat --gpu-info
+run.bat --verify-renderer
+run.bat --render-profile "D:\Profiles\Direct3D12" --windowed
+```
+
+`--backend-info` reports the rendering API and feature support. The render profile records frame times and the renderer’s available pass counters.
+
+Run `test.bat --matrix` after building both configurations with tests to check hardware Direct3D 12 startup, rendered frames and the Windows regression suite.
+
+### Smart App Control
+
+Smart App Control can block a local Windows build if it cannot establish trust in the game or one of its DLLs. Use a code-signing certificate issued by a publisher-signing CA in the Microsoft Trusted Root Program. Make the certificate and its signing provider available in your Windows **Current User → Personal** certificate store and install the Windows SDK Signing Tools. [Microsoft signing guidance](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control)
+
+```bat
+set "JSD_SIGN_CERT_SHA1=YOUR_CERTIFICATE_THUMBPRINT"
+build.bat --sign
+run.bat
+```
+
+`build.bat --sign` signs the selected configuration's executables and compiled runtime DLLs with SHA-256 and verify the timestamped signatures before continuing. Set `JSD_SIGNTOOL` to the full path to `signtool.exe` if the SDK tool cannot be located. `JSD_SIGN_TIMESTAMP_URL` overrides the RFC 3161 timestamp service. Run the signing step for each configuration you intend to launch or distribute. Smart App Control remains enabled.
+
+### Build output
+
+Linux and Windows builds use all detected logical CPUs by default. Set `RACE_JOBS` or pass `--jobs N` to use a specific limit. Windows builds share the compiler worker limit across game and dependency projects through MSBuild's MultiToolTask scheduler.
+
+On both platforms build launchers show the compiled targets and diagnostics and save the stage logs in the build directory. They print and save `build-summary-release.txt` or `build-summary-debug.txt` with the game and engine version tags, stage times, and exact byte sizes for the binaries, linker inputs, and resolved runtime libraries. Dependency names without a resolved file are listed with their resolution status.
+
+## Graphics and display
+
+A fresh profile uses the **Performance** graphics preset in borderless fullscreen at the desktop resolution. All stock presets, including **Minimal** and **Performance**, draw to at least 500 m using distant geometry. Existing stock presets adopt the new distance automatically. The FPS and frame-time overlay starts on. The game saves display and graphics choices, including custom settings, when they change and on a normal exit. Camera and transmission choices return on the next launch. Earlier profiles are imported automatically. Toggle the overlay with **F3** or in Settings. It stays in the driving HUD and uses measured frame time including presentation.
+
+A pair of values such as `HIGH / MEDIUM` shows the saved request and the active renderer setting. Advanced shader and lighting options are managed by the presets. Existing custom profiles retain their saved values.
+
+The HUD, map, showroom previews follow their submission order. F12 captures the rendered driving scene before HUD drawing. Frame interpolation is optional during driving with vertical sync on a display of at least 90 Hz while frame time is below 50 ms. Each presented frame receives the HUD at display resolution.
+
+At High local-light detail with Medium or better shadow quality, up to two nearby streetlights project scenery shadows. Their illuminated areas add independently and share the same shadow fade in fog. Low-detail lighting retains its existing long-range unshadowed lamps. The sun uses its mapped cascades near the camera and can use building proxies beyond them.
+
+The high-detail geometry retains its instance transforms when indexed meshes and meshlets share a frame with CPU-drawn geometry.
+
+Camera height is limited by the surface below the lens, including the raised promenade and the garage floor. The camera can look down and orbit below the car’s horizontal plane when there is space. Streetlight selection uses the car’s position and heading, so orbiting does not switch nearby lights on or off.
+
+At startup the renderer links or restores the shaders needed for the saved graphics preset. Driving warmup also prepares the lens, temporal scaling, and virtual material programs used by that rendering path. Driver-specific program binaries are cached and compressed when they save space. Other effects prepare their shaders when first enabled.
+
+Glassport ships prefabricated material sets with prefiltered mip chains for asphalt, paving, kerbs, timber, brick, roofs, tree bark, soil, water, and interiors. Windows have furnished geometric bays near the street with twelve interior designs, including meeting rooms, equipment racks, plant rooms, music rooms, cafés and laundry rooms. Distant floors use twelve separate façade atlases. The city warms the coarse opaque tiles before the first drive. GPU visibility feedback streams finer pages into a shared physical cache. Roads and connected junctions share metre-scaled world UVs. Sidewalk slab joints follow street stationing on straights and curves, fan around corner curbs, and follow the riverwalk on the quays. Lane markings follow the road spline and sit on the rendered road surface. Most other world materials use triplanar mapping, and window atlases follow the building elevations. Material occlusion reduces indirect light in small recesses.
+
+Paint uses roughness variation from the packed material map and softer clearcoat. Existing normal maps supply fine relief, with procedural detail limited to nearby surfaces. Matte rubber, concrete and timber respond differently from paint, metal and glass. Plane trees, birches, willows and orchard trees have tapered branches and layered leaf sprays with distinct silhouettes. A shared cutout atlas supplies the leaf shapes and diffuse wrap softens backlighting.
+
+The garage uses a directional key and a prefiltered studio environment. Outdoors, the sun supplies the shadow maps. Nearby street fixtures and player headlights still illuminate the road. Sign and signal lamps retain their emissive surfaces. Performance uses environment lighting and an inexpensive contact AO path on compatible hardware. High and Max add filtered ambient occlusion, screen-space reflections and local probe updates. Bloom and distance haze follow their own settings.
+
+To regenerate the original material assets, run `python3 tools/bake_glassport_materials.py` with NumPy and Pillow installed. Building and running the game uses the included assets.
+
+Choose **Settings → Graphics** to select a preset. The preset reads **Custom** whenever the rendering and scenery settings differ from all four presets. Matching a preset restores its name. Click the arrows or use Left and Right to step through values. Select an on/off setting to toggle it.
+
+| Preset | Internal scale | Anti-aliasing | Surface textures | Lighting and detail |
+|---|---:|---|---|---|
+| Minimal | 50% | Off | 64 px | Compact forward rendering with essential vehicle and street lighting |
+| Performance | 60%, 75%, or 90% | FXAA or SMAA | 512 or 1,024 px | Device-dependent resolution, filtering, shadows and scenery detail |
+| High | 100% | Temporal | 2,048 px | 1,050 m view distance, detailed materials, shadows, reflections and clouds |
+| Max | 200% | Temporal | 4,096 px | 1,600 m view distance, supersampling and the highest supported lighting and rendering settings |
+
+Prior stock Minimal, Performance, High and Max profiles migrate to the corresponding presets. Other saved configurations retain their values and are classified by what they match on the active renderer.
+
+The single Graphics screen covers display mode, V-Sync, render scale, anti-aliasing, textures, shadows, screen-space reflections, draw distance and motion blur. On Linux it also offers display resolution. Windows fullscreen uses the native desktop resolution. Use **Reset to Performance** to restore the preset appropriate to your hardware. The game shows a blank progress bar screen during shader preparation and initial city loading.
+
+Choose **Graphics benchmark** on the main menu for a 24-pass run. Each of Minimal, Performance, High and Max drives the same Foundry Bridge route in daylight and at night, with dry pavement, wet pavement, and active rain. **Esc** ends the run and retains the completed passes. The game restores your saved graphics settings when the benchmark ends.
+
+Each run saves its files directly in one timestamped folder under `benchmarks/` in the game directory. `summary.csv` records FPS, frame time, render and display resolution, and the preset, lighting and surface for each pass. `frames.csv` contains the individual samples. Each completed pass saves one clean PNG, such as `high-night-raining.png`. Render timing stops at GPU completion before presentation, the overlay and image export.
+
+The reports include system CPU usage and physical RAM, along with GPU usage and dedicated VRAM for the active adapter. The summary shows time-weighted CPU and GPU usage and peak sampled memory. A blank field means the operating system or driver did not provide the reading.
+
+On hardware the benchmark times 48 frames per pass after 12 warm-up frames. Software rendering uses six timed frames per pass after three warm-up frames, sampled along the same route.
+
+The lower-left statistics panel shows FPS, render times, resolution and available resource usage for the current pass. The game draws it after measuring the frame and capturing the pass screenshot.
+
+Run `python3 tools/compare_benchmarks.py` from the game directory, or `py -3 tools\compare_benchmarks.py` on Windows. The script opens an interactive desktop window. Choose a benchmark folder, select runs and metrics, filter presets, lighting and road conditions, and inspect exact values. It reads current and older benchmark reports and requires Python 3.10+ with Tkinter.
+
+Performance draws scenery to 500 or 600 m with a full-resolution HUD. Motion blur follows the movement of the camera and individual objects. The driving cameras retain focus on the car while depth of field softens objects outside the focus plane. Set the focus distance, aperture and blur radius in **Camera & lens**.
+
+Temporal AA reconstructs the image across 16 subpixel sample positions with separate handling for motion, depth, and transparent surfaces. High uses it at native resolution. Max uses a larger internal image subject to the driver's texture limit and downsamples it for presentation. A display-resolution edge filter keeps diagonal edges smooth when the camera settles.
+
+Press **F12** while driving to save a lossless PNG of the live scene at the current output resolution. A small confirmation appears after saving. The PNG contains the driving view without the HUD, notification or menus. The game saves captures to the `screenshots` folder next to its preferences and prints the full path in the console.
+
+Dry asphalt retains its aggregate, repairs, and rough direct-light highlights. A damp road darkens as it retains water, and a heavier film gradually reflects its surroundings. Puddles keep sharper reflections. **Street reflections** controls that wet response. Basic uses the sky and nearby light pools. Screen Space adds traced reflections, and Hybrid blends two local captures for offscreen detail. The engine's indirect specular material weight preserves direct lighting at every setting. Car paint, architectural glass, and metals keep their own material response.
+
+Glassport has stepped office towers on central avenues, brick apartments and shops along the waterfront, and pitched-roof houses and workshops on the outer road network. Planting, front paths, railings, and loading doors distinguish the parcels at street level. The harbor water uses traveling directional waves, fine ripples, and rougher reflections in wind and rain. Shallow street puddles have a separate, smaller ripple scale.
+
+Glass-fronted offices and towers have recessed lobbies with transom signs, glass doors, and reception furniture. Metal sunshades project in front of selected upper windows, and apartment balconies carry planted boxes. Avenue junction signs use the connected street names. The river walk has mounted rescue rings, and cast-iron service covers have identification letters, grip bars, and key slots. The smallest details stream near the camera according to Material detail.
+
+Glass podiums have an aluminum mullion grid, spandrel bands, stone bases, and metal door rails and tracks. Masonry façades use deep sills, lintels, and segmental stone arches. House fronts include shutters and stepped entries, workshops have door tracks and protective guards, and retail fronts have paneled bases, transoms, and pilasters. The relief atlas keeps major features legible at a distance. Smaller details stream within 32, 56, or 86 metres according to Material detail.
+
+Glassport has brighter reflections on coated tower glass and storefront glazing, with local street captures along the main avenues. Brushed metal window caps, spandrel louvers, entry intercoms, address plates, rain pipes, and workshop conduits add detail up close.
+
+LED storefront fascias and double-sided projecting signs identify shops by name and logo. Glassport has 24 additional business designs with bookshops, florists, bakeries, cafés, bike shops, tailors, camera shops, and record stores. Their display windows use different stock and fixtures. Rooftop boards and transit displays carry twelve local campaigns, including the Relay Cup and Glassport Ferries. The panels use separate color and emission textures and dim as daylight fades. Nearby lighting can carry the larger signs' color into wet streets. The panels stream in scenery batches and use the existing reflection and lighting budget.
+
+Foundry Bridge has steel side arches with paired hangers and bearing plates. Across the city, bridge girders and cross braces sit beneath the decks. Selected skyline towers have cross-bracing, fins, or open-frame crowns over planted podium terraces. Avenue transit stops have curved glass canopies, framed windbreaks, and route boards.
+
+Glassport's waterfront landings have timber pontoons, steel gangways, mooring cleats, and rubber fenders beyond the quay rail. The curb inlets follow the road surface and stay clear of lane markings. Westgate Market has arched fanlights and a glazed canopy on steel brackets. Eastbank Ferry has an enamel-trimmed entrance hood and a ticket window. The Orchard Press has exposed gable trusses.
+
+Steel gantries point to connected streets and bridges. Green advance direction signs appear on the right before major junctions and Beltway 40 entrances. Their arrows follow the connecting streets, and the distance shown is measured along the approach. Large LED billboards light up arterial roads and the beltway, with sizes and setbacks fitted to each site. Selected tower roofs have louvered ventilation housings and railed service decks. Workshop shutters have guide rails, rolled housings, bottom seals, and latches.
+
+Bridge approaches have flush expansion joints with steel edges and a dark flexible seal. Rail-mounted markers sit above the parapets. Office and tower lobby canopies have individual glass panels, a metal frame, and wall-mounted stay rods.
+
+The city grid opens into curved parkways at the lake and sweeping S-bends through the orchards. Route guidance, minimaps, lane markings, curbside lots and tire contact follow the same centerlines. Asphalt, kerbs, sidewalks and terrain share surface boundaries. Road crowns and kerb ramps ease into junctions. The parkway layout takes inspiration from Boston’s Emerald Necklace. [Parkway map](https://www.cityofboston.gov/parks/pdfs/emeraldn.pdf)
+
+Downtown avenues have four or six travel lanes, with curbside parking bays on wider shoulders. Major bridges have four travel lanes. Cafés have outdoor seating and planters. Transit shelters and standalone bus stops have route signs and timetables. Waste bins, hydrants, service cabinets, and bicycle stands sit back from the travel lanes. The driving minimap shows the actual building footprints, width of the streets and pavements, major lane dividers, crossings, water, and the nearest street name. It shares the full map’s route colors and race, fuel, workshop, repair, dealer, and waypoint icons. Its range increases with driving speed.
+
+Street lamps brighten at dusk, at night and in poor visibility. Their lenses and facing traffic signals use depth-tested sprites through 554 m and fade toward 640 m. Minimal uses up to four nearby road lamps and Performance uses up to eighteen, depending on the active renderer. The pools are short-range, unshadowed spots in the existing lighting pass. Higher Local Lights settings extend the reach and include building and transit fixtures.
+
+The west end of Foundry Bridge has a brick-and-stone clock house and three street-facing shops on Canal Avenue. Rolled asphalt repeats over 3.2 m into connected junctions. Granite kerbs and concrete paving share their mesh boundaries. The masonry uses 0.72 × 0.36 m ashlar. Street lamps, shop lights, and wet highlights have distinct strengths. The chase camera tracks the car's cabin as the focus point when autofocus is on.
+
+Street-facing, side, and rear façades have recessed windows above street level. Metal mullions, stone lintels, shutters, projecting sills, and balcony rails cast shadows against the upper walls. Furnished storefronts and selected rooms have desks, lights, and shelves behind reflective glazing. Distant floors use curtain glass, masonry, siding, and workshop atlases with relief, roughness, and emissive maps. Those atlases retain finer mips across a street or plaza.
+
+New connected local streets serve houses and low-rise shops outside the Beltway and dense blocks nearer downtown. Building plots reserve a clear approach to the public sidewalk. Spare developable plots can hold pocket parks, plazas, or courts, shown in green on the city map. Cafés, clubs, groceries, bakeries, pharmacies, and bookshops differentiate their storefronts. Upper floors use 20 additional window layouts, and the skyline adds faceted shafts, narrower upper floors, and distinctive crowns.
+
+Nearby window frames and furniture, road decals, foliage, and fine terrain use bounded geometry uploads. Streets and building shells are available while detail arrives. Compressed color textures load coarse mips first where BC1 is supported. Fine geometry and mips are released after they fall out of use. Twelve new facade textures add curtain-wall, masonry, residential and industrial finishes. Building windows use per-room occupancy patterns that stay stable as view distance and detail change.
+
+The city preloads scenery within a region 20% wider and taller than the viewport in screen space. As the car moves, it also prefetches terrain tiles and architectural detail along its heading and upcoming navigation turns. Visible detail gets upload priority. The main passes draw within the viewport and skip scenery fully hidden by solid buildings. Nearby geometry can still contribute to visible shadows and reflections. Utility covers follow the road surface and runoff leaves subtle color changes along the gutters and paving edges.
+
+Road paint and utility covers use depth bias to stay in front of their pavement at long range. Surface relief, window interiors, glass refraction and secondary vehicle lights ease out with distance. Fog, glass, light sprites and tire spray compose in HDR before antialiasing and the driving HUD.
+
+High material detail requests the configured texture limit for nearby city surfaces and façade atlases where the original maps support it. Fine geometry uses a wider exit distance to avoid rapid switching. Large mips stream in rows or compressed block rows under a 512 KiB frame budget. Each mip becomes visible after all its rows arrive.
+
+**Off-screen reflection rays** supplement screen hits and cubemap captures on nearby glossy asphalt and puddles. Rays intersect the city’s static building proxies in a GPU hierarchy. Max enables the feature automatically. It is also adjustable in the Lighting page.
+
+**GPU frame-time target** defaults to 60 FPS in Performance. Sustained GPU load reduces samples for occlusion, screen-space effects, cloud and fog integration, and optional world reflection traversal. Sustained headroom restores samples. The target preserves the selected render resolution, geometry, texture limits, and shadow maps.
+
+Glassport uses the Sundog showcase's photographic sky, scanned gravel, and two rock assets. The sky fades into the local atmosphere as weather and sunlight change. Boulders share their streaming meshes and textures across the city, and animated grass fills exposed verges. Gunmetal shutters, pipework, valve controls, and lit steam mark service areas and the Foundry Pump House. [Asset credits](game-assets/assets/glassport/CREDITS.md)
+
+## Garage and driving
+
+The Garage saves the Daybreak 20’s performance tune and whole-car paint. Older saves migrate to the Daybreak 20 and discard previously installed cosmetic parts. The powertrain panel shows peak torque, brake horsepower (BHP), and metric horsepower (PS). Vehicle slot numbers preserve existing garage, Career and race data.
+
+The Daybreak 20 uses three detail levels with fitted factory panels, separate lamp housings and unmarked wheels.
+
+To bake an edited, calibrated Blender scene, use the generic exporter. The scene keeps its wheel pivots, panel tags and ride-height calibration.
+
+```bash
+blender -b /path/to/daybreak-20.blend --disable-autoexec --python-exit-code 1 \
+  --python apex-car-models/tools/export_vehicle.py -- car-assets/assets/vehicles/daybreak-20.glb
+```
+
+## Open world
+
+Choose **Open World** to start in Glassport. Dense streets extend through the beltway interior around the existing downtown and waterfront. The new districts have open plots between streets. Outside the beltway, country roads connect the existing rural sites and motorway approaches. Tree pits, cast-metal grates, transit shelters, and seating furnish the avenues. Major avenues have four to six marked travel lanes, wider sidewalks, and longer signal arms. The map and minimap show the larger streets with wider strokes. The fourteen city events and waypoint navigation share the city road network. Closed-course races use the full marked race width.
+
+Open World traffic uses the same chassis, suspension, tires, and collision physics as the player. Drivers follow right-hand lanes, slow for curves and cars ahead, stop for red signals, and yield when they cross or merge. Impacts can shove or spin cars. Hard hits dent panels, break lights, and can leave detached parts on the road. Nearby engines, tires, and collisions are audible from their positions. Drivers may honk when hit or cut off. A driver held up by the player in their lane may honk after a random delay.
+
+The river promenade follows both developed banks through stepped seating courts, timber landings, shaded seating, planted terraces, and low path lighting. Ramps and landward transitions lead from the quay to garden paths. The deck and ramps support tires and chassis, and railings, planters, bollards, and pergola posts have collision geometry. The river and lake have shoreline guards. A car that reaches open water returns to the closest usable street lane. The stepped public spaces take inspiration from contemporary waterfronts in Chicago and Hamburg. [Chicago Riverwalk](https://www.sasaki.com/projects/chicago-riverwalk/) · [HafenCity terraces](https://www.hamburg-tourism.de/sehen-erleben/hamburg-maritim/marco-polo-terrassen/)
+
+Yellow centerlines separate opposing traffic. White dashes separate lanes going the same way, and white edge lines separate travel lanes from shoulders. Crosswalks, stop bars, direction arrows, and parking bays follow the surveyed pavement. Paint stops where street footprints meet. [FHWA marking reference](https://mutcd.fhwa.dot.gov/pdfs/11th_Editionr1/part3r1.pdf)
+
+Downtown parcels have their own building layouts. Glass towers vary their podiums, offsets, setbacks and crowns. Vertical mullions, illuminated entrances and scattered occupancy shape the night skyline. Lower buildings vary their window spacing, entrances and roof forms. The original buildings include closely spaced downtown towers, low-rise street fronts and scattered farmsteads.
+
+Glassport uses metre-scaled rolled asphalt and staggered concrete paving. Intersections, Civic Square, driveways and adjoining sidewalks use the same terrain mesh, including their kerb transitions. Scanned brick and concrete, cut-stone kerbs, chipped paint, roof coverings, timber, and weathered glass have their own surface detail. The texture streamer prioritizes the highest mips for nearby surfaces. [Scan credits](game-assets/assets/glassport/CREDITS.md)
+
+Shop windows have stocked shelves and lighting set back behind the glass. Warm Foundry fixtures and cooler civic LEDs create distinct pools of light. The pools fade continuously with distance, with streetlights and building fixtures using separate budgets. Low fixtures light bridge walkways and riverwall steps. As rain accumulates, asphalt develops a more continuous reflective film while puddles retain sharper highlights. Local lights reflect even on Basic. Screen Space and Hybrid capture the surroundings, including nearby storefronts and signs.
+
+Press **M** or **D-pad Down** to open the full map. Each event and service uses the same symbol on its pin and in the destination list. Focus an entry to read what it offers. In Open World, select an entry or click a street to set a waypoint. Close the map with **M**, **Esc**, or **B** to follow the cyan arrows. The arrows stay at fixed positions on the planned route and fade as you pass. Taking a wrong turn recalculates the route. Race arrows sit at fixed intervals around the course and change color to indicate braking. Glowing start gates match their map pins. Westbank is lime, River Crossing is cyan, Orchard Run is amber, and Lakeside is violet. The HUD map zooms out with speed to show more of the route ahead.
+
+Select an event pin or its destination entry in Open World, then choose **Fast Travel**, press **F**, or use controller **X**. Your current car arrives stopped at the event with its fuel, tuning and condition. Use the event prompt to enter the race.
+
+Glassport has four gas stations identified by pump icons on the full map. Follow the painted arrows from the widened entrance into either one-way asphalt pump aisle. Each of the four pumps has its own round, glowing refuel pad. The HUD shows the amount of fuel, the station rate, and the total price before you press **Enter / A**. Continue through the marked exit to leave. Career charges the purchase to your balance and buys only as much fuel as your cash covers. Sandbox records the same price in total spending and has unlimited funds. The purchase price rounds up to the next whole dollar.
+
+Scroll over a block to zoom around the cursor. At close range, the map draws building footprints and shows the road name under the cursor. Middle mouse drag pans, and **Home** or right-stick click returns to the car. The full map draws directly to the display while the race clock is paused. Losing window focus during driving or while the map is open pauses the race.
+
+**Foundry Garage** is on Canal Avenue near the Open World start. Drive through the open door, stop in the marked bay, and confirm **Enter Garage** with **Enter / A**. The garage opens the tuning options for your current car. Return to driving to apply the installed parts to the same car. The car faces the exit and retains its fuel and damage.
+
+The **Glassport Beltway** covers 14.5 km, with a divider separating three marked lanes in each direction. Sixteen ramps connect to local roads at four grade-separated interchanges. Raised signs on the right announce each exit, and overhead gantries mark the approach to the exit lane. Dedicated spotlights illuminate both signs at night. City approaches use street-name blades, speed limits and one-way ramp signs. The city map and minimap show the beltway in blue, and the destination list includes its entrances. Route guidance takes the correct carriageway to an exit when you set a destination while on the beltway.
+
+In Open World, approach an event marker at under 22 km/h and press **Enter / A** when prompted. The marker and map list the eligible classes. Starting a city event uses the car's current fuel, nitrous, and wear. Returning to the city after a finish restores the condition recorded at the finish line.
+
+Races and free roam use the same roads, terrain, water levels, and obstacle shapes. Race chevrons show turns, and a checkpoint validates each street on the selected route. City roads stay open during the event. Select Championship from the main menu for a four-round series.
+
+Orchard Run starts beside a covered grandstand and an eight-bay pit building. The starting grid lines up with the race positions, and catch fencing and a pit wall follow the grade of Orchard Belt. The following section has 4.3% banking, low kerbs, and paved runoff with separate tire contact. The start straight, corner treatments, and trackside layout draw on LibreCorsa's circuit references. [LibreCorsa press gallery](https://librecorsa.org/press#rise)
+
+## Career
+
+Choose **Career** on the title screen to start with **$2,200** and a used Boss 302 with wear and a partial tank. Finish races to earn prize money for service and upgrades. Finish position, venue, division and rival skill affect the payout. Cash, fitted parts, mileage, fuel, wear and licence progress are stored in `career.txt`.
+
+Drive to Harbor Auto Repair when the car is still running. If it cannot drive, use **R** or the **Tow to Harbor Auto Repair** entry in the pause menu. Towing costs **$195** and brings the same car to the shop with its damage and fuel level intact. **Roadworthy service** restores enough condition and fuel to get back on the road. **Full restoration** also repairs cosmetic and structural damage. A disabled car qualifies for emergency credit for the tow and roadworthy service if you are short on cash. Up to half of future prizes repays the balance.
+
+Westbank Motor Exchange displays the Daybreak 20. Park inside its marked bay and press **Enter / A** to open the showroom. The career garage tracks the car’s condition, mileage, paint and performance upgrades.
+
+Street, Sport, Pro, and Elite eligibility follows the installed performance hardware. Paint finishes, engine maps, and quick tuning adjustments leave the entry class unchanged. The performance shop previews the class a kit would produce before you fit it. Each venue has Rookie, Skilled, and Expert rivals with its own pace, braking, and racing lines. Career starts with a Street licence. Two Street finishes unlock Sport. Pro requires five Sport finishes, or three with a podium. Elite requires six Pro finishes, or four with a podium.
+
+## Time and weather
+
+A full in-game day takes **30 minutes**. A translucent panel in the upper-right driving HUD shows local time, current weather, and a countdown to the next forecast condition. Time advances while driving and during the live Results background, continues across open-world race entries, and pauses in the full map and other menus. Sunlight, shadows, the sky, streetlights, building lights, and headlights respond to the time of day.
+
+Each new session starts on dry roads at 15:12. Clear spells last 1½–3½ minutes of active play. Other conditions last roughly 40 seconds to 2¼ minutes. The weather schedule randomly chooses a different condition and a duration at each change, with heavy rain and sea fog appearing less often. Transitions take about 11 seconds. Rain changes visibility, sound, spray, road sheen, and tire grip. Roads stay damp after rain and dry gradually.
+
+Earlier Career profiles keep their funds, debt and licences. The migrated garage keeps an owned Daybreak 20 or supplies a starter Daybreak 20 when needed.
+
+## Saving and continuing
+
+Pause while driving and choose **Save Game** to write the manual slot. **Load Game** opens that slot from the title or pause menu. **Save and exit to main menu** and normal application exit write the separate **Continue** checkpoint. Career and championship results also update Continue. Loading a driving checkpoint restores the car, fuel and wear, race grid and lap timing, time of day, weather forecast, and any active map destination selected from the destination list. Continue also recognizes an existing Career profile or Championship when no checkpoint is present.
+
+## Race formats
+
+The driving HUD shows total race progress across every lap, based on the checkpoint sequence. It reaches 100% at the classified finish. The race clock starts at the green flag. Lap and race times account for when the car crosses the timing line within each simulation step.
+
+In a race with opponents, colored markers show their positions on the minimap. The markers for the cars directly ahead and behind have a white ring. If either car is outside the visible area, a matching arrow points toward it. The HUD shows each rival’s name and time gap. The gap compares when the two cars reach the same point on the course and uses official finish times once both cars are classified. Manual saves and Continue preserve the timing history. Earlier saves collect new timings as the cars advance.
+
+The full map and HUD minimap show the course centerline, clipped to the visible area. The projected racing line on the road uses the paved width to straighten the corner entry, apex and exit. Follow its position on the road and use **Target speed** in the HUD. The guide stays green at the recommended pace, blends toward amber near the limit, and turns red when the next section needs more braking than the current speed and distance allow. Tire grip, wear, rain, braking capacity and the car's setup affect the recommendation. The speed display follows your Gameplay units.
+
+During a race the HUD shows your event personal best and best lap. Results shows the event's three fastest local runs, fastest lap, and your local rank when the finish makes the saved top eight. Records are specific to the circuit and format. Career records also use car class and opponent skill. The records save in `race-records.txt` in the player profile.
+
+After you finish, press **Enter / A** to open Results immediately. The results retain the times already recorded and classify outstanding opponents as unfinished. Autopilot continues at a reduced pace under the live Results cameras. The race time, classification, payout, and fuel purchase balance stay fixed while you watch.
+
+Choose **Rookie**, **Skilled**, or **Expert** before starting Open World, Career, or a new Championship. Every race has one player and seven computer-controlled opponents from the selected performance class. The opponents span a range of pace, braking, and reaction within your chosen difficulty. The Championship awards 25 points to the winner and saves standings after each round. Glassport has buildings, bridge railings, signal masts, and trees with colliders. Asphalt, paved sidewalks, gravel verges, and grass retain separate tire behavior.
+
+| Course | Route | Kilometers per lap | Checkpoints per lap | Laps |
+|---|---|---:|---:|---:|
+| Westbank Circuit | Old town and western quay | 3.00 | 18 | 2 |
+| River Crossing | Foundry and Sluice bridges and civic avenues | 3.91 | 27 | 2 |
+| Orchard Run | South quarter and paved orchard lanes | 2.97 | 18 | 2 |
+| Lakeside Technical | Eastbank lake and short urban blocks | 1.98 | 19 | 2 |
+
+| Added event | Format | Eligible classes |
+|---|---|---|
+| Docklands Sprint | Point to point | Street, Sport |
+| Crown Sprint | Point to point | Sport, Pro, Elite |
+| Southgate Sprint | Point to point | Street, Sport, Pro |
+| Exchange Circuit | Two-lap circuit | Street, Sport |
+| Meridian Circuit | Two-lap circuit | Pro, Elite |
+| Quayside Circuit | Two-lap circuit | Sport, Pro, Elite |
+| Dragway Quarter Mile | Eight-lane standing start | Street, Sport, Pro |
+| Dragway Half Mile | Eight-lane standing start | Pro, Elite |
+| Glassport Endurance | Four laps | Sport, Pro, Elite |
+| Orchard Endurance | Five laps | Street, Sport, Pro |
+
+For the rendering audit and improvement sequence, see [Graphics roadmap](GRAPHICS-ROADMAP.md).
+
+## Verification
+
+```bash
+ctest --test-dir build/release --output-on-failure
+```
+
+The simulation checks cover street connectivity, bridge traversal, race checkpoints, tire grip, drift recovery, all 48 track, class, and skill combinations, Career progression and repairs, and a heavy-rain race. Linux Mesa EGL captures cover game entry, obstacle clearance, the full map, weather and time of day, the garage, and graphics settings.
+
+```bash
+./build.sh --headless
+./build/headless/apex-relay --capture /tmp/apex-relay-captures
+./build/headless/apex-relay --capture-career /tmp/apex-relay-career
+```
+
+Run `./build/headless/apex-relay --benchmark /tmp/foundry-benchmark` for the same calibration used in Settings. The default output is 1920 × 1080. Pass `--size WIDTHxHEIGHT` to measure another resolution or `--windowed` to show the run. The output contains the recommended settings, candidate timings, per-frame CSV and renderer settings.
+
+For four 720p render-profile scenes, run `./build/headless/apex-relay --render-profile /tmp/glassport-profile`. The suite covers bridge sunlight, wet Exchange Avenue at night, lakeside fog, and workshop lighting. Each scene saves a rendered frame and 24 timing samples after warm-up. On a desktop build, add `--windowed` to either command to use the display driver. Frame times include GPU completion and presentation. Pass timings are asynchronous and may refer to an earlier frame.
+
+The engine and its dependencies retain their original licenses. The DejaVu font raster asset is accompanied by `assets/type-license.txt`.
+
+The Nightshift Coil retains its garage slot and its three-dial instrument cluster.

@@ -1,0 +1,42 @@
+#pragma once
+
+#include <frontier/sdl.hpp>
+#include <bit>
+
+// The engine exposes an SDL ABI subset. These are the additional calls used by the game.
+struct SDL_DisplayMode {
+    U32 format;
+    int w,h,refresh_rate;
+    void* driverdata;
+};
+extern "C" {
+int SDL_InitSubSystem(U32 flags);
+char* SDL_GetPrefPath(const char* organization,const char* application);
+int SDL_GetWindowDisplayIndex(SDL_Window*);
+int SDL_GetNumDisplayModes(int);
+int SDL_GetDisplayMode(int display,int index,SDL_DisplayMode*);
+int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode*);
+int SDL_GetCurrentDisplayMode(int display,SDL_DisplayMode*);
+int SDL_GetWindowDisplayMode(SDL_Window*,SDL_DisplayMode*);
+int SDL_SetWindowDisplayMode(SDL_Window*,const SDL_DisplayMode*);
+#ifndef _WIN32
+int SDL_GL_GetSwapInterval();
+#endif
+void SDL_SetWindowResizable(SDL_Window*,int resizable);
+void SDL_SetWindowSize(SDL_Window*,int width,int height);
+int SDL_PushEvent(SDL_Event*);
+void SDL_PumpEvents();
+int SDL_PeepEvents(SDL_Event*,int,int,U32,U32);
+}
+
+namespace relay::sdl {
+inline constexpr U16 audioFloat=std::endian::native==std::endian::little?0x8120:0x9120;
+inline constexpr int allowFrequencyChange=1;
+inline constexpr U8 windowClose=14, displayChanged=18;
+inline constexpr U32 exclusiveFullscreen=1;
+inline constexpr int keyF=9, keyL=15, keyM=16, keyT=23, keyF3=60, keyDelete=76, keypadEnter=88, rightMouse=3;
+inline constexpr int keyH=11,keyX=27,keyZ=29;
+inline constexpr int keyMinus=45, keyEquals=46, keyHome=74, keypadPlus=87;
+inline constexpr U16 shiftMod=0x0003;
+inline constexpr int controllerX=2, controllerBack=4, rightStick=8;
+}

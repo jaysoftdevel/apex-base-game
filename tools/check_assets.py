@@ -1,0 +1,185 @@
+"""Report missing Apex Relay runtime assets."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import wave
+
+
+FACADE_TEXTURES = tuple(f"facade-hd-{style}-{revision}.png"
+                        for style in ("curtain", "brick", "home", "industrial") for revision in range(3))
+FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
+    "blue-steel", "bronze-louvers", "jade-spandrel", "terracotta", "limestone", "glazed-ceramic",
+    "cream-clapboard", "sage-shutters", "lime-arch", "zinc-clerestory", "warehouse", "precast-ribbon",
+))
+IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
+                     "argent-x10", "vesper-r", "emberline-s", "caldera-r")
+VEHICLES = ("daybreak-20", *IMPORTED_VEHICLES)
+GENERATED_VEHICLE_MAPS = {"Black leather grain", "Seat cloth grain", "Soft dash grain", "Tire grain"}
+STARTUP_ART = "startup/night-grid.jpg"
+
+
+def listed_music(path, extension):
+    names = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, sep, title = line.partition("|")
+        if not sep or not title or not re.fullmatch(r"[a-zA-Z0-9._-]+", name) or not name.endswith(extension):
+            raise ValueError(f"Invalid entry in {path}")
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise ValueError(f"Duplicate music entry in {path}")
+    return names
+
+
+def check_music(folder):
+    stations = listed_music(folder / "stations.txt", ".txt")
+    if len(stations) < 5:
+        raise ValueError("Apex Relay requires at least five radio stations")
+    songs = {"menu.ogg"}
+    for station in stations:
+        playlist = listed_music(folder / station, ".ogg")
+        if len(playlist) < 15:
+            raise ValueError(f"{station} requires at least fifteen songs")
+        if songs.intersection(playlist):
+            raise ValueError(f"{station} repeats a song from another station")
+        songs.update(playlist)
+    for song in sorted(songs):
+        with (folder / song).open("rb") as stream:
+            if stream.read(4) != b"OggS":
+                raise ValueError(f"Invalid Ogg music file {folder / song}")
+
+
+def check_vehicle_fleet(folder):
+    expected={f"{name}.glb" for name in VEHICLES}
+    if {path.name for path in folder.glob("*.glb")}!=expected:
+        raise ValueError(f"{folder} must contain exactly the current vehicle lineup")
+    for filename in expected:
+        path=folder/filename
+        with path.open('rb') as stream:
+            header=stream.read(20)
+            if len(header)!=20:
+                raise ValueError(f"Truncated vehicle GLB header {path}")
+            magic,version,size,length,kind=struct.unpack('<4sIII4s',header)
+            if (magic,version,size,kind)!=(b'glTF',2,path.stat().st_size,b'JSON') or not 0<length<8*1024*1024:
+                raise ValueError(f"Invalid vehicle GLB header {path}")
+            doc=json.loads(stream.read(length))
+        imported=path.stem in IMPORTED_VEHICLES
+        for image in doc.get("images", ()):
+            if not imported or image.get("name") not in GENERATED_VEHICLE_MAPS or "uri" in image:
+                raise ValueError(f"{path} contains an unexpected image or decal")
+        names={node.get("name","") for node in doc["nodes"]}
+        for lod in range(3):
+            prefix=f"LOD{lod}/"
+            core={prefix+"body",*(prefix+f"wheel{i}" for i in range(4))}
+            if imported:
+                core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
+                    "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
+                    "signal_rear_neg", "signal_rear_pos"))
+            if not core.issubset(names):
+                raise ValueError(f"{path} has incomplete LOD{lod} geometry")
+        if not any(material["name"]=="Grille inlet" for material in doc["materials"]):
+            raise ValueError(f"{path} has no authored front intake")
+
+
+def require_files(root, paths):
+    missing = [root / name for name in paths if not (root / name).is_file()]
+    if missing:
+        raise ValueError('\n'.join(f'Missing runtime asset {path}' for path in missing))
+
+
+def check_world(assets):
+    require_files(assets, ("glassport/daylight.hdr", "glassport/sunset.hdr"))
+    require_files(assets / "glassport/materials", (*FACADE_TEXTURES, "sign-sheeting.png"))
+
+
+def check_engine_bank(directory):
+    profile=directory/"profile.txt"
+    rows=profile.read_text(encoding="ascii").splitlines()
+    if not rows or rows[0]!="APEX_ENGINE_AUDIO 1":
+        raise ValueError(f"Invalid engine bank {profile}")
+    kinds=set()
+    for row in rows[1:]:
+        if not row or row.startswith("#"):
+            continue
+        category,rpm,name=row.split()
+        if category not in ("both", "pull", "coast") or not 600<=int(rpm)<=10000 or not re.fullmatch(r"[a-z0-9-]+[.]wav",name):
+            raise ValueError(f"Invalid entry in {profile}")
+        with wave.open(str(directory/name),"rb") as sound:
+            if sound.getnchannels()!=1 or sound.getsampwidth()!=2 or sound.getframerate()!=48000 or sound.getnframes()<24000:
+                raise ValueError(f"Invalid engine audio {directory/name}")
+        kinds.add(category)
+    if kinds!={"both","pull","coast"}:
+        raise ValueError(f"Incomplete engine bank {profile}")
+
+
+def check_vehicles(assets):
+    require_files(assets, ("audio/engines/gritline-16/profile.txt",))
+    check_vehicle_fleet(assets / "vehicles")
+    for model in IMPORTED_VEHICLES:
+        check_engine_bank(assets/"audio"/"engines"/model)
+
+
+def check_game(assets):
+    require_files(assets, ("type.rlf", STARTUP_ART))
+    check_music(assets / "audio/music")
+
+
+def check_source(game, component="game"):
+    if component in ("game", "game-assets"):
+        assets = game / "game-assets/assets"
+        check_world(assets)
+        check_game(assets)
+    if component in ("game", "car-assets"):
+        check_vehicles(game / "car-assets/assets")
+
+
+def check_runtime(assets):
+    check_world(assets)
+    check_vehicles(assets)
+    check_game(assets)
+
+
+def prepare_runtime(game, build, configuration, assets):
+    try:
+        check_runtime(assets)
+        return
+    except (OSError, ValueError):
+        check_source(game)
+
+    cache_file = build / "CMakeCache.txt"
+    if not cache_file.is_file():
+        raise ValueError(f"Missing build cache {cache_file}. Build this configuration again to stage runtime assets.")
+    cache = dict(line.split("=", 1) for line in cache_file.read_text(encoding="utf-8").splitlines()
+                 if line.startswith(("CMAKE_COMMAND:INTERNAL=", "CMAKE_HOME_DIRECTORY:INTERNAL=",
+                                     "CMAKE_PROJECT_NAME:STATIC=")))
+    source = cache.get("CMAKE_HOME_DIRECTORY:INTERNAL")
+    if not source or Path(source).resolve() != game.resolve() or cache.get("CMAKE_PROJECT_NAME:STATIC") != "ApexRelay":
+        raise ValueError(f"Build cache {cache_file} does not belong to {game}. Build this configuration again.")
+
+    cmake = os.environ.get("CMAKE") or cache.get("CMAKE_COMMAND:INTERNAL") or "cmake"
+    print("Apex Relay: staging runtime assets from the asset submodules.", flush=True)
+    subprocess.run([cmake, "--build", str(build), "--config", configuration, "--target", "relay-assets"],
+                   check=True)
+    check_runtime(assets)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('assets', type=Path)
+    parser.add_argument('--build-dir', type=Path, help='stage any missing runtime assets from this build')
+    parser.add_argument('--configuration', choices=('Debug', 'Release'), default='Release')
+    options = parser.parse_args()
+    try:
+        if options.build_dir:
+            prepare_runtime(Path(__file__).resolve().parents[1], options.build_dir, options.configuration,
+                            options.assets)
+        else:
+            check_runtime(options.assets)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f'Apex Relay: {error}')

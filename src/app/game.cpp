@@ -1,0 +1,87 @@
+#include "game.hpp"
+#include "city_preload.hpp"
+#include "display.hpp"
+
+#include <iostream>
+
+namespace relay::app {
+
+Game::Game(rf::Platform& platform,gfx::Renderer& renderer,RacingAudio& audio,Interface& ui,
+           std::filesystem::path data,Preferences prefs)
+    : platform_(platform),renderer_(renderer),persistence_(std::move(data)),
+      scene_(renderer,layout_),ui_(ui),audio_(audio),menu_(std::move(prefs.menu)),
+      garageTuning_(prefs.tuning),workshop_(prefs.workshop),body_(prefs.body) {
+    view_=prefs.view;
+    if (!persistence_.empty()) {
+        championship_.load(persistence_/"championship.txt");
+        if (!playableCar(championship_.model)) {
+            championship_.model=productionCar;
+            championship_.tune=garageTuning_[unsigned(productionCar)];
+        }
+        try {
+            records_=RaceRecords::load(persistence_/"race-records.txt");
+        } catch (const std::exception& error) {
+            recordsSaveBlocked_=true;
+            recordsNotice_="Race records could not be read. New times are available for this session.";
+            std::cerr<<"Apex Relay could not load race-records.txt: "<<error.what()<<'\n';
+        }
+        try {
+            if (auto saved=Career::load(persistence_/"career.txt")) {
+                career_=std::move(*saved);
+                careerSaveReady_=true;
+            }
+        } catch (const std::exception& error) {
+            careerSaveBlocked_=true;
+            std::cerr<<"Apex Relay could not load career.txt: "<<error.what()<<'\n';
+        }
+    }
+    refreshSaveActions();
+    menu_.audioAvailable=audio_.available();
+    menu_.radioAvailable=!audio_.radioInfo().station.empty();
+    syncAudioSettings();
+    if (platform_.window) {
+        menu_.fullscreen=fullscreen(platform_);
+        platform_.setVSync(menu_.vsync);
+    }
+    setGraphics();
+}
+Game::~Game() {
+    cityPreload_.reset();
+    effects_.release(renderer_);
+    benchmarkEffects_.release(renderer_);
+}
+
+void Game::syncAudioSettings() {
+    audio_.setMaster(audioGain(menu_.audio.master));
+    if (menu_.audio.radio==0u) radioToastTime_=0.f;
+}
+void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
+    performanceTrace_=trace;
+    loadingScreen_=&loading;
+    interactiveTuning_=true;
+    preloadAfter_=Clock::now()+std::chrono::milliseconds(200);
+    setGraphics();
+}
+void Game::setGraphics() {
+    menu_.preset=matchGraphicsPreset(menu_.graphics,menu_.graphicsTier);
+    auto settings=menu_.graphics.renderer;
+    guardSupersampling_=interactiveTuning_ && menu_.preset==GraphicsPreset::Max && settings.renderScale>1.f;
+    supersampling_.reset(settings.renderScale);
+    if (guardSupersampling_ || performanceTrace_) settings.gpuProfiling=true;
+    renderer_.setSettings(settings);
+    scene_.setGraphics(menu_.graphics);
+    effects_.configure(menu_.graphics.particles,menu_.graphics.decals);
+    benchmarkEffects_.configure(menu_.graphics.particles,menu_.graphics.decals);
+}
+
+void Game::updateSupersampling() {
+    if (!guardSupersampling_) return;
+    const auto& stats=renderer_.statistics();
+    const auto scale=supersampling_.observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds);
+    auto settings=renderer_.settings().requested;
+    if (scale==settings.renderScale) return;
+    settings.renderScale=scale;
+    renderer_.setSettings(settings);
+}
+
+} // namespace relay::app

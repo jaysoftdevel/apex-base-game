@@ -1,0 +1,204 @@
+#include "scene.hpp"
+#include "scene/navigation_art.hpp"
+
+#include <algorithm>
+#include <unordered_set>
+
+namespace relay {
+
+using namespace scene_detail;
+
+namespace {
+Mesh makeTrafficCone() {
+    constexpr float height=TrafficCone::halfHeight*2.f,base=.07f;
+    constexpr Color rubber{.036f,.033f,.034f,1.f},orange{1.f,.23f,.025f,1.f},white{.97f,.96f,.86f,1.f};
+    constexpr std::array heights{base,.29f,.42f,.52f,.59f,height};
+    constexpr std::array colors{orange,white,orange,white,orange};
+    const auto ringPoint=[&](unsigned side,float above) {
+        const float angle=float(side)*2.f*rf::pi/12.f;
+        const float radius=rf::mix(TrafficCone::radius*.91f,.026f,(above-base)/(height-base));
+        return V3{std::cos(angle)*radius,above-TrafficCone::halfHeight,std::sin(angle)*radius};
+    };
+    MeshBuilder mesh;
+    mesh.box(gfx::makeBeveledBox(.11f,1),{0,base*.5f-TrafficCone::halfHeight,0},{.40f,base,.40f},rubber);
+    for (unsigned side=0;side<12u;++side) {
+        for (std::size_t band=0;band<colors.size();++band) {
+            const auto first=ringPoint(side,heights[band]),next=ringPoint(side+1u,heights[band]);
+            mesh.quad(first,ringPoint(side,heights[band+1u]),ringPoint(side+1u,heights[band+1u]),next,
+                colors[band],{first.x+next.x,.022f,first.z+next.z});
+        }
+        mesh.triangle({0,TrafficCone::halfHeight,0},ringPoint(side,height),ringPoint(side+1u,height),orange,{0,1,0});
+    }
+    return std::move(mesh.vertices);
+}
+}
+
+Scene::Scene(gfx::Renderer& renderer,const OpenWorld& map)
+    : renderer_(renderer),map_(map),drivers_(renderer) {
+    garage_=buildGarage(renderer_);
+    garage_.indexBatches();
+    markerMesh_=renderer_.createMesh(gfx::makeBeveledBox(.07f,1));
+    trafficConeMesh_=renderer_.createMesh(makeTrafficCone());
+    const auto annulus=[](std::span<const std::pair<float,float>> stops) {
+        MeshBuilder mesh;
+        constexpr unsigned steps=64;
+        for (unsigned i=0;i<steps;++i) for (std::size_t j=1;j<stops.size();++j) {
+            const auto vertex=[&](unsigned step,std::size_t stop) {
+                const float angle=float(step)*2.f*rf::pi/float(steps);
+                const auto [radius,opacity]=stops[stop];
+                return gfx::Vertex{{radius*std::cos(angle),0,radius*std::sin(angle)},{0,1,0},{1,1,1,opacity},0,0};
+            };
+            mesh.smoothQuad(vertex(i,j-1),vertex(i+1,j-1),vertex(i+1,j),vertex(i,j));
+        }
+        return mesh.vertices;
+    };
+    constexpr float radius=FuelSite::padRadius;
+    constexpr std::array<std::pair<float,float>,2> rim{{{radius-.074f,1.f},{radius,1.f}}};
+    constexpr std::array<std::pair<float,float>,5> glow{{{radius-.62f,0.f},{radius-.19f,.23f},
+        {radius-.04f,.43f},{radius+.17f,.18f},{radius+.49f,0.f}}};
+    fuelPad_=renderer_.createMesh(annulus(rim));
+    fuelHalo_=renderer_.createMesh(annulus(glow));
+    signalLens_=renderer_.createMesh(gfx::makeCylinder(16));
+    pedestrianBody_=renderer_.createMesh(gfx::makeBeveledBox(.17f,2));
+    pedestrianHead_=renderer_.createMesh(gfx::makeSphere(12,8));
+    navigationMesh_=guideMesh(renderer_,Navigation::projectionRange);
+    navigationInk_=guideInk(renderer_);
+    raceLineMesh_=guideMesh(renderer_,RacingLine::displayRange);
+    raceLineInk_=racingLineInk(renderer_);
+    raceLineMeshData_.vertices.reserve(270);
+}
+VehicleArt& Scene::vehicleArt(CarClass model) {
+    auto& art=vehicles_.at(unsigned(model));
+    if (!art) art=std::make_unique<VehicleArt>(renderer_,model);
+    return *art;
+}
+void Scene::prepareDrivingVehicles(const Race& race) {
+    if (!race.racers.empty()) vehicleArt(race.racers.front().vehicle.model).preloadParked(0.f,options_.geometry);
+    if (race.openWorld() && !trafficPrepared_) {
+        AmbientTraffic::prepareNetwork();
+        trafficPrepared_=true;
+    }
+}
+void Scene::releaseWorldArt(const WorldArt& world) {
+        std::unordered_set<unsigned> meshes, textures;
+        for (const auto material:world.virtualMaterials) renderer_.destroyVirtualTexture(material);
+        for (const auto mesh:world.preparedMeshes)
+            if (mesh.value && meshes.insert(mesh.value).second) renderer_.destroyMesh(mesh);
+        for (const auto texture:world.preparedTextures) {
+            textures.insert(texture.value);
+            renderer_.destroyTexture(texture);
+        }
+        for (const auto& part:world.batches) {
+            for (const auto mesh:{part.mesh,part.coarse})
+                if (mesh.value && meshes.insert(mesh.value).second) renderer_.destroyMesh(mesh);
+            for (const auto texture:{part.material.albedoTexture,part.material.normalTexture,
+                                      part.material.ormTexture,part.material.emissiveTexture})
+                if (texture.value && textures.insert(texture.value).second) renderer_.destroyTexture(texture);
+        }
+        if (world.environment.image.value) renderer_.destroyEnvironment(world.environment.image);
+        if (world.sunset.value) renderer_.destroyEnvironment(world.sunset);
+}
+Scene::~Scene() {
+    if (markerMesh_.value) renderer_.destroyMesh(markerMesh_);
+    renderer_.destroyMesh(trafficConeMesh_);
+    for (const auto& event:eventMarkers_) {
+        if (event.ring.value) renderer_.destroyMesh(event.ring);
+        if (event.halo.value) renderer_.destroyMesh(event.halo);
+    }
+    renderer_.destroyMesh(fuelPad_);
+    renderer_.destroyMesh(fuelHalo_);
+    if (signalLens_.value) renderer_.destroyMesh(signalLens_);
+    renderer_.destroyMesh(pedestrianBody_);
+    renderer_.destroyMesh(pedestrianHead_);
+    renderer_.destroyMesh(raceLineMesh_);
+    renderer_.destroyTexture(raceLineInk_);
+    renderer_.destroyMesh(navigationMesh_);
+    renderer_.destroyTexture(navigationInk_);
+    releaseWorldArt(garage_);
+    for (const auto& room:workshopRooms_) if (room) releaseWorldArt(*room);
+    for (const auto& room:siteRooms_) if (room) releaseWorldArt(*room);
+    for (const auto& room:dealerRooms_) if (room) releaseWorldArt(*room);
+    if (city_) {
+        renderer_.setReflectionGeometry({});
+        releaseWorldArt(*city_);
+    }
+}
+void Scene::prepare(const LoadingProgress& loading,std::optional<V3> start,
+                    std::unique_ptr<CityBuild> preloaded,V3 preloadOrigin) {
+    if (!city_) {
+        const auto origin=start.value_or(map_.event(Venue::River).position);
+        LoadingProgress sceneryProgress;
+        if (loading) sceneryProgress=[&](std::string_view phase,float completion) {
+            if (completion<1.f) loading(phase,completion*.96f);
+        };
+        if (preloaded) {
+            cityBuild_=std::move(preloaded);
+            if (rf::flatDistance(origin,preloadOrigin)>.01f) {
+                LoadingProgress districtProgress;
+                if (loading) districtProgress=[&](std::string_view phase,float completion) {
+                    if (completion<1.f) loading(phase,.90f+.06f*completion);
+                };
+                cityBuild_->warm(origin,173.f,districtProgress);
+            }
+        } else cityBuild_=std::make_unique<CityBuild>(renderer_,map_,origin,sceneryProgress);
+        city_=&cityBuild_->world();
+        cityStreamEye_=cityStreamAhead_=origin;
+        cityStreamDelay_=.15f;
+        cityViewNeedsPrime_=true;
+        if (loading) loading("Preparing city reflections",.96f);
+        renderer_.setReflectionGeometry(city_->reflectionBoxes);
+        if (loading) loading("Preparing race markers",.98f);
+        const auto ring=[&](V3 center,std::span<const std::pair<float,float>> profile) {
+            MeshBuilder strip;
+            constexpr unsigned steps=64;
+            const auto vertex=[&](unsigned step,std::size_t edge) {
+                const auto [radius,alpha]=profile[edge];
+                const float angle=2.f*rf::pi*float(step%steps)/steps;
+                auto p=center+V3{radius*std::cos(angle),0,radius*std::sin(angle)};
+                p.y=cityCameraSurface(p)+.074f;
+                return gfx::Vertex{p,{0,1,0},{1,1,1,alpha},0,0};
+            };
+            for (unsigned i=0;i<steps;++i) for (std::size_t j=1;j<profile.size();++j)
+                strip.smoothQuad(vertex(i,j-1),vertex(i+1,j-1),vertex(i+1,j),vertex(i,j));
+            return renderer_.createMesh(strip.vertices);
+        };
+        constexpr std::array<std::pair<float,float>,2> core{{{5.06f,1.f},{5.26f,1.f}}};
+        constexpr std::array<std::pair<float,float>,5> glow{{{4.38f,0.f},{4.97f,.38f},{5.16f,.84f},{5.41f,.42f},{6.09f,0.f}}};
+        for (const auto& event:map_.events())
+            eventMarkers_[unsigned(event.venue)]={ring(event.position,core),ring(event.position,glow)};
+    }
+}
+
+void Scene::warmCity(V3 center,float radius,const LoadingProgress& loading) {
+    if (!cityBuild_) return;
+    cityBuild_->warm(center,radius,loading);
+    cityViewNeedsPrime_=true;
+}
+
+void Scene::streamCity(float dt) {
+    if (!cityBuild_ || !cityBuild_->pendingClusters()) return;
+    cityStreamDelay_-=std::clamp(dt,0.f,.10f);
+    if (cityStreamDelay_>0.f) return;
+    // Keep making progress on slower machines, with a larger gap between slices.
+    cityStreamDelay_=dt>1.f/45.f?.055f:0.f;
+    const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(1):
+        std::span<const V3>(&cityStreamAhead_,1);
+    cityBuild_->advance(cityStreamEye_,ahead);
+}
+
+void Scene::cameraCut() {
+    orbit_={};
+    garagePreviewModel_.reset();
+    resetCameraTracking();
+}
+void Scene::resetCameraTracking() {
+    cut_=true;
+    boostView_=0.f;
+    nitrousView_=nitrousLag_=nitrousPhase_=0.f;
+    focusDistance_=0.f;
+    cameraClearance_=1.f;
+    roadReadAhead_={};
+    renderer_.resetHistory(false);
+}
+
+} // namespace relay

@@ -1,0 +1,151 @@
+#pragma once
+
+#include "race.hpp"
+
+#include "scene.hpp"
+#include "race_records.hpp"
+#include "units.hpp"
+#include <algorithm>
+#include <filesystem>
+
+namespace relay {
+struct BenchmarkReadout;
+enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics, GraphicsTest,
+    Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop };
+constexpr float audioGain(unsigned level) { return float(std::min(level,10u))*.1f; }
+struct AudioLevels {
+    unsigned master=8,game=10,radio=10;
+    bool operator==(const AudioLevels&) const=default;
+};
+enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
+    TitleLoad, TitleCareer, TitleBenchmark, TitleExit };
+enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsFps, SettingsBack };
+enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack };
+enum PaintRow { PaintSelect, PaintApply, PaintBack };
+struct MenuState {
+    CarClass model=productionCar;
+    Tune tune{};
+    Venue venue=Venue::River;
+    bool fullscreen=true, vsync=true, showFps=true, tournamentRace{}, worldReturn{}, audioAvailable=true;
+    bool driveInGarage{};
+    bool careerMode{};
+    bool canContinue{},hasManualSave{};
+    bool radioOn=true,radioAvailable=true;
+    DriverSkill difficulty=DriverSkill::Skilled;
+    RacePayout payout{};
+    uint64_t careerFunds{};
+    AudioLevels audio;
+    UnitSystem units=UnitSystem::Metric;
+    bool automaticTransmission=true;
+    uint64_t shopSpend{};
+    GraphicsPreset preset=GraphicsPreset::Performance;
+    PerformanceTier graphicsTier=PerformanceTier::Compatible;
+    GraphicsOptions graphics=relay::graphics(preset);
+    DisplaySize resolution{}, selectedResolution{};
+    std::string status;
+    std::vector<std::string> benchmark;
+};
+struct UiInput {
+    float x{}, y{};
+    int navigate{}, adjust{}, tab{};
+    bool moved{}, click{}, accept{}, back{}, clearWaypoint{};
+    float mapPanX{},mapPanY{};
+    int mapZoom{};
+    bool zoomAtCursor{},centerMap{},fastTravel{};
+};
+struct Choice { int row=-1, direction=1, tab=-1, finish=-1; };
+struct TuningState {
+    int part{};
+    UpgradeTier tier{};
+};
+struct TuningDisplay {
+    Choice action;
+    int part{};
+    UpgradeTier tier{};
+    bool applyHovered{};
+};
+struct MapChoice {
+    std::optional<Waypoint> waypoint;
+    std::optional<Venue> fastTravel;
+    bool clear{};
+};
+struct MapView {
+    static constexpr float left=48.f,top=124.f,width=768.f,height=522.f;
+    static bool contains(float x,float y,float inset=0.f) {
+        return x>=left+inset && x<left+width-inset && y>=top+inset && y<top+height-inset;
+    }
+    V3 center{};
+    float zoom=1.f;
+    int listOffset{};
+    bool ready{},matchingEventsOnly{};
+};
+
+class Interface {
+public:
+    Interface(gfx::Renderer&,const std::filesystem::path& assets);
+    ~Interface();
+    Choice menu(Screen,const MenuState&,const Championship&,const Race*,const UiInput&,int& focus,
+        const EventLeaderboard* records=nullptr,const RecordedRun* result=nullptr,std::string_view recordsStatus={});
+    static TuningDisplay tuningInput(const MenuState&,const WorkshopProgress&,const UiInput&,TuningState&,bool rotating);
+    void tuning(const MenuState&,const WorkshopProgress&,const TuningDisplay&,const UiInput&);
+    Choice graphicsMenu(const MenuState&,const UiInput&,int& focus);
+    Choice dealer(const GarageSite&,CarClass,const Tune&,const Career*,unsigned index,unsigned count,
+                  std::string_view status,const UiInput&,int& focus);
+    void graphicsTest(std::string_view condition,float progress);
+    void openingTitles(float seconds,float reveal,float fade,bool showSkip);
+    void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);
+    Choice career(const Career&,std::string_view status,const UiInput&,int& focus);
+    Choice repairs(CarClass,const OwnedCar&,const Career*,bool towing,std::string_view location,std::string_view status,
+        const UiInput&,int& focus);
+    Choice paintShop(const MenuState&,unsigned installed,unsigned preview,const UiInput&,int& focus);
+    Choice careerEvent(const Career&,const Track&,RaceRules,std::string_view status,const UiInput&,int& focus);
+    void fps(double framesPerSecond,bool racing);
+    void screenshotToast(float opacity);
+    void radioToast(std::string_view station,std::string_view track,float opacity);
+    void setUnits(UnitSystem units) { units_=units; }
+    MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
+                      const UiInput&,int& focus,MapView&,std::span<const MapBuilding> buildings,
+                      std::span<const MapRecreation> recreation,PerformanceClass carClass);
+    void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,PerformanceClass carClass,std::string_view message={},
+                 const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
+                 float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f,bool matchingEventsOnly=false);
+private:
+    enum Face { Regular, Display, Mono };
+    struct Glyph {
+        int width{},height{},x{},y{};
+        float advance{};
+        gfx::ImageRegion region;
+        std::vector<unsigned char> data;
+    };
+    struct Font { std::array<Glyph,95> glyphs; int size{},line{}; };
+    struct Button { std::string name,value; bool adjust{}, enabled=true; };
+    struct Rect { float x,y,w,h; };
+    void label(std::string_view text,float x,float y,float size,Color color,Face face=Regular);
+    void mono(std::string_view text,float x,float y,float size,Color color);
+    void right(std::string_view text,float x,float y,float size,Color color,Face face=Regular);
+    float measure(std::string_view text,float size,Face face) const;
+    const Glyph& glyph(Face face,char c) const;
+    void panel(Rect,Color background,Color accent);
+    void partCard(Rect,std::string_view name,std::string_view status,
+                  std::string_view price,Color accent,bool selected,bool fitted,bool ready);
+    bool settingArrow(Rect,const UiInput&,int direction,bool enabled);
+    Choice buttons(std::span<const Button>,Rect,float step,const UiInput&,int& focus);
+    void map(const Track&,Rect,Color,const Race* race=nullptr);
+    void header(std::string_view eyebrow,std::string_view heading);
+    void standings(const Championship&,float x,float y,float width);
+    void recordSummary(Rect,const EventLeaderboard*,const RecordedRun* result=nullptr);
+    void liveryTag(CarClass,float x,float y);
+    void footer(std::string_view);
+    gfx::Renderer& renderer_;
+    std::array<Font,3> fonts_{};
+    gfx::TextureId fontAtlas_{};
+    bool usableFont_{};
+    UnitSystem units_=UnitSystem::Metric;
+    float minimapRange_{};
+    const Race* minimapRace_{};
+    std::span<const MapBuilding> minimapBuildingSource_;
+    std::vector<std::size_t> minimapBuildings_;
+    V3 minimapBuildingCenter_{};
+    float minimapBuildingRange_{};
+};
+}
