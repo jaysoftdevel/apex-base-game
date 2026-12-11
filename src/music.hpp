@@ -19,8 +19,9 @@ public:
     MusicPlayer(const MusicPlayer&)=delete;
     MusicPlayer& operator=(const MusicPlayer&)=delete;
 
-    void select(MusicProgram program,float volume);
+    void select(MusicProgram program,float volume,bool muted=false);
     RadioInfo radioInfo() const;
+    RadioInfo nowPlaying() const;
     RadioInfo nextTrack();
     RadioInfo nextStation();
     void mix(std::span<float> stereo) noexcept;

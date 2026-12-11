@@ -34,8 +34,9 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
     camera.optics=lens;
 }
 
-void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,const gfx::Environment& environment,V3 pivot,
+void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Environment environment,V3 pivot,
                               CarClass model,const VehicleLook& look,float rideOffset) {
+    environment.contactShadows=false;
     auto& art=vehicleArt(model);
     const float distance=rf::distance(camera.position,pivot);
     if (garagePreviewModel_!=model || garagePreviewRoom_!=&room || garagePreviewDetail_!=options_.geometry) {
@@ -53,6 +54,18 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,const gfx
     renderer_.begin(camera,environment);
     drawWorld(room,camera,environment.atmosphere.time,pivot);
     art.park(distance,look,rideOffset,options_.geometry);
+}
+
+void Scene::PreviewFraming::apply(const OrbitInput& input,V3& eye,V3& target) {
+    distance=std::clamp(distance*std::pow(.87f,std::clamp(input.zoom,-8.f,8.f)),.59f,1.32f);
+    x=std::clamp(x-input.panX*.0075f*distance,-1.55f,1.55f);
+    y=std::clamp(y+input.panY*.0075f*distance,-.65f,.85f);
+    const V3 direction=rf::normalized(target-eye);
+    const V3 right=rf::normalized(rf::cross(direction,{0,1,0}));
+    const V3 up=rf::cross(right,direction);
+    const V3 displacement=right*x+up*y;
+    eye=target+(eye-target)*distance+displacement;
+    target+=displacement;
 }
 
 gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& input,float dt,
@@ -81,9 +94,10 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
             target=rf::mix(target,orbitTarget,titleOrbit_.amount());
         }
     }
+    if (title || centered) (title?titleFraming_:garageFraming_).apply(input,eye,target);
     eye.y=std::max(eye.y,garageCameraMinimum);
     gfx::Camera camera{eye,rf::normalized(target-eye),showroom?41.5f:centered?38.5f:title?35.3f:33.8f,.055f,std::nullopt};
-    applyLens(camera,Shot::Garage,dt,rf::distance(eye,target));
+    applyLens(camera,Shot::Garage,dt,rf::dot(pivot-eye,camera.direction));
     WorldArt* room=&garage_;
     const auto role=workshop.value_or(WorkshopRoom::Performance);
     if (showroom) {

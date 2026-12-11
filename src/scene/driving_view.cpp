@@ -318,13 +318,13 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         auto& art=i?vehicleArt(vehicle.model):playerArt;
         const auto id=(1ull<<46)+i*256u;
         look.indicators=i==0 && distance<64.f?race.litIndicators():0u;
-        art.draw(pose,look,wheels,distance,id,i==0,options_.geometry);
+        const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry);
         const auto driverView=i?DriverView::Exterior:
             cockpit && !filmCamera?DriverView::Cockpit:DriverView::PlayerExterior;
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,
             i!=0u || !race.freeDrive(),driverView);
-        drawCarLights(art,pose,distance,headlight,vehicle.brake,vehicle.damage,i==0,lighting,i,vehicle.gear<0);
-        drawIndicators(art,pose,distance,vehicle.damage,look.indicators,id,i,i==0);
+        drawCarLights(art,lod,pose,distance,headlight,vehicle.brake,vehicle.damage,i==0,lighting,i,vehicle.gear<0);
+        drawIndicators(art,lod,pose,distance,vehicle.damage,look.indicators,i,i==0);
     }
     for (const auto& traffic:race.traffic()) {
         const auto& vehicle=traffic.vehicle;
@@ -341,12 +341,12 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (traffic.turnSignal && distance<64.f &&
             std::fmod(weather.seconds*1.35+double(traffic.id%7u)*.061,1.)<.48)
             look.indicators=1u<<unsigned(traffic.turnSignal<0);
-        art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry);
+        const auto lod=art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry);
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,false);
         const auto lightIndex=fieldSize+traffic.id;
         if (distance<42.f && (lighting.beamPower>.16f || vehicle.brake>.045f || vehicle.gear<0))
-            drawCarLights(art,pose,distance,headlight,vehicle.brake,vehicle.damage,false,lighting,lightIndex,vehicle.gear<0);
-        drawIndicators(art,pose,distance,vehicle.damage,look.indicators,id,lightIndex,false);
+            drawCarLights(art,lod,pose,distance,headlight,vehicle.brake,vehicle.damage,false,lighting,lightIndex,vehicle.gear<0);
+        drawIndicators(art,lod,pose,distance,vehicle.damage,look.indicators,lightIndex,false);
     }
     gfx::Material coneMaterial;
     coneMaterial.roughness=.54f;

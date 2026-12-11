@@ -60,8 +60,6 @@ public:
         const BenchmarkUsage&);
     static void profileCsvHeader(std::ostream&);
     static void profileCsvFrame(std::ostream&,std::string_view scene,unsigned frame,double seconds,const gfx::Statistics&);
-    static void summaryHeader(std::ostream&);
-    void csvSummary(std::ostream&) const;
 
 private:
     std::vector<double> frameTimes_;
@@ -83,11 +81,10 @@ private:
 
 class BenchmarkReport {
 public:
-    BenchmarkReport(const std::filesystem::path&,std::string_view version,const rf::GraphicsDriver&,
-        DisplaySize,PerformanceTier);
+    BenchmarkReport(const std::filesystem::path&,DisplaySize,PerformanceTier);
     void sample(double seconds,const gfx::Statistics&,const BenchmarkUsage& usage={});
-    void savePass(gfx::FramePixels pixels);
-    void close(std::string_view outcome);
+    void savePass();
+    void close();
     unsigned completed() const { return completed_; }
     const std::filesystem::path& directory() const { return directory_; }
     BenchmarkSampling sampling() const { return sampling_; }
@@ -96,9 +93,10 @@ public:
 private:
     void check() const;
     std::filesystem::path directory_;
-    std::ofstream run_,summary_,frames_;
+    std::ofstream summary_;
     BenchmarkSamples samples_;
     BenchmarkSampling sampling_;
+    DisplaySize output_;
     unsigned completed_{};
 };
 

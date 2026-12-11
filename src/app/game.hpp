@@ -43,6 +43,7 @@ public:
     void captureRenderProfile(const std::filesystem::path& out);
     void captureWorkshop(const std::filesystem::path& out);
     void captureCar(const std::filesystem::path& out, CarClass model);
+    void captureFleet(const std::filesystem::path& out);
     void captureCareer(const std::filesystem::path& out);
     void verifySession();
     void verifyCityUpdate(const std::filesystem::path&);

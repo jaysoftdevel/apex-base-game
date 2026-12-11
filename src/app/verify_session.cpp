@@ -14,8 +14,55 @@ void Game::verifySession() {
     constexpr auto selected=productionCar;
     require(menu_.model==selected,"The default model was not the Daybreak 20");
     constexpr auto chargerIndex=unsigned(UpgradePart::Supercharger);
+    Controls mouse(platform_);
+    SDL_Event wheel{};
+    wheel.wheel.type=vl::sdl::mouseWheel;
+    wheel.wheel.y=2;
+    require(SDL_PushEvent(&wheel)==1,"Could not submit the preview scroll");
+    const auto scroll=mouse.poll(canOrbit(),false,false);
+    require(scroll.orbit.zoom==2.f && !scroll.ui.mapZoom,"Scrolling the title did not zoom its camera");
+    const auto titleStart=render(1.f/60.f,{},false);
+    const auto titleZoom=render(1.f/60.f,scroll,false);
+    require(rf::distance(titleStart.position,titleZoom.position)>1.f,"The title camera did not move on scroll");
     act({TitleGarage});
+    const auto garageStart=render(1.f/60.f,{},false);
+    const auto garageZoom=render(1.f/60.f,scroll,false);
+    require(rf::distance(garageStart.position,garageZoom.position)>1.f,"The garage camera did not zoom");
+    SDL_Event button{};
+    button.button.type=vl::sdl::mouseDown;
+    button.button.button=sdl::rightMouse;
+    require(SDL_PushEvent(&button)==1,"Could not start the right-button camera pan");
+    require(mouse.poll(canOrbit(),false,false).orbit.panning,"Right drag did not start panning");
+    SDL_Event motion{};
+    motion.motion.type=vl::sdl::mouseMotion;
+    motion.motion.xrel=48;
+    require(SDL_PushEvent(&motion)==1,"Could not submit right-button motion");
+    const auto drag=mouse.poll(canOrbit(),false,false);
+    require(drag.orbit.panning && drag.orbit.panX>0.f && !drag.orbit.dragging && !drag.ui.clearWaypoint,
+        "Panning the garage camera leaked to map or orbit input");
+    const auto garagePan=render(1.f/60.f,drag,false);
+    require(rf::distance(garagePan.position,garageZoom.position)>.18f &&
+        rf::dot(garagePan.direction,garageZoom.direction)>.999f,"Right drag did not translate the garage camera");
+    button.button.type=vl::sdl::mouseUp;
+    require(SDL_PushEvent(&button)==1,"Could not release the right button");
+    require(!mouse.poll(canOrbit(),false,false).orbit.panning,"The preview kept panning after release");
     act({GarageEngineMap});
+    act({GarageModel});
+    require(menu_.model==selected,"The normal garage changed model through the developer control");
+    menu_.developmentGarage=true;
+    for (std::size_t i=1;i<=playableCars.size();++i) {
+        act({GarageModel});
+        require(menu_.model==playableCars[i%playableCars.size()],"The developer garage did not cycle its whole fleet");
+    }
+    require(menu_.tune.power==1u,"Selecting other models discarded their saved tuning");
+    act({GarageModel,-1});
+    require(menu_.model==playableCars.back(),"The developer garage did not wrap backwards");
+    act({GarageModel});
+    menu_.driveInGarage=true;
+    act({GarageModel});
+    require(menu_.model==selected,"A drive-in workshop changed the vehicle model");
+    menu_.driveInGarage=false;
+    menu_.developmentGarage=false;
     act({GaragePaint});
     require(screen_==Screen::PaintShop,"The garage did not open the paint studio");
     act({PaintSelect});
@@ -31,13 +78,12 @@ void Game::verifySession() {
         const auto track=audio_.radioInfo();
         require(menu_.radioOn && menu_.radioAvailable && !track.track.empty(),
             "The workshop did not have an active radio catalogue");
-        Controls keyboard(platform_);
         const auto nextKey=[&](bool mapOpen) {
             SDL_Event input{};
             input.key.type=vl::sdl::keyDown;
             input.key.keysym={sdl::keypadPlus,'+',0,0};
             require(SDL_PushEvent(&input)==1,"Could not submit the workshop song shortcut");
-            return keyboard.poll(false,false,mapOpen);
+            return mouse.poll(canOrbit(),false,mapOpen);
         };
         const auto music=nextKey(false);
         require(music.radioNext,"Keypad Plus did not request the next workshop track");
@@ -47,6 +93,23 @@ void Game::verifySession() {
             radioToast_.track==next.track,"The workshop did not play and identify the next song");
         const auto mapZoom=nextKey(true);
         require(mapZoom.ui.mapZoom==1 && !mapZoom.radioNext,"The music shortcut consumed map zoom");
+        SDL_Event dash{};
+        dash.key.type=vl::sdl::keyDown;
+        dash.key.keysym={56,'-',0,0}; // German ISO dash, regardless of the US scancode name.
+        SDL_Event dashText{};
+        dashText.text.type=vl::sdl::textInput;
+        dashText.text.text[0]='-';
+        const auto muteKey=[&](bool mapOpen) {
+            require(SDL_PushEvent(&dash)==1 && SDL_PushEvent(&dashText)==1,"Could not submit German dash");
+            return mouse.poll(canOrbit(),false,mapOpen);
+        };
+        updateMusic(muteKey(false));
+        require(menu_.radioMuted && menu_.radioOn && loadPreferences(persistence_).menu.radioMuted &&
+            audio_.radioInfo().track==next.track,"Radio mute did not preserve the playing track and power");
+        updateMusic(muteKey(false));
+        require(!menu_.radioMuted && !loadPreferences(persistence_).menu.radioMuted,"Radio unmute was not saved");
+        const auto mapDash=muteKey(true);
+        require(mapDash.ui.mapZoom==-1 && !mapDash.radioMute,"Dash toggled radio mute on the map");
         const auto volume=menu_.audio.radio;
         menu_.audio.radio=0u;
         syncAudioSettings();
@@ -78,6 +141,8 @@ void Game::verifySession() {
     require(rf::distance(driver.position,car.state.position)<1.1f &&
         rf::dot(driver.direction,rf::transformVector(car.pose(1.f),{0,0,1}))>.94f,
         "The Daybreak 20 cockpit camera missed the driver's seat");
+    require(driver.farPlane==2.f*renderer_.settings().effective.viewDistance,
+        "The open-world camera does not reach the doubled building distance");
     view_=previousView;
     scene_.cameraCut();
     car.fuel=car.spec().tank*.31f;

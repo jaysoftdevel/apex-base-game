@@ -20,7 +20,7 @@ struct AudioLevels {
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
     TitleLoad, TitleCareer, TitleBenchmark, TitleExit };
 enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsFps, SettingsBack };
-enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack };
+enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack };
 struct MenuState {
     CarClass model=productionCar;
@@ -28,9 +28,9 @@ struct MenuState {
     Venue venue=Venue::River;
     bool fullscreen=true, vsync=true, showFps=true, tournamentRace{}, worldReturn{}, audioAvailable=true;
     bool driveInGarage{};
-    bool careerMode{};
+    bool careerMode{},developmentGarage{};
     bool canContinue{},hasManualSave{};
-    bool radioOn=true,radioAvailable=true;
+    bool radioOn=true,radioAvailable=true,radioMuted{};
     DriverSkill difficulty=DriverSkill::Skilled;
     RacePayout payout{};
     uint64_t careerFunds{};
@@ -44,6 +44,7 @@ struct MenuState {
     DisplaySize resolution{}, selectedResolution{};
     std::string status;
     std::vector<std::string> benchmark;
+    bool carModelSelection() const { return developmentGarage && !driveInGarage && !careerMode; }
 };
 struct UiInput {
     float x{}, y{};
@@ -102,6 +103,7 @@ public:
     void fps(double framesPerSecond,bool racing);
     void screenshotToast(float opacity);
     void radioToast(std::string_view station,std::string_view track,float opacity);
+    void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,float elapsed);
     void setUnits(UnitSystem units) { units_=units; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,std::span<const MapBuilding> buildings,
@@ -140,6 +142,8 @@ private:
     std::array<Font,3> fonts_{};
     gfx::TextureId fontAtlas_{};
     bool usableFont_{};
+    std::string radioDisplayTrack_;
+    float radioDisplayBegan_{};
     UnitSystem units_=UnitSystem::Metric;
     float minimapRange_{};
     const Race* minimapRace_{};

@@ -64,15 +64,15 @@ private:
     CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
-    void drawCarLights(const VehicleArt&,const Mat4&,float distance,float headlight,float brake,const Damage&,
+    void drawCarLights(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,float brake,const Damage&,
                        bool primary,const CityLighting&,unsigned carIndex,bool reversing=false);
-    void drawIndicators(const VehicleArt&,const Mat4&,float distance,const Damage&,unsigned indicators,
-                        uint64_t objectId,unsigned carIndex,bool primary);
+    void drawIndicators(const VehicleArt&,unsigned lod,const Mat4&,float distance,const Damage&,unsigned indicators,
+                        unsigned carIndex,bool primary);
     void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
     void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
     void drawRoute(const Race&,const gfx::Camera&);
     void drawNavigation(const Navigation&);
-    void drawGarageVehicle(WorldArt&,const gfx::Camera&,const gfx::Environment&,V3 pivot,CarClass,
+    void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
                            const VehicleLook&,float rideOffset);
     gfx::Renderer& renderer_;
     const OpenWorld& map_;
@@ -128,6 +128,10 @@ private:
     float nitrousView_{},nitrousLag_{},nitrousPhase_{};
     scene_detail::WindshieldWeather windshieldWeather_;
     float garageYaw_{},garagePitch_{};
+    struct PreviewFraming {
+        float distance=1.f,x{},y{};
+        void apply(const OrbitInput&,V3& eye,V3& target);
+    } titleFraming_,garageFraming_;
     CameraOrbit orbit_,titleOrbit_;
     bool cut_=true,frontView_{},cockpitOrbit_{};
 };

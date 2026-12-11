@@ -25,8 +25,9 @@ public:
     void cue(bool start);
     void setMaster(float gain) noexcept;
     void prepareGameplay();
-    void setMusic(MusicProgram program,float volume);
+    void setMusic(MusicProgram program,float volume,bool muted=false);
     RadioInfo radioInfo() const;
+    RadioInfo radioNowPlaying() const;
     RadioInfo nextRadioTrack();
     RadioInfo nextRadioStation();
 private:

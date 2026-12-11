@@ -6,6 +6,8 @@ namespace relay {
 struct OrbitInput {
     float horizontal{}, vertical{};
     bool dragging{};
+    float panX{}, panY{}, zoom{};
+    bool panning{};
 };
 
 class CameraOrbit {

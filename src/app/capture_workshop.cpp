@@ -95,6 +95,47 @@ void Game::captureCar(const std::filesystem::path& out,CarClass model) {
     std::cout<<spec.name<<" garage, streamed detail levels, driving model and cockpit verified\n";
 }
 
+void Game::captureFleet(const std::filesystem::path& out) {
+    std::filesystem::create_directories(out);
+    auto high=graphics(GraphicsPreset::High);
+    renderer_.setSettings(high.renderer);
+    scene_.setGraphics(high);
+    constexpr std::array angles{
+        std::pair{"front",V3{-3.95f,1.90f,4.27f}},std::pair{"rear",V3{-3.95f,1.96f,-4.27f}},
+        std::pair{"profile",V3{-5.88f,1.42f,0.f}}};
+    for (const auto model:playableCars) {
+        const auto& spec=carSpec(model);
+        const auto& art=scene_.vehicleArt(model);
+        const std::string name(vehicleAssetStem(model));
+        for (const auto kind:{VehicleLampKind::Head,VehicleLampKind::Tail,VehicleLampKind::Reverse,
+                             VehicleLampKind::FrontSignal,VehicleLampKind::RearSignal}) {
+            const float end=(kind==VehicleLampKind::Head || kind==VehicleLampKind::FrontSignal)?1.f:-1.f;
+            for (unsigned lod=0;lod<vehicleMeshLods;++lod) for (unsigned side=0;side<2;++side) {
+                const auto& mount=art.lamp(kind,side,lod);
+                const auto p=mount.position+V3{0,spec.ride,spec.massCenter()};
+                if (std::abs(p.x)>spec.width*.58f || p.y<.15f || p.y>.83f*spec.height ||
+                    p.z*end<spec.length*.22f || p.z*end>spec.length*.57f)
+                    throw std::runtime_error(name+" has an optic outside its fascia at LOD "+
+                        std::to_string(lod)+", lamp "+std::to_string(unsigned(kind))+", side "+std::to_string(side));
+            }
+        }
+        const V3 target{0,spec.height*.47f,0};
+        for (const auto& [label,view]:angles) {
+            const V3 eye=view*(spec.length/4.55f);
+            const gfx::Camera camera{eye,rf::normalized(target-eye),44.f,.065f,std::nullopt};
+            scene_.cameraCut();
+            for (unsigned frame=0;frame<2;++frame) {
+                scene_.previewGarage(camera,target,0.f,1.f/60.f,model,WorkshopRoom::Performance,1.f);
+                renderer_.end();
+            }
+            renderer_.validateFrame();
+            renderer_.check();
+            renderer_.screenshot(out/(name+"-"+label+".ppm"));
+        }
+        std::cout<<spec.name<<" close-up geometry and fitted light mounts at all three LODs verified\n";
+    }
+}
+
 void Game::captureCareer(const std::filesystem::path& out) {
     std::filesystem::create_directories(out);
     const auto capture=[&](std::string_view name) {

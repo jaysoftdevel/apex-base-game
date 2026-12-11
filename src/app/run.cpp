@@ -34,6 +34,7 @@ int runApexRelay(int argc,char** argv) {
         constexpr auto diagnosticRendering=rf::DesktopRendering::Automatic;
 #endif
         const auto mode=argc>1?std::string_view(argv[1]):std::string_view{};
+        const bool devGarage=mode=="--dev-garage" && argc==2;
         const bool tracePerformance=mode=="--diagnose-fps" && argc==3;
         if (mode=="--gpu-info" && argc==2) {
             std::optional<rf::Platform> platform;
@@ -64,9 +65,9 @@ int runApexRelay(int argc,char** argv) {
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
-            captureOpening=mode=="--capture-opening";
+            captureOpening=mode=="--capture-opening",captureFleet=mode=="--capture-fleet";
         const bool diagnostic=capture || benchmark || benchmarkSuite || profile || workshop || newCar || career ||
-            verifySession || verifyCityUpdate || captureOpening;
+            verifySession || verifyCityUpdate || captureOpening || captureFleet;
         const bool diagnosticWindow=diagnostic && argc==4 && std::string_view(argv[3])=="--windowed";
         const bool captureModel=newCar && argc==5 && std::string_view(argv[3])=="--model";
         auto capturedCar=productionCar;
@@ -81,7 +82,7 @@ int runApexRelay(int argc,char** argv) {
             capturedCar=*selected;
         }
         const bool captureSize=(capture || profile || benchmark || benchmarkSuite || workshop || newCar || captureOpening ||
-            verifyCityUpdate) &&
+            verifyCityUpdate || captureFleet) &&
             argc==5 && std::string_view(argv[3])=="--size";
         int width=verifySession?480:benchmark || benchmarkSuite?1920:capture || verifyCityUpdate?1024:1280;
         int height=verifySession?270:benchmark || benchmarkSuite?1080:capture || verifyCityUpdate?576:720;
@@ -96,7 +97,7 @@ int runApexRelay(int argc,char** argv) {
             sizeValid=space!=size.npos && parse(size.substr(0,space),width) && parse(size.substr(space+1),height) &&
                 width>=320 && width<=3840 && height>=180 && height<=2160;
         }
-        if (argc>1 && !tracePerformance && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
+        if (argc>1 && !devGarage && !tracePerformance && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
             std::cerr<<"Usage: apex-relay [--version | --capture DIRECTORY | --benchmark DIRECTORY | --render-profile DIRECTORY] [--windowed]\n"
                 "       apex-relay --benchmark DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --benchmark-suite DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
@@ -104,7 +105,9 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --capture-workshop DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-career DIRECTORY [--windowed]\n"
+                "       apex-relay --capture-fleet DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-opening DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --dev-garage\n"
                 "       apex-relay --gpu-info\n"
                 "       apex-relay --diagnose-fps DIRECTORY\n"
                 "       apex-relay --backend-info\n"
@@ -134,6 +137,11 @@ int runApexRelay(int argc,char** argv) {
         if (interactive) splash.emplace(install);
         const auto data=verifySession || verifyCityUpdate?scratch.directory:diagnostic?std::filesystem::path{}:userData();
         auto prefs=loadPreferences(data);
+#ifdef NDEBUG
+        prefs.menu.developmentGarage=devGarage;
+#else
+        prefs.menu.developmentGarage=interactive;
+#endif
         const auto rendering=interactive || diagnosticWindow?desktopRendering:diagnosticRendering;
         rf::Platform platform(!interactive&&!diagnosticWindow,width,height,interactive&&prefs.menu.fullscreen,
                               title,{},rendering);
@@ -225,6 +233,10 @@ int runApexRelay(int argc,char** argv) {
         }
         if (workshop) {
             game.captureWorkshop(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (captureFleet) {
+            game.captureFleet(jsd::utf8_path(argv[2]));
             return 0;
         }
         if (newCar) {

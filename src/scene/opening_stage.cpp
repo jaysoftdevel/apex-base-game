@@ -180,6 +180,7 @@ gfx::Environment Stage::environment(float seconds,float dt,bool reflections) con
     env.fogDensity=.12f;
     env.aerial={.0021f,roadHeight,39.f,{.38f,.46f,.58f,1.f},.30f};
     env.shadowDistance=84.f;
+    env.contactShadows=false;
     env.motionBlurScale=.60f;
     if (reflections) env.reflectionPlaneHeight=roadHeight;
     return env;

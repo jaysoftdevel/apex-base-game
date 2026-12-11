@@ -23,7 +23,7 @@ Choice Interface::paintShop(const MenuState& menu,unsigned installed,unsigned pr
     }};
     const auto choice=buttons(rows,{58,311,308,37},43.f,input,focus);
     if (!menu.status.empty()) label(menu.status,61,469,14,accent);
-    footer("LEFT / RIGHT  PREVIEW FINISH    MIDDLE DRAG  ROTATE    ENTER / A  APPLY    ESC  BACK");
+    footer("LEFT / RIGHT  PREVIEW    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     return choice;
 }
 }

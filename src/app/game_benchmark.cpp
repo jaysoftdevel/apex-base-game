@@ -175,8 +175,7 @@ std::filesystem::path benchmarkDirectory() {
 void Game::startBenchmarkSuite(const std::filesystem::path& out) {
     try {
         beginBenchmark();
-        benchmarkSuite_.emplace(out.empty()?benchmarkDirectory():out,APEX_RELAY_VERSION,platform_.graphicsDriver(),
-            benchmarkSize_,menu_.graphicsTier);
+        benchmarkSuite_.emplace(out.empty()?benchmarkDirectory():out,benchmarkSize_,menu_.graphicsTier);
         menu_.status.clear();
         prepareBenchmarkPass();
     } catch (const std::exception& error) {
@@ -230,7 +229,7 @@ bool Game::renderBenchmarkPass() {
         if (measured) report.sample(elapsed,renderer_.statistics(),benchmarkTelemetry_->sample(last));
 
         const auto readout=platform_.window?report.readout():BenchmarkReadout{};
-        if (last) report.savePass(renderer_.captureRgba());
+        if (last) report.savePass();
         if (platform_.window) {
             const float progress=(float(report.completed())+(last?0.f:
                 float(benchmarkFrame_)/float(totalFrames)))/float(benchmarkSuitePasses);
@@ -256,14 +255,14 @@ void Game::presentBenchmark(float progress,const BenchmarkReadout& readout,unsig
 bool Game::finishBenchmarkSuite(std::string_view outcome,bool complete) {
     const auto directory=benchmarkSuite_->directory();
     try {
-        benchmarkSuite_->close(outcome);
-        menu_.status=std::string(complete?"Benchmark complete. Reports and screenshots in ":"Benchmark ended. Output in ")+
-            "benchmarks/"+jsd::path_utf8(directory.filename());
+        benchmarkSuite_->close();
+        menu_.status=std::string(complete?"Benchmark complete. Summary saved to ":"Benchmark ended. Summary saved to ")+
+            "benchmarks/"+jsd::path_utf8(directory.filename())+"/summary.csv";
         std::clog<<"Apex Relay benchmark "<<outcome<<" ("<<benchmarkSuite_->completed()<<'/'<<benchmarkSuitePasses
             <<") "<<jsd::path_utf8(directory)<<std::endl;
     } catch (const std::exception& error) {
         complete=false;
-        menu_.status="Could not finish saving benchmark reports. See the console for details.";
+        menu_.status="Could not finish saving the benchmark summary. See the console for details.";
         std::cerr<<"Apex Relay benchmark: "<<error.what()<<'\n';
     }
     benchmarkSuite_.reset();

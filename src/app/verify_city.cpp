@@ -654,12 +654,19 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         scene_.cameraCut();
     }
     Controls keyboard(platform_);
-    const auto key=[&](int code,bool down,bool map=false,bool repeat=false,int symbol=0,U16 modifiers=0) {
+    const auto key=[&](int code,bool down,bool map=false,bool repeat=false,int symbol=0,U16 modifiers=0,
+                       std::string_view text={}) {
         SDL_Event event{};
         event.key.type=down?vl::sdl::keyDown:vl::sdl::keyUp;
         event.key.keysym={code,symbol,modifiers,0};
         event.key.repeat=repeat?1:0;
         require(SDL_PushEvent(&event)==1,"Could not submit test key");
+        if (!text.empty()) {
+            SDL_Event typed{};
+            typed.text.type=vl::sdl::textInput;
+            std::copy(text.begin(),text.end(),typed.text.text);
+            require(SDL_PushEvent(&typed)==1,"Could not submit the resolved layout symbol");
+        }
         return keyboard.poll(false,!map,map);
     };
     require(!key(vl::sdl::key::controlLeft,true).frontView,"Ctrl activated look-back");
@@ -699,8 +706,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
 
     const auto toggleRadio=key(sdl::keyT,true);
     const auto addSong=key(sdl::keypadPlus,true);
-    const auto changeStation=key(32,true,false,false,'3',sdl::shiftMod);
+    const auto changeStation=key(32,true,false,false,'3',sdl::shiftMod,"#");
     require(toggleRadio.radioToggle && !toggleRadio.transmission && addSong.radioNext && changeStation.radioStation &&
+        key(49,true,false,false,'#',0,"#").radioStation &&
+        key(48,true,false,false,'+',0,"+").radioNext &&
+        key(sdl::keyEquals,true,false,false,'=',sdl::shiftMod,"+").radioNext &&
+        !key(32,true,false,false,'3',sdl::shiftMod,"\xc2\xa7").radioStation &&
+        !key(49,true,false,false,'#',sdl::shiftMod,"'").radioStation &&
+        !key(56,true,false,true,'-',0,"-").radioMute &&
         key(sdl::keyT,true,false,false,'t',sdl::shiftMod).transmission &&
         key(sdl::keyEquals,true,true,false,'+').ui.mapZoom==1,
         "Music shortcuts conflict with shifting gears or map zoom");
@@ -727,8 +740,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             "Changing the radio channel did not show the station and song");
         render(1.f/60.f,{},false);
         renderer_.screenshot(out/"radio-toast.ppm");
+        radioToastTime_=0.f;
+        render(1.f/60.f,{},false);
+        renderer_.screenshot(out/"radio-display-on.ppm");
         updateMusic(toggleRadio);
         require(!menu_.radioOn && radioToast_.station=="Radio off","T did not turn the radio off");
+        radioToastTime_=0.f;
+        render(1.f/60.f,{},false);
+        renderer_.screenshot(out/"radio-display-off.ppm");
         updateMusic(toggleRadio);
         const auto saved=menu_.audio.radio;
         menu_.audio.radio=1u;

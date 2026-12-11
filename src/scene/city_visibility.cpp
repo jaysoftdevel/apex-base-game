@@ -47,19 +47,20 @@ void WorldArt::indexNewBatches() {
     const auto construct=[&](auto&& build,unsigned begin,unsigned end)->unsigned {
         V3 lo=batches[begin].center-batches[begin].halfExtent;
         V3 hi=batches[begin].center+batches[begin].halfExtent;
-        bool casts=false,reflects=false;
+        bool casts=false,reflects=false,hasBuildings=false;
         for (unsigned i=begin;i<end;++i) {
             const auto& item=batches[i];
             const V3 a=item.center-item.halfExtent,b=item.center+item.halfExtent;
             lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
             hi={std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
+            hasBuildings|=item.layer==SceneryLayer::Buildings;
             if (opaquePass(item.material)) {
                 casts|=item.material.castShadow;
                 reflects|=reflectionLayer(item.layer);
             }
         }
         const unsigned id=unsigned(visibility.size());
-        visibility.push_back({(lo+hi)*.5f,(hi-lo)*.5f,begin,end,0,0,casts,reflects});
+        visibility.push_back({(lo+hi)*.5f,(hi-lo)*.5f,begin,end,0,0,casts,reflects,hasBuildings});
         if (end-begin>8) {
             const unsigned middle=begin+(end-begin)/2;
             const float V3::*axis=hi.x-lo.x>hi.z-lo.z?&V3::x:&V3::z;
@@ -105,7 +106,7 @@ void Scene::primeCityView(const gfx::Camera& camera) {
         }
         for (unsigned i=node.begin;i<node.end;++i) {
             const auto& batch=city_->batches[i];
-            if (!batch.streamed || batch.coarse.value || batch.layer!=SceneryLayer::Main) continue;
+            if (!batch.streamed || batch.coarse.value || !structuralLayer(batch.layer)) continue;
             const float distanceSquared=boundsDistanceSquared(camera.position,batch.center,batch.halfExtent);
             if (distanceSquared>=reach*reach || (distanceSquared>30.f*30.f &&
                 !view.sees(batch.center,batch.halfExtent,reach,2.f))) continue;
@@ -260,7 +261,7 @@ void Scene::prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
                 const auto& part=city_->batches[i];
                 if (!part.streamed || (part.terrainFallbackTile && city_->fineTerrainTiles[part.terrainFallbackTile-1u]))
                     continue;
-                const bool structure=part.layer==SceneryLayer::Main && !part.coarse.value;
+                const bool structure=structuralLayer(part.layer) && !part.coarse.value;
                 const bool terrain=part.layer==SceneryLayer::Main && part.coarse.value && options_.terrainDetail;
                 const bool architecture=part.layer==SceneryLayer::ArchitectureDetail && options_.materialDetail;
                 if (!structure && !terrain && !architecture) continue;
@@ -315,6 +316,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const bool capturesReflectionViews=!renderer_.capabilities().nativeDirect3D12;
     const bool reflectionCoverage=capturesReflectionViews || settings.shadows!=gfx::Quality::Off;
     const float limit=settings.viewDistance;
+    const float buildingLimit=outdoor?buildingViewDistance(limit):limit;
     const V3 eye=camera.position;
     const ViewBounds view(camera,aspect_);
     const auto* race=outdoor?outdoor->race:nullptr;
@@ -398,7 +400,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             if (light.castShadow)
                 shadowInfluences[shadowCount++]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,
                     light.outerCone);
-            light.contactShadowReach=lampShadows && local.distance<33.f?.75f:0.f;
+            light.contactShadowReach=0.f;
             if (economyLamps) {
                 light.intensity*=.59f;
                 light.radius=std::min(light.radius,options_.localLights==0?18.f:23.f);
@@ -542,10 +544,12 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         if (batch.reflection==ReflectiveSurface::Pools && wetness<.12f) return;
         const bool vegetation=batch.layer==SceneryLayer::VegetationDetail;
         if (vegetation && options_.clutter<2u) return;
+        const bool building=batch.layer==SceneryLayer::Buildings;
+        const float layerLimit=building?buildingLimit:limit;
         const float range=batch.layer==SceneryLayer::Clutter?std::min(limit,clutterRange):
             batch.layer==SceneryLayer::CloseDetail?std::min(limit,closeDetailRange):
             vegetation?std::min(clutterRange,batch.detailRange*(options_.clutter==3u?1.f:.74f)):
-            batch.detailRange>0.f?std::min(limit,batch.detailRange):limit;
+            batch.detailRange>0.f?std::min(layerLimit,batch.detailRange):layerLimit;
         if (range<=0.f) return;
         const float radius=relocation?rf::length(batch.halfExtent):0.f;
         const auto extent=relocation?V3{radius,radius,radius}:batch.halfExtent;
@@ -583,6 +587,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             gfx::Draw draw{mesh,{},material,id+i,transform,inView || (capturesReflectionViews && inProbe)};
             draw.drawInCamera=inView;
             draw.staticTransform=relocation==nullptr;
+            if (building && outdoor) draw.viewDistanceOverride=range;
             renderer_.submit(draw);
         };
         if (!inView && (!inProbe || !capturesReflectionViews)) {
@@ -708,7 +713,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             const auto& item=world.visibility[index];
             const rf::VisibilityBounds bounds{item.center,item.halfExtent+boundsPadding};
             const float squared=bounds.distanceSquared(eye);
-            masks=squared<limit*limit?clipCamera(bounds,masks):CameraMasks{outside,outside};
+            const float nodeRange=item.hasBuildings?buildingLimit:limit;
+            masks=squared<nodeRange*nodeRange?clipCamera(bounds,masks):CameraMasks{outside,outside};
             shadow=shadow && item.casts && nearShadowCaster(bounds,squared);
             reflection=reflection && item.reflects && inReflection(bounds,limit,squared);
             if (masks.viewport==outside && masks.guard==outside && !shadow && !reflection) return;

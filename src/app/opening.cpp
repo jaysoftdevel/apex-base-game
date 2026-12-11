@@ -212,18 +212,23 @@ private:
         look.speed=car.speed;
         look.rpm=audio.rpm;
         if (preload) art.preloadParked(distance,detail_);
-        art.draw(pose,look,wheels,distance,480000u+lane*2048u,lane==0,detail_);
+        const auto lod=art.draw(pose,look,wheels,distance,480000u+lane*2048u,lane==0,detail_);
         for (unsigned side=0;side<2;++side) {
-            auto head=gfx::spotLightLumens(rf::transformPoint(pose,art.headlamp(side)+V3{0,0,.06f}),
+            const auto& projector=art.lamp(VehicleLampKind::Head,side,lod);
+            auto head=gfx::spotLightLumens(rf::transformPoint(pose,projector.position),
                 car.forward+V3{0,-.081f,0},260.f,55.f,.17f,.44f,art.headlightTint());
-            head.sourceRadiusMetres=.046f;
-            head.contactShadowReach=1.5f;
+            head.sourceRadiusMetres=projector.radius();
+            head.sourceSpan=rf::transformVector(pose,projector.span);
+            head.sourceCrossSpan=rf::transformVector(pose,projector.crossSpan);
+            head.contactShadowReach=0.f;
             head.castShadow=!software_ && lane==0;
             head.shadowId=580000u+lane*8u+side;
             head.lensFlare=software_?0.f:.012f;
             renderer_.light(head);
-            auto tail=gfx::spotLightLumens(rf::transformPoint(pose,art.taillamp(side)-V3{0,0,.05f}),
+            const auto& reflector=art.lamp(VehicleLampKind::Tail,side,lod);
+            auto tail=gfx::spotLightLumens(rf::transformPoint(pose,reflector.position),
                 car.forward*-1.f+V3{0,-.44f,0},1.6f+6.6f*look.brake,4.4f,.46f,1.11f,{1.f,.063f,.026f,1.f});
+            tail.sourceRadiusMetres=reflector.radius();
             tail.contactShadowReach=0.f;
             renderer_.light(tail);
         }

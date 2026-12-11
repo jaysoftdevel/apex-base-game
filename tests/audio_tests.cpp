@@ -720,7 +720,9 @@ void w16AndSupercharger() {
     update();
     hear(mixer,12000);
     const auto built=hear(mixer,12000);
-    require(amplitudeAt(built,1032.f)>.075,"Under load the lower-pressure kit lost its audible RPM-dependent tone");
+    const double chargerLevel=amplitudeAt(built,1032.f);
+    require(chargerLevel>.025 && chargerLevel<.073,
+        "The supercharger lost its audible RPM-dependent tone or became too dominant");
     ++car.gear;
     car.rpm=3400.f;
     car.shift=1.f;

@@ -190,7 +190,7 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     label(menu.careerMode?"AVAILABLE CASH":"TOTAL SHOP SPEND",branchX,578.f,11,muted,Mono);
     right(dollars(menu.careerMode?menu.careerFunds:menu.shopSpend),branchX+branchWidth,568.f,21,white,Mono);
     if (!menu.status.empty()) label(menu.status,branchX,607.f,13,lime);
-    footer("UP / DOWN  PART     LEFT / RIGHT  KIT     ENTER / A  FIT     ESC  BACK");
+    footer("UP / DOWN  PART    LEFT / RIGHT  KIT    ENTER  FIT    SCROLL  ZOOM    RIGHT DRAG  PAN    ESC  BACK");
     if (view.part==int(upgradePartCount)) return;
 
     const auto part=static_cast<UpgradePart>(view.part);

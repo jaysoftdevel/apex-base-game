@@ -1,5 +1,6 @@
 #include "renderer_check.hpp"
 #include "graphics.hpp"
+#include <frontier/detail/reflection_extent.hpp>
 
 #include <algorithm>
 #include <array>
@@ -67,6 +68,13 @@ void reportGraphicsAdapters(const rf::Platform* platform) {
 }
 
 void verifyRenderer(rf::Platform& platform) {
+    const auto reflect4k=rf::gfx::detail::direct3DSceneExtent(3840u,2160u,2.f,16384u,true);
+    const auto unobstructed4k=rf::gfx::detail::direct3DSceneExtent(3840u,2160u,2.f,16384u,false);
+    const auto native1080=rf::gfx::detail::direct3DSceneExtent(1920u,1080u,2.f,16384u,true);
+    if (std::size_t(reflect4k.first)*reflect4k.second>rf::gfx::detail::reflectionSurfacePixels ||
+        reflect4k.first<=3840u || reflect4k.second<=2160u || reflect4k.first>=unobstructed4k.first ||
+        native1080!=std::pair{3840u,2160u})
+        throw std::runtime_error("The Direct3D 12 supersampling budget dropped reflections or reduced useful resolution");
     namespace gfx = rf::gfx;
 #ifdef _WIN32
     if (platform.graphicsDriver().path!=rf::GraphicsPath::Direct3D12 || platform.graphicsDriver().isSoftware())
@@ -129,7 +137,8 @@ void verifyRenderer(rf::Platform& platform) {
     const auto maximum=relay::graphics(GraphicsPreset::Max).renderer;
     if (maximum.toneMapper!=gfx::ToneMapper::Filmic || maximum.textureQuality!=gfx::TextureQuality::Ultra ||
         maximum.reflections!=gfx::Quality::Ultra || high.reflections!=gfx::Quality::High ||
-        high.viewDistance<=800.f || maximum.viewDistance<=high.viewDistance)
+        high.antiAliasing!=gfx::AntiAliasing::TAA || high.upscaler!=gfx::Upscaler::Temporal ||
+        high.renderScale>=1.f || high.viewDistance<=800.f || maximum.viewDistance<=high.viewDistance)
         throw std::runtime_error("High and Max lost their quality settings");
     const std::array presets{
         std::pair{"Minimal",minimal},
@@ -292,11 +301,47 @@ void verifyRenderer(rf::Platform& platform) {
             if (int(distant.rgba[center+1])<=int(distant.rgba[center])+40 ||
                 int(distant.rgba[center+1])<=int(distant.rgba[center+2])+40)
                 throw std::runtime_error(std::string(label)+" could not draw past the old 800 metre limit");
+
+            auto skylineCamera=camera;
+            skylineCamera.farPlane=2.f*settings.viewDistance;
+            gfx::Draw tower{sampleMesh,{{0,0,1.65f*settings.viewDistance},{64.f,64.f,12.f},0.f},marker};
+            const auto distantDraw=[&](float range) {
+                renderer.resetHistory(true);
+                renderer.begin(skylineCamera,studio);
+                tower.viewDistanceOverride=range;
+                renderer.submit(tower);
+                renderer.end();
+                return renderer.captureRgba();
+            };
+            const auto nearbyOnly=distantDraw(settings.viewDistance);
+            const auto skyline=distantDraw(skylineCamera.farPlane);
+            if (int(skyline.rgba[center+1])<=int(skyline.rgba[center])+40 ||
+                int(skyline.rgba[center+1])<=int(nearbyOnly.rgba[center+1])+30)
+                throw std::runtime_error(std::string(label)+" did not apply the extended draw distance per building");
         }
         renderer.destroyTexture(atlas);
         renderer.destroyMesh(sampleMesh);
         std::cout<<label<<" rendering, overlays and stationary textures and lighting passed\n";
     }
+    auto mappedShadows=minimal;
+    mappedShadows.shadows=native?gfx::Quality::High:gfx::Quality::Medium;
+    renderer.setSettings(mappedShadows);
+    gfx::Environment shadowStudio;
+    const auto shadowFrame=[&](bool contacts) {
+        shadowStudio.contactShadows=contacts;
+        renderer.begin({{0,2,-5},{0,-.32f,1},48.f,.08f},shadowStudio);
+        renderer.primitive(gfx::Primitive::Box,{{0,-.5f,1},{5.f,1.f,5.f},0.f});
+        renderer.primitive(gfx::Primitive::Box,{{0,.5f,1},{1.f,1.f,1.f},0.f});
+        renderer.end();
+        return renderer.statistics();
+    };
+    const auto layered=shadowFrame(true);
+    const auto singleLayer=shadowFrame(false);
+    if (!layered.opaqueDepthPrepass || singleLayer.opaqueDepthPrepass ||
+        singleLayer.shadowCascades==0 || singleLayer.shadowCascades!=layered.shadowCascades)
+        throw std::runtime_error("Disabling contact shadows changed the directional shadow or kept redundant camera depth");
+    std::cout<<"Directional shadows preserved without a contact-shadow depth pass\n";
+
     renderer.setSettings(minimal);
     renderer.resetHistory(true);
     gfx::Environment glassStudio;

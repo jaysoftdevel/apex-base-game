@@ -72,7 +72,7 @@ Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,
     label(power+" BHP   /   "+std::to_string(std::lround(units::mass(spec.mass,units_)))+units::massSuffix(units_),
         949,232,13,white,Mono);
     label(owned?"OWNED":dollars(price),949,272,23,accent,Display);
-    footer("LEFT / RIGHT  BROWSE    MIDDLE DRAG  ROTATE    ENTER  CONFIRM    ESC  BACK");
+    footer("LEFT / RIGHT  BROWSE    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     return action;
 }
 Choice Interface::repairs(CarClass model,const OwnedCar& car,const Career* profile,bool towing,std::string_view location,

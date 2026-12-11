@@ -59,4 +59,5 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 python3 -B "$relay_root/tools/check_assets.py" "$relay_build_dir/assets" \
     --build-dir "$relay_build_dir" --configuration "$relay_configuration"
-exec "$relay_binary" "$@"
+# DJu: --dev-garage enables all car models in the main menu!
+exec "$relay_binary" "$@" "--dev-garage"

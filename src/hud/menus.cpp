@@ -1,5 +1,6 @@
 #include "hud_detail.hpp"
 
+#include <algorithm>
 #include <array>
 #include <numeric>
 
@@ -112,6 +113,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
                        std::string_view recordsStatus) {
     const auto& spec=carSpec(m.model);
     std::vector<Button> rows;
+    const bool modelSelector=screen==Screen::Garage && m.carModelSelection();
     Rect list{43,408,392,42};
     float step=49;
     if (screen==Screen::Title) {
@@ -131,7 +133,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
               {"Graphics benchmark","24 PASSES"},{"Exit",""}};
         liveryTag(m.model,926,556);
         if (!m.status.empty()) label(m.status,51,650,13,warning);
-        footer("UP / DOWN  SELECT    ENTER  OPEN    MIDDLE DRAG  ORBIT CAMERA");
+        footer("UP / DOWN  SELECT    ENTER  OPEN    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT");
     } else if (screen==Screen::Difficulty) {
         header("DRIVER SETUP","Choose difficulty");
         panel({43,124,498,309},ink,lime);
@@ -154,6 +156,11 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
               {"Performance upgrades",""},
               {"Paint studio",""},
               {m.driveInGarage?"Return to driving":"Back",""}};
+        if (modelSelector) {
+            const auto current=std::ranges::find(playableCars,m.model);
+            const auto position=current==playableCars.end()?0:current-playableCars.begin()+1;
+            rows.insert(rows.begin(),{"Car model",std::to_string(position)+" / "+std::to_string(playableCars.size()),true});
+        }
         list={56,194,307,35}; step=42;
         const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;
         panel({949,124,288,rearWing?213.f:189.f},ink,lime);
@@ -168,7 +175,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             " DOWN  /  "+front+"% FRONT AT "+(units::imperial(units_)?"124 MPH":"200 KM/H"),967,241,10,muted,Mono);
         if (rearWing)
             label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,266,11,muted,Mono);
-        footer("UP / DOWN  SELECT    LEFT / RIGHT  ADJUST    MIDDLE DRAG  ROTATE    ENTER  CONFIRM    ESC  BACK");
+        footer("LEFT / RIGHT  ADJUST    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     } else if (screen==Screen::Tournament) {
         const bool complete=series.active && series.round==roundCount;
         const bool live=series.active && !complete;
@@ -216,15 +223,15 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         label("Effects and menu music follow Game volume.",62,350,14,muted);
         const auto radioStatus=!m.radioAvailable?"Radio tracks unavailable.":
             m.audio.radio==0u?"Raise radio volume to enable the radio controls.":
-            m.radioOn?"Radio on in the car and workshop. + / # changes music.":
+            m.radioOn?(m.radioMuted?"Radio muted. Press - to restore sound.":"Radio on. + / # changes music. - mutes it."):
             "Radio off. Press T in the car or workshop to turn it on.";
         label(radioStatus,62,376,14,muted);
         if (!m.audioAvailable) label("No audio output is available.",62,402,14,warning);
         footer("UP / DOWN  SELECT     LEFT / RIGHT  ADJUST     ESC  BACK");
     } else if (screen==Screen::Controls) {
         header("DRIVING", "Controls");
-        panel({43,120,607,515},ink,lime);
-        constexpr std::array<std::array<std::string_view,3>,21> keys{{
+        panel({43,120,607,540},ink,lime);
+        constexpr std::array<std::array<std::string_view,3>,22> keys{{
             {{"Throttle","W / UP","RIGHT TRIGGER"}},{{"Brake / reverse","S / DOWN","LEFT TRIGGER"}},
             {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"Overdrive / NOS (hold)","SHIFT","LEFT-STICK CLICK"}},
             {{"Gear down / up","Q / E","LB / RB"}},
@@ -234,13 +241,13 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             {{"Reset / service car","R","BACK"}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
             {{"Toggle car lights","L",""}},{{"Left / right / hazard lights","Z / X / H",""}},
             {{"Toggle FPS counter","F3",""}},{{"Capture screenshot","F12",""}},{{"Pause","ESC","START"}},
-            {{"Toggle radio","T",""}},{{"Next song / station","+ / #",""}}
+            {{"Toggle radio","T",""}},{{"Next song / station","+ / #",""}},{{"Mute / unmute radio","-",""}}
         }};
         label("KEYBOARD",283,142,12,lime,Mono);
         label("CONTROLLER",458,142,12,lime,Mono);
         for (unsigned i=0;i<keys.size();++i) {
             const float y=173.f+float(i)*20.f;
-            const bool inactive=m.audio.radio==0u && i>=keys.size()-2u;
+            const bool inactive=m.audio.radio==0u && i>=keys.size()-3u;
             label(keys[i][0],62,y-1,17,inactive?muted:white);
             label(inactive?"DISABLED IN AUDIO":keys[i][1],283,y+1,13,muted,Mono);
             label(keys[i][2],458,y+1,13,muted,Mono);
@@ -255,7 +262,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         label("Reversing",695,317,25,white,Display);
         label("After stopping, release and hold the brake again.",695,356,17,muted);
         rows={{"Back",""}};
-        list={61,574,570,42};
+        list={61,616,570,34};
         footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  BACK");
     } else if (screen==Screen::Pause && race) {
         renderer_.rect(0,0,1280,720,{.015f,.021f,.029f,.57f});
@@ -308,7 +315,10 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
     }
     if (!m.status.empty() && screen==Screen::Tournament)
         label(m.status,671,562,14,warning);
-    return buttons(rows,list,step,input,focus);
+    auto selection=buttons(rows,list,step,input,focus);
+    if (modelSelector && selection.row>=0)
+        selection.row=selection.row==0?int(GarageModel):selection.row-1;
+    return selection;
 }
 
 } // namespace relay

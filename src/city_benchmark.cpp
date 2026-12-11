@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <iomanip>
-#include <jsd/project.hpp>
 #include <limits>
 #include <locale>
 #include <ostream>
@@ -42,11 +41,10 @@ const char* presetFile(GraphicsPreset preset) {
     return presetFiles[std::ranges::find(graphicsPresets,preset)-graphicsPresets.begin()];
 }
 
-void reserveReport(const std::filesystem::path& directory) {
-    std::filesystem::create_directories(directory);
-    if (!std::filesystem::is_empty(directory))
+void reserveReport(const std::filesystem::path& report) {
+    std::filesystem::create_directories(report.parent_path());
+    if (!std::filesystem::is_empty(report.parent_path()))
         throw std::runtime_error("Choose a fresh benchmark output folder");
-    const auto report=directory/"run.txt";
 #ifdef _WIN32
     int file=-1;
     const int failure=_wsopen_s(&file,report.c_str(),_O_CREAT|_O_EXCL|_O_WRONLY,_SH_DENYRW,_S_IREAD|_S_IWRITE);
@@ -311,79 +309,47 @@ void BenchmarkSamples::profileCsvFrame(std::ostream& out,std::string_view scene,
         s.sceneDraws<<','<<s.culledDraws<<','<<s.culledSprites<<'\n';
 }
 
-void BenchmarkSamples::summaryHeader(std::ostream& out) {
-    out<<"frames,mean_fps,mean_render_ms,median_render_ms,p95_render_ms,render_width,render_height";
-}
 BenchmarkReadout BenchmarkSamples::readout() const {
     if (empty()) return {};
     const auto [median,p95]=medianAndP95();
     const auto n=double(count());
     return {count(),totalMs_>0.?n/seconds():0.,totalMs_/n,median,p95,width_,height_,usage_};
 }
-void BenchmarkSamples::csvSummary(std::ostream& out) const {
-    const auto s=readout();
-    out<<s.frames<<','<<s.fps<<','<<s.meanMs<<','<<s.medianMs<<','<<s.p95Ms<<','<<s.width<<','<<s.height;
-}
-
-BenchmarkReport::BenchmarkReport(const std::filesystem::path& directory,std::string_view version,const rf::GraphicsDriver& driver,
-    DisplaySize size,PerformanceTier tier):directory_(std::filesystem::absolute(directory)),
-    sampling_(tier==PerformanceTier::Software?softwareBenchmarkSampling:hardwareBenchmarkSampling) {
-    reserveReport(directory_);
-    run_.open(directory_/"run.txt");
-    summary_.open(directory_/"summary.csv");
-    frames_.open(directory_/"frames.csv");
-    for (auto* stream:{&run_,&summary_,&frames_}) {
-        stream->imbue(std::locale::classic());
-        *stream<<std::setprecision(9);
-    }
-    check();
-    run_<<"Apex Relay "<<version<<" / JSD "<<gfx::Version<<'\n'
-        <<"Renderer "<<driver.renderer<<'\n'<<"Driver "<<driver.vendor<<" / "<<driver.version<<'\n'
-        <<"Graphics path "<<rf::graphicsPathName(driver.path)<<'\n'
-        <<"Display "<<size.width<<"x"<<size.height<<'\n'
-        <<"Route Foundry Bridge at 90 km/h with one fixed chase camera sequence\n"
-        <<"Passes "<<benchmarkSuitePasses<<" / warmup frames "<<sampling_.warmup
-        <<" / measured frames "<<sampling_.frames<<'\n'
-        <<"Render time covers drawing and GPU completion.\n"
-        <<"CPU and RAM refer to the system. GPU and dedicated VRAM refer to the active adapter.\n"
-        <<"Summary usage is time-weighted. Used memory is the sampled peak. Blank counters are unavailable.\n";
-    summary_<<"pass,preset,lighting,surface,";
-    BenchmarkSamples::summaryHeader(summary_);
-    summary_<<",output_width,output_height"<<usageColumns<<",screenshot\n";
-    BenchmarkSamples::csvHeader(frames_);
-    run_.flush();
+BenchmarkReport::BenchmarkReport(const std::filesystem::path& directory,DisplaySize size,PerformanceTier tier)
+    : directory_(std::filesystem::absolute(directory)),
+      sampling_(tier==PerformanceTier::Software?softwareBenchmarkSampling:hardwareBenchmarkSampling),output_(size) {
+    const auto path=directory_/"summary.csv";
+    reserveReport(path);
+    summary_.open(path);
+    summary_.imbue(std::locale::classic());
+    summary_<<std::setprecision(9);
+    summary_<<"pass,preset,lighting,surface,frames,mean_fps,mean_render_ms,median_render_ms,p95_render_ms,"
+        "render_width,render_height,output_width,output_height"<<usageColumns<<'\n';
+    summary_.flush();
     check();
 }
 void BenchmarkReport::sample(double seconds,const gfx::Statistics& stats,const BenchmarkUsage& usage) {
     samples_.add(seconds,stats,usage);
-    BenchmarkSamples::csvFrame(frames_,benchmarkPass(completed_).fileStem(),unsigned(samples_.count()),seconds,stats,usage);
 }
-void BenchmarkReport::savePass(gfx::FramePixels pixels) {
+void BenchmarkReport::savePass() {
     const auto pass=benchmarkPass(completed_);
-    const auto stem=pass.fileStem(),screenshot=stem+".png";
-    for (std::size_t i=3;i<pixels.rgba.size();i+=4) pixels.rgba[i]=255;
-    jsd::project::writePng({pixels.width,pixels.height,4,std::move(pixels.rgba)},directory_/screenshot);
-    summary_<<stem<<','<<presetFile(pass.preset)<<','<<(pass.night?"night":"day")<<','
-        <<surfaceFiles[unsigned(pass.surface)]<<',';
-    samples_.csvSummary(summary_);
-    summary_<<','<<pixels.width<<','<<pixels.height;
-    csvUsage(summary_,samples_.readout().usage);
-    summary_<<','<<screenshot<<'\n';
+    const auto data=samples_.readout();
+    summary_<<pass.fileStem()<<','<<presetFile(pass.preset)<<','<<(pass.night?"night":"day")<<','
+        <<surfaceFiles[unsigned(pass.surface)]<<','<<data.frames<<','<<data.fps<<','<<data.meanMs<<','<<data.medianMs<<','
+        <<data.p95Ms<<','<<data.width<<','<<data.height<<','<<output_.width<<','<<output_.height;
+    csvUsage(summary_,data.usage);
+    summary_<<'\n';
     summary_.flush();
-    frames_.flush();
     check();
     ++completed_;
     samples_={};
 }
-void BenchmarkReport::close(std::string_view outcome) {
-    run_<<"Outcome "<<outcome<<" / "<<completed_<<" completed passes\n";
-    run_.close();
+void BenchmarkReport::close() {
     summary_.close();
-    frames_.close();
     check();
 }
 void BenchmarkReport::check() const {
-    if (!run_ || !summary_ || !frames_) throw std::runtime_error("Could not write the benchmark reports");
+    if (!summary_) throw std::runtime_error("Could not write the benchmark summary");
 }
 
 std::string BenchmarkSamples::residency() const {

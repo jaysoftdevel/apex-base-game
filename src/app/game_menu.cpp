@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "paint_finishes.hpp"
+#include <algorithm>
 #include <iostream>
 
 namespace relay::app {
@@ -138,6 +139,15 @@ void Game::act(Choice choice) {
         if (row==2) goBack();
         break;
     case Screen::Garage:
+        if (row==GarageModel) {
+            if (!menu_.carModelSelection()) break;
+            const auto current=std::ranges::find(playableCars,menu_.model);
+            const auto index=current==playableCars.end()?0u:unsigned(current-playableCars.begin());
+            menu_.model=playableCars[cycle(index,choice.direction,unsigned(playableCars.size()))];
+            menu_.tune=garageTuning_[unsigned(menu_.model)];
+            savePrefs();
+            break;
+        }
         if (row==GarageEngineMap) menu_.tune.power=cycle(menu_.tune.power,choice.direction,3);
         if (row==GarageAero) menu_.tune.aero=cycle(menu_.tune.aero,choice.direction,3);
         if (row==GarageEconomy) menu_.tune.efficiency=cycle(menu_.tune.efficiency,choice.direction,3);

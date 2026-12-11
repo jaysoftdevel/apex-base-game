@@ -1,10 +1,14 @@
 # Apex Game Base 0.0.1
 
-This workspace contains the Apex Relay game from the 0.100.31 baseline, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.106.
+This workspace contains the Apex Relay game from the 0.100.31 baseline, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.108.
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
 ## Play the compiled release
+
+In the main menu and garages, scroll to zoom, hold the right mouse button and drag to pan, or drag with the middle button to orbit. The main menu and garages remember their camera framing independently during the session.
+
+The radio uses the active keyboard layout. On German keyboards, press **+** for the next song, **#** for the next station and **-** to toggle mute. **T** switches the radio on or off. In driving and workshops the display shows the station, song and your device's local time. It shows the local weekday and date when the radio is off. Muting the radio keeps the current broadcast running silently.
 
 Source builds copy the current assets into the game directory. For a pack-only player build, cook the three asset packs from the updated source tree. The world, audio and vehicle packs use a shared release format.
 
@@ -76,7 +80,7 @@ Desktop play tries the installed OpenGL driver first. Hardware-backed Mesa drive
 | `./build.sh --configuration Debug` | Build the Debug executable |
 | `./run.sh --debug` | Launch the Debug game |
 | `./run.sh --benchmark /tmp/foundry` | Find the best tested graphics setup and write a report |
-| `./run.sh --benchmark-suite /tmp/glassport-suite --size 1920x1080` | Measure all 24 benchmark passes and save reports and PNGs |
+| `./run.sh --benchmark-suite /tmp/glassport-suite --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
 | `./build.sh --build-tests` | Compile the game and test executables |
 | `./test.sh` | Run the vehicle simulation and audio tests |
 | `./test.sh --headless` | Run tests in an existing EGL-only build |
@@ -102,7 +106,7 @@ run.bat
 | `build.bat --agility-sdk "D:\DirectX\Microsoft.Direct3D.D3D12.1.621.0"` | Build with this extracted Direct3D 12 Agility SDK NuGet package |
 | `run.bat --debug` | Launch the Debug game |
 | `run.bat --benchmark "D:\Benchmarks\Foundry"` | Find the best tested graphics setup and write a report |
-| `run.bat --benchmark-suite "D:\Benchmarks\Glassport" --size 1920x1080` | Measure all 24 benchmark passes and save reports and PNGs |
+| `run.bat --benchmark-suite "D:\Benchmarks\Glassport" --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
 | `build.bat --build-tests` | Compile the game and tests for Windows x64 |
 | `test.bat --matrix` | Verify both compiled configurations, including the game version and renderer |
 | `clean.bat` | Remove local build outputs and the Apex Relay build selected by `RACE_BUILD_DIR` |
@@ -199,13 +203,13 @@ The single Graphics screen covers display mode, V-Sync, render scale, anti-alias
 
 Choose **Graphics benchmark** on the main menu for a 24-pass run. Each of Minimal, Performance, High and Max drives the same Foundry Bridge route in daylight and at night, with dry pavement, wet pavement, and active rain. **Esc** ends the run and retains the completed passes. The game restores your saved graphics settings when the benchmark ends.
 
-Each run saves its files directly in one timestamped folder under `benchmarks/` in the game directory. `summary.csv` records FPS, frame time, render and display resolution, and the preset, lighting and surface for each pass. `frames.csv` contains the individual samples. Each completed pass saves one clean PNG, such as `high-night-raining.png`. Render timing stops at GPU completion before presentation, the overlay and image export.
+Each run saves a single `summary.csv` in a timestamped folder under `benchmarks/` in the game directory. Each completed pass records FPS, frame time, render and display resolution, preset, lighting and road condition. Timing stops at GPU completion before the live overlay and presentation.
 
-The reports include system CPU usage and physical RAM, along with GPU usage and dedicated VRAM for the active adapter. The summary shows time-weighted CPU and GPU usage and peak sampled memory. A blank field means the operating system or driver did not provide the reading.
+The summary includes time-weighted CPU and GPU usage and peak sampled RAM and VRAM use. A blank field means the operating system or driver did not provide the reading.
 
 On hardware the benchmark times 48 frames per pass after 12 warm-up frames. Software rendering uses six timed frames per pass after three warm-up frames, sampled along the same route.
 
-The lower-left statistics panel shows FPS, render times, resolution and available resource usage for the current pass. The game draws it after measuring the frame and capturing the pass screenshot.
+The lower-left statistics panel shows FPS, render times, resolution and available resource usage for the current pass.
 
 Run `python3 tools/compare_benchmarks.py` from the game directory, or `py -3 tools\compare_benchmarks.py` on Windows. The script opens an interactive desktop window. Choose a benchmark folder, select runs and metrics, filter presets, lighting and road conditions, and inspect exact values. It reads current and older benchmark reports and requires Python 3.10+ with Tkinter.
 

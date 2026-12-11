@@ -86,7 +86,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const auto& progress=performanceParts();
     const auto& fitment=bodyPartsForCar();
     const bool tuningShop=screen_==Screen::Tuning;
-    const auto tuning=tuningShop?ui_.tuningInput(menu_,progress,input.ui,tuning_,input.orbit.dragging):TuningDisplay{};
+    const auto tuning=tuningShop?ui_.tuningInput(menu_,progress,input.ui,tuning_,input.orbit.dragging || input.orbit.panning):TuningDisplay{};
     auto style=fitment.installed;
     if (paintWorkshop) style.paint=static_cast<unsigned char>(paintSelection_);
     const auto model=dealer?showroomCar():menu_.model;
@@ -160,8 +160,13 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             results?eventBoard:nullptr,results && recordedFinish_?&*recordedFinish_:nullptr,
             results?std::string_view(recordsNotice_):std::string_view{});
     }
-    if (radioToastTime_>0.f && (drivingView() || workshopRadio()))
-        ui_.radioToast(radioToast_.station,radioToast_.track,rf::clamp(radioToastTime_/.38f));
+    if (drivingView() || workshopRadio()) {
+        const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
+            audio_.radioNowPlaying():RadioInfo{};
+        ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,drivingView(),time_);
+        if (radioToastTime_>0.f)
+            ui_.radioToast(radioToast_.station,radioToast_.track,rf::clamp(radioToastTime_/.38f));
+    }
     if (menu_.showFps) ui_.fps(frameRate_.fps(),screen_==Screen::Race);
     bool interpolated=false;
     if (present && screen_==Screen::Race && !input.lostFocus && platform_.window && menu_.vsync &&
@@ -192,15 +197,18 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
 void Game::updateMusic(const Input& input) {
     const bool radioAvailable=menu_.audio.radio>0u;
     const bool radioCommand=radioAvailable && (drivingView() || workshopRadio()) && !input.lostFocus &&
-        (input.radioToggle || input.radioNext || input.radioStation);
+        (input.radioToggle || input.radioNext || input.radioStation || input.radioMute);
     if (radioCommand) {
         auto selected=input.radioStation?audio_.nextRadioStation():
             input.radioNext?audio_.nextRadioTrack():audio_.radioInfo();
         if (selected.station.empty()) {
             selected.station="Radio unavailable";
-        } else if (input.radioToggle) {
-            menu_.radioOn=!menu_.radioOn;
+        } else if (input.radioToggle || input.radioMute) {
+            if (input.radioToggle) menu_.radioOn=!menu_.radioOn;
+            if (input.radioMute) menu_.radioMuted=!menu_.radioMuted;
             if (!menu_.radioOn) selected={"Radio off",{}};
+            else if (menu_.radioMuted) selected={"Radio muted",{}};
+            else if (input.radioMute) selected={"Radio unmuted",{}};
             savePrefs();
         } else if (!menu_.radioOn) {
             selected.station+=" (off)";
@@ -216,7 +224,8 @@ void Game::updateMusic(const Input& input) {
         (screen_==Screen::Race || workshopRadio()) && menu_.radioOn && menu_.radioAvailable && radioAvailable?
             MusicProgram::Radio:
         frontEnd?MusicProgram::Menu:MusicProgram::Off;
-    audio_.setMusic(program,audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game));
+    audio_.setMusic(program,audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game),
+        program==MusicProgram::Radio && menu_.radioMuted);
 }
 bool Game::frame(double seconds,const Input& input) {
     if (input.quit || quit_) {

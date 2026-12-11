@@ -91,11 +91,7 @@ private:
 // SDL callback. Publication of an index makes only that range accessible.
 class MusicQueue {
 public:
-    bool empty() const noexcept {
-        return read_.load(std::memory_order_acquire)==write_.load(std::memory_order_acquire);
-    }
-
-    void fill(VorbisTrack& track,unsigned generation,bool& ended) {
+    void fill(VorbisTrack& track,unsigned generation,bool& ended,unsigned song=0) {
         const auto read=read_.load(std::memory_order_acquire);
         auto write=write_.load(std::memory_order_relaxed);
         const auto end=std::min(read+entries_.size(),write+2048u);
@@ -105,42 +101,45 @@ public:
                 ended=true;
                 break;
             }
-            entries_[write%entries_.size()]={frame,generation};
+            entries_[write%entries_.size()]={frame,generation,song};
             ++write;
         }
         write_.store(write,std::memory_order_release);
     }
 
-    bool mix(std::span<float> stereo,float level,unsigned generation,float fade) noexcept {
-        if (level==0.f && gain_==0.f) return false;
+    struct Playback { bool audible{}; unsigned song{}; };
+    Playback mix(std::span<float> stereo,float level,unsigned generation,float fade,bool playing) noexcept {
+        if (!playing && gain_==0.f) return {};
         auto read=read_.load(std::memory_order_relaxed);
         const auto write=write_.load(std::memory_order_acquire);
-        bool audible=false;
+        Playback result;
         for (std::size_t sample=0;sample+1u<stereo.size();sample+=2u) {
             if (gain_==0.f) {
-                if (level==0.f) break;
+                if (!playing) break;
                 while (read<write && entries_[read%entries_.size()].generation!=generation) ++read;
             }
             const auto* entry=read<write?&entries_[read%entries_.size()]:nullptr;
-            const float target=entry && entry->generation==generation?level:0.f;
+            const bool current=playing && entry && entry->generation==generation;
+            const float target=current?level:0.f;
             gain_+=std::clamp(target-gain_,-fade,fade);
-            if (gain_==0.f) continue;
-            if (entry) {
+            if (entry && (current || gain_>0.f)) {
+                if (current) result.song=entry->song;
                 last_=entry->frame;
                 ++read;
             }
+            if (gain_==0.f) continue;
             stereo[sample]+=last_.left*gain_;
             stereo[sample+1u]+=last_.right*gain_;
-            audible=true;
+            result.audible=true;
         }
         read_.store(read,std::memory_order_release);
-        return audible;
+        return result;
     }
 
 private:
     struct Entry {
         StereoFrame frame;
-        unsigned generation;
+        unsigned generation,song;
     };
     std::array<Entry,8192> entries_{};
     std::atomic<std::size_t> read_{},write_{};
@@ -242,6 +241,17 @@ struct MusicPlayer::Stream {
         return labels();
     }
 
+    RadioInfo nowPlaying() {
+        const std::lock_guard lock(mutex);
+        if (stations.empty()) return {};
+        const auto played=playingSong.load(std::memory_order_relaxed);
+        if (unsigned(played>>32)==radioRevision.load(std::memory_order_relaxed) && unsigned(played)) {
+            const auto& current=stations[station];
+            return {current.name,current.tracks[unsigned(played)-1u].second};
+        }
+        return labels();
+    }
+
     RadioInfo change(bool changeStation) {
         {
             const std::lock_guard lock(mutex);
@@ -317,7 +327,7 @@ struct MusicPlayer::Stream {
             try {
                 if (!decoder.song) decoder.song.emplace(tracks[track.track].first,sampleRate);
                 bool ended=false;
-                radio.fill(*decoder.song,track.queueRevision,ended);
+                radio.fill(*decoder.song,track.queueRevision,ended,unsigned(track.track)+1u);
                 if (ended) advanceAutomatically(track);
                 return;
             } catch (const std::exception& error) {
@@ -343,6 +353,7 @@ struct MusicPlayer::Stream {
     std::atomic<MusicProgram> program{MusicProgram::Off};
     std::atomic<float> master{};
     std::atomic_uint radioRevision{};
+    std::atomic<std::uint64_t> playingSong{};
     std::mutex mutex;
     std::condition_variable ready;
     std::size_t station{};
@@ -359,23 +370,26 @@ MusicPlayer::MusicPlayer(std::filesystem::path root,unsigned rate)
 
 MusicPlayer::~MusicPlayer()=default;
 
-void MusicPlayer::select(MusicProgram program,float volume) {
-    stream_->master.store(std::clamp(volume,0.f,1.f),std::memory_order_relaxed);
+void MusicPlayer::select(MusicProgram program,float volume,bool muted) {
     if (volume<=0.f) program=MusicProgram::Off;
+    stream_->master.store(muted?0.f:std::clamp(volume,0.f,1.f),std::memory_order_relaxed);
     if (stream_->program.exchange(program,std::memory_order_release)!=program) stream_->signal();
 }
 
 RadioInfo MusicPlayer::radioInfo() const { return stream_->info(); }
+RadioInfo MusicPlayer::nowPlaying() const { return stream_->nowPlaying(); }
 RadioInfo MusicPlayer::nextTrack() { return stream_->change(false); }
 RadioInfo MusicPlayer::nextStation() { return stream_->change(true); }
 
 void MusicPlayer::mix(std::span<float> stereo) noexcept {
     const auto program=stream_->program.load(std::memory_order_acquire);
     const auto volume=stream_->master.load(std::memory_order_relaxed);
-    const bool menu=stream_->menu.mix(stereo,program==MusicProgram::Menu?volume*.36f:0.f,0u,stream_->fade);
-    const bool radio=stream_->radio.mix(stereo,program==MusicProgram::Radio?volume*.54f:0.f,
-        stream_->radioRevision.load(std::memory_order_acquire),stream_->fade);
-    if (menu || radio)
+    const bool menuActive=program==MusicProgram::Menu,radioActive=program==MusicProgram::Radio;
+    const auto revision=stream_->radioRevision.load(std::memory_order_acquire);
+    const auto menu=stream_->menu.mix(stereo,volume*.36f,0u,stream_->fade,menuActive);
+    const auto radio=stream_->radio.mix(stereo,volume*.54f,revision,stream_->fade,radioActive);
+    if (radio.song) stream_->playingSong.store((std::uint64_t(revision)<<32)|radio.song,std::memory_order_relaxed);
+    if (menu.audible || radio.audible)
         for (std::size_t i=0;i+1u<stereo.size();i+=2u)
             stream_->limiter.process(stereo[i],stereo[i+1u]);
 }

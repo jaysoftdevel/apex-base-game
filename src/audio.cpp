@@ -365,11 +365,12 @@ void RacingAudio::setMaster(float gain) noexcept {
     master_.store(std::clamp(gain,0.f,1.f),std::memory_order_relaxed);
 }
 
-void RacingAudio::setMusic(MusicProgram program,float volume) {
-    if (music_) music_->select(program,volume);
+void RacingAudio::setMusic(MusicProgram program,float volume,bool muted) {
+    if (music_) music_->select(program,volume,muted);
 }
 
 RadioInfo RacingAudio::radioInfo() const { return music_?music_->radioInfo():RadioInfo{}; }
+RadioInfo RacingAudio::radioNowPlaying() const { return music_?music_->nowPlaying():RadioInfo{}; }
 RadioInfo RacingAudio::nextRadioTrack() { return music_?music_->nextTrack():RadioInfo{}; }
 RadioInfo RacingAudio::nextRadioStation() { return music_?music_->nextStation():RadioInfo{}; }
 

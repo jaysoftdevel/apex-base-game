@@ -32,8 +32,16 @@ inline bool opaquePass(const gfx::Material& material) {
     return material.alphaMode==gfx::AlphaMode::Opaque || material.alphaMode==gfx::AlphaMode::Mask;
 }
 
+inline constexpr float buildingViewDistance(float baseRange) {
+    return 2.f*baseRange;
+}
+
+inline bool structuralLayer(SceneryLayer layer) {
+    return layer==SceneryLayer::Main || layer==SceneryLayer::Buildings;
+}
+
 inline bool reflectionLayer(SceneryLayer layer) {
-    return layer==SceneryLayer::Main || layer==SceneryLayer::ArchitectureDetail ||
+    return structuralLayer(layer) || layer==SceneryLayer::ArchitectureDetail ||
         layer==SceneryLayer::Advertising || layer==SceneryLayer::Billboard;
 }
 

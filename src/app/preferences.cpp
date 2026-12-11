@@ -167,6 +167,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
                         m.audio.radio=std::min(radio,10u);
                         bool enabled{};
                         if (levels>>enabled) m.radioOn=enabled;
+                        if (levels>>enabled) m.radioMuted=enabled;
                     }
                 }
                 constexpr std::string_view paintTag="# apex_relay_paint=";
@@ -190,13 +191,26 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
-        auto previousUpscaling=updated;
+        auto lastPreset=updated;
+        if (current==GraphicsPreset::High) {
+            auto& previous=lastPreset.renderer;
+            previous.renderScale=1.f;
+            previous.depthOfField=gfx::Quality::Medium;
+            previous.temporalWeight=.86f;
+            previous.sharpening=.12f;
+            previous.gpuTargetHz=0;
+            previous.exposureCompensation=.10f;
+            previous.bloomThreshold=1.50f;
+            previous.bloomStrength=.13f;
+        }
+        auto previousUpscaling=lastPreset;
         if (current==GraphicsPreset::High || current==GraphicsPreset::Max)
             previousUpscaling.renderer.upscaler=gfx::Upscaler::Spatial;
         auto previousDistance=previousUpscaling;
         if (current==GraphicsPreset::High) previousDistance.renderer.viewDistance=685.f;
         if (current==GraphicsPreset::Max) previousDistance.renderer.viewDistance=800.f;
-        if (m.graphics==previousUpscaling || m.graphics==previousDistance || std::any_of(revisions.begin(),revisions.end(),
+        if (m.graphics==lastPreset || m.graphics==previousUpscaling || m.graphics==previousDistance ||
+            std::any_of(revisions.begin(),revisions.end(),
                 [&](PresetRevision revision){ return m.graphics==previous(revision); }))
             m.graphics=updated;
     }
@@ -240,7 +254,7 @@ void writePreferences(const std::filesystem::path& file,const MenuState& m,
             writePartFinishes(out,car.installed)<<'\n';
         }
         if (units::imperial(m.units)) out<<"# apex_relay_units=imperial\n";
-        out<<"# apex_relay_audio="<<m.audio.game<<' '<<m.audio.radio<<' '<<m.radioOn<<'\n';
+        out<<"# apex_relay_audio="<<m.audio.game<<' '<<m.audio.radio<<' '<<m.radioOn<<' '<<m.radioMuted<<'\n';
         out<<"# apex_relay_paint=";
         for (std::size_t i=0;i<tuning.size();++i)
             out<<unsigned(i<body.size()?body[i].installed.paint:0u)<<' ';
