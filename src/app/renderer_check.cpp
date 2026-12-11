@@ -135,9 +135,11 @@ void verifyRenderer(rf::Platform& platform) {
     auto scaledHigh=high;
     scaledHigh.renderScale=.75f;
     const auto maximum=relay::graphics(GraphicsPreset::Max).renderer;
-    if (maximum.toneMapper!=gfx::ToneMapper::Filmic || maximum.textureQuality!=gfx::TextureQuality::Ultra ||
+    if (maximum.toneMapper!=gfx::ToneMapper::ACES || high.toneMapper!=gfx::ToneMapper::ACES ||
+        maximum.textureQuality!=gfx::TextureQuality::Ultra ||
         maximum.reflections!=gfx::Quality::Ultra || high.reflections!=gfx::Quality::High ||
-        high.antiAliasing!=gfx::AntiAliasing::TAA || high.upscaler!=gfx::Upscaler::Temporal ||
+        high.antiAliasing!=gfx::AntiAliasing::TAA || maximum.antiAliasing!=gfx::AntiAliasing::TAA ||
+        high.upscaler!=gfx::Upscaler::Temporal || maximum.localExposure>=.2f ||
         high.renderScale>=1.f || high.viewDistance<=800.f || maximum.viewDistance<=high.viewDistance)
         throw std::runtime_error("High and Max lost their quality settings");
     const std::array presets{

@@ -468,8 +468,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const float microRange=std::array{0.f,11.f,18.f,27.f}[options_.materialDetail];
     const float clutterRange=std::array{0.f,33.f,90.f,147.f}[options_.clutter]*float(options_.clutterRange)*.01f;
     const V3 sun=outdoor?outdoor->weather.sunDirection():world.environment.sunDirection;
-    const float casterRange=sun.y<.28f?48.f:31.f;
-    const bool sunShadows=settings.shadows!=gfx::Quality::Off && (!outdoor || outdoor->sunAltitude>-.018f);
+    const float casterRange=(sun.y<.28f?48.f:31.f)*
+        (settings.shadows==gfx::Quality::Ultra?1.5f:settings.shadows==gfx::Quality::High?1.19f:1.f);
+    const bool sunShadows=settings.shadows!=gfx::Quality::Off &&
+        (outdoor?outdoor->sunAltitude>-.018f:world.environment.sunIntensity>.001f);
     const auto nearShadowCaster=[&](const rf::VisibilityBounds& bounds,float eyeDistanceSquared,
                                     bool acceptsLocal=true) {
         // Keep a pole's casters in its own world-space influence as the camera passes.
@@ -576,8 +578,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             inView?distance:distance+28.f));
         const auto mesh=resident?batch.mesh:batch.coarse;
         if (!mesh.value) return;
+        const int facadeEdge=richMaterials && distance<42.f?std::min(fullEdge,2048):
+            distance<72.f?1024:distance<163.f?512:distance<290.f?256:128;
         const int textureEdge=batch.ledDisplay?(distance<53.f?(richMaterials?fullEdge:1024):512):
-            batch.facadeAtlas?(distance<72.f?1024:distance<163.f?512:distance<290.f?256:128):
+            batch.facadeAtlas?facadeEdge:
             distance<18.f && richMaterials?fullEdge:
             distance<26.f?1024:distance<68.f?512:distance<135.f?256:128;
         const float textureDistance=distance*(batch.ledDisplay?.62f:1.f)+(inView?0.f:55.f);
@@ -627,7 +631,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const auto& source=batch.material;
         requestTexture(source.albedoTexture,colorEdge,textureDistance);
         if (detailedMaterial) requestTexture(source.normalTexture,surfaceEdge,textureDistance+3.f);
-        const int ormLimit=richMaterials && inView && distance<25.f?1024:512;
+        const int ormLimit=richMaterials && inView && distance<22.f &&
+            (batch.facadeAtlas || batch.reflection==ReflectiveSurface::Asphalt)?2048:
+            richMaterials && inView && distance<48.f?1024:512;
         requestTexture(source.ormTexture,std::min(surfaceEdge,ormLimit),textureDistance+6.f);
         requestTexture(source.emissiveTexture,colorEdge,textureDistance+3.f);
         auto material=batch.material;
@@ -640,14 +646,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             material.emissive=colored(material.emissive,batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures);
         if (batch.reflection==ReflectiveSurface::Asphalt && outdoor) {
             material.indirectSpecular=std::array{0.f,.064f,.096f,.11f}[band]+
-                roadFilm*std::array{0.f,.42f,.80f,.89f}[band];
+                roadFilm*std::array{0.f,.40f,.71f,.82f}[band];
             material.wetness*=roadDamp*std::array{.26f,.64f,.87f,.98f}[band];
-            material.clearcoat=roadFilm*std::array{0.f,.12f,.37f,.53f}[band];
-            material.clearcoatRoughness=rf::mix(.48f,std::array{.45f,.34f,.23f,.16f}[band],roadFilm);
+            material.clearcoat=roadFilm*std::array{0.f,.10f,.28f,.42f}[band];
+            material.clearcoatRoughness=rf::mix(.49f,std::array{.47f,.36f,.256f,.205f}[band],roadFilm);
             // The retention map provides local wetness and gloss. Keep the aggregate roughness
             // under the coating and drown its smallest relief as the water film deepens.
-            material.normalScale*=1.f-.33f*roadFilm;
-            material.detail.relief*=1.f-.51f*roadFilm;
+            material.normalScale*=1.f-.42f*roadFilm;
+            material.detail.relief*=1.f-.59f*roadFilm;
+            material.detail.roughness*=1.f-.62f*roadFilm;
             material.parallaxDepthMetres*=options_.materialDetail<3?0.f:
                 (1.f-smooth(15.f,28.f,distance))*(1.f-.78f*roadFilm);
         } else if (batch.reflection==ReflectiveSurface::StreetFilm) {
@@ -869,7 +876,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         auto light=*fixture.light;
         light.intensity*=fixture.strength*smooth(0.f,8.f,fixtureEdge-fixture.distance);
         if (light.intensity<.001f) continue;
-        light.castShadow=false;
+        light.castShadow=light.castShadow && !outdoor && settings.shadows!=gfx::Quality::Off;
         light.contactShadowReach=0.f;
         renderer_.light(light);
     }

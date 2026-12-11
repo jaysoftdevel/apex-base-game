@@ -115,6 +115,7 @@ Scene::~Scene() {
     renderer_.destroyMesh(navigationMesh_);
     renderer_.destroyTexture(navigationInk_);
     releaseWorldArt(garage_);
+    if (showcase_) releaseWorldArt(*showcase_);
     for (const auto& room:workshopRooms_) if (room) releaseWorldArt(*room);
     for (const auto& room:siteRooms_) if (room) releaseWorldArt(*room);
     for (const auto& room:dealerRooms_) if (room) releaseWorldArt(*room);

@@ -191,7 +191,21 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
-        auto lastPreset=updated;
+        auto priorColor=updated;
+        if (current==GraphicsPreset::High || current==GraphicsPreset::Max) {
+            const bool max=current==GraphicsPreset::Max;
+            auto& previous=priorColor.renderer;
+            previous.toneMapper=max?gfx::ToneMapper::Filmic:gfx::ToneMapper::ACES;
+            previous.exposureCompensation=max?.14f:0.f;
+            previous.minExposureEV=-2.f;
+            previous.maxExposureEV=2.f;
+            previous.localExposure=max?.25f:0.f;
+            previous.contrast=1.025f;
+            previous.vignette=.03f;
+            previous.bloomThreshold=max?1.50f:1.72f;
+            previous.bloomStrength=max?.18f:.10f;
+        }
+        auto lastPreset=priorColor;
         if (current==GraphicsPreset::High) {
             auto& previous=lastPreset.renderer;
             previous.renderScale=1.f;
@@ -209,7 +223,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         auto previousDistance=previousUpscaling;
         if (current==GraphicsPreset::High) previousDistance.renderer.viewDistance=685.f;
         if (current==GraphicsPreset::Max) previousDistance.renderer.viewDistance=800.f;
-        if (m.graphics==lastPreset || m.graphics==previousUpscaling || m.graphics==previousDistance ||
+        if (m.graphics==priorColor || m.graphics==lastPreset || m.graphics==previousUpscaling || m.graphics==previousDistance ||
             std::any_of(revisions.begin(),revisions.end(),
                 [&](PresetRevision revision){ return m.graphics==previous(revision); }))
             m.graphics=updated;

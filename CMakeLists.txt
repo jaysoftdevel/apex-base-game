@@ -150,6 +150,7 @@ add_executable(apex-relay
     src/hud/opening.cpp
     src/hud/paint_shop.cpp
     src/hud/radio.cpp
+    src/hud/title.cpp
     src/hud/workshop.cpp
     src/hud/world_map.cpp
     src/scene/city_lighting.cpp

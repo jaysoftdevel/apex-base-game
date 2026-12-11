@@ -59,5 +59,8 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 python3 -B "$relay_root/tools/check_assets.py" "$relay_build_dir/assets" \
     --build-dir "$relay_build_dir" --configuration "$relay_configuration"
-# DJu: --dev-garage enables all car models in the main menu!
-exec "$relay_binary" "$@" "--dev-garage"
+# An ordinary source launch opens the developer garage. Diagnostic arguments keep their own mode.
+if (( $# == 0 )); then
+    exec "$relay_binary" --dev-garage
+fi
+exec "$relay_binary" "$@"

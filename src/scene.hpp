@@ -91,6 +91,7 @@ private:
     const GarageSite* previewSite_{};
     void releaseWorldArt(const WorldArt&);
     std::array<std::unique_ptr<WorldArt>,4> dealerRooms_;
+    std::unique_ptr<WorldArt> showcase_;
     WorldArt garage_;
     std::optional<CarClass> garagePreviewModel_;
     const WorldArt* garagePreviewRoom_{};

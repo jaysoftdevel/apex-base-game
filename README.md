@@ -1,12 +1,14 @@
-# Apex Game Base 0.0.1
+# Apex Game Base
 
-This workspace contains the Apex Relay game from the 0.100.31 baseline, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.108.
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.108. `ENGINE_REVISION` records the [synced engine commit](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
 ## Play the compiled release
 
 In the main menu and garages, scroll to zoom, hold the right mouse button and drag to pan, or drag with the middle button to orbit. The main menu and garages remember their camera framing independently during the session.
+
+The title presents the active car in a live pit bay. Its ceiling panels account for light on the car and the highlights in its paint. The workshops use their own lighting rig. Garage controls and vehicle specifications frame the car on either side.
 
 The radio uses the active keyboard layout. On German keyboards, press **+** for the next song, **#** for the next station and **-** to toggle mute. **T** switches the radio on or off. In driving and workshops the display shows the station, song and your device's local time. It shows the local weekday and date when the radio is off. Muting the radio keeps the current broadcast running silently.
 
@@ -18,9 +20,9 @@ Hold **Shift** under throttle to engage overdrive and consume nitrous when a kit
 
 Glassport uses right-hand traffic. The beltway and the north–south and east–west motorways each have three through lanes in both directions. Both cross-city routes connect to both directions of the beltway at each end. Two-lane turning links carry traffic between each pair of connecting carriageways. Local ramps connect the Beltway, M1 and M2 to surface streets, including six added accesses on the two cross-city motorways. Local exits begin with a gentle turn off the motorway. The Beltway uses 550-metre speed-change sections with 120-metre tapers. M1 and M2 use 140-metre speed-change sections with 72-metre tapers. Exit lanes lead into their off-ramps and end at the split. Acceleration lanes begin at their on-ramp connections. Short dotted lines tie the markings together and numbered signs guide drivers to the exits. The minimap draws the full visible highway deck and ramp curves. The three motorways use precomputed vertical profiles with gradual grade changes across shared decks. Concrete medians have 24-metre paved crossovers marked by cones that move when hit. The beltway encloses the metropolitan street network, with apartments, shops, offices, houses and workshops along the district streets. Connected suburban streets and neighborhood loops extend outside the Beltway. New residential plots fill suitable frontage, with smaller houses, local shops, and wider lots farther from downtown. The map shows eight more suburban races, 12 neighborhood workshops and eight additional fuel stops. Buildings and highway supports clear street pavement, waterfront routes, driveways and motorway decks.
 
-High and Max draw additional tree branches and leaf clusters, layered grass blades and planted flowers. The existing **Ground clutter** setting controls their visibility and range in Custom.
+High and Max draw additional tree branches and leaf clusters, layered grass blades and planted flowers. The existing **Ground clutter** setting controls their visibility and range in Custom. The highest material detail streams sharper nearby façade and wet-road maps as needed.
 
-Both backends render using linear HDR, with ACES tone mapping in High and Filmic in Max. In the OpenGL renderer, High and Max use depth-clustered lighting and HDR temporal reconstruction. The temporal pass resolves the moving HDR scene before exposure and bloom, and the reflection pass uses the same color clipping for its history. A sunset HDR panorama supplies light and reflections as the sun approaches the horizon. Wet asphalt retains its surface texture beneath a reflective water film. OpenGL High and Max combine screen-space reflections with local probes and a mirrored view of nearby rivers and lakes. The Graphics menu shows both requested and active values when a backend or driver adjusts a setting.
+Both backends render using linear HDR. High and Max use ACES tone mapping. Max extends sun shadow coverage and limits the exposure lift and bloom that can flatten night scenes. In the OpenGL renderer, High and Max use depth-clustered lighting and HDR temporal reconstruction. The temporal pass resolves the moving HDR scene before exposure and bloom, and the reflection pass uses the same color clipping for its history. A sunset HDR panorama supplies light and reflections as the sun approaches the horizon. Wet asphalt retains its surface texture beneath a reflective water film. OpenGL High and Max combine screen-space reflections with local probes and a mirrored view of nearby rivers and lakes. The Graphics menu shows both requested and active values when a backend or driver adjusts a setting.
 
 Car paint and polished trim use separate paint and clearcoat roughness values. OpenGL combines the sky with prefiltered local reflections at scene resolution. Moving cars stay out of the OpenGL incremental city cubemap captures, and their planar reflections still appear on nearby water. Sun and spotlight filters account for the orientation of the surface receiving the shadow.
 

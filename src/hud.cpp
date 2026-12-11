@@ -108,6 +108,7 @@ Interface::Interface(gfx::Renderer& renderer,const std::filesystem::path& path) 
 }
 Interface::~Interface() {
     if (fontAtlas_.value) renderer_.destroyTexture(fontAtlas_);
+    if (titleShade_.value) renderer_.destroyTexture(titleShade_);
 }
 const Interface::Glyph& Interface::glyph(Face face,char c) const {
     const auto code=static_cast<unsigned char>(c);
@@ -141,10 +142,9 @@ void Interface::right(std::string_view text,float x,float y,float size,Color col
     label(text,x-measure(text,size,face),y,size,color,face);
 }
 void Interface::panel(Rect shape,Color background,Color accent) {
-    renderer_.rect(shape.x,shape.y,shape.w,shape.h,background);
-    renderer_.rect(shape.x,shape.y,shape.w,1,rule);
-    renderer_.rect(shape.x,shape.y,34,2,accent);
-    renderer_.rect(shape.x,shape.y+shape.h-1,shape.w,1,{rule.r,rule.g,rule.b,.36f});
+    renderer_.roundedRect(shape.x,shape.y,shape.w,shape.h,7,{.22f,.29f,.33f,background.a*.69f});
+    renderer_.roundedRect(shape.x+1,shape.y+1,shape.w-2,shape.h-2,6,background);
+    renderer_.rect(shape.x+10,shape.y+1,39,2,accent);
 }
 bool Interface::settingArrow(Rect box,const UiInput& input,int direction,bool enabled) {
     const bool hover=enabled && input.x>=box.x && input.x<box.x+box.w && input.y>=box.y && input.y<box.y+box.h;
@@ -180,12 +180,10 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
         const float y=rect.y+float(i)*step;
         const bool selected=i==focus && row.enabled;
         if (selected) {
-            renderer_.rect(rect.x,y,rect.w,rect.h,{.103f,.143f,.094f,.97f});
-            renderer_.rect(rect.x,y,3.f,rect.h,lime);
-            renderer_.rect(rect.x+3,y+rect.h-1,rect.w-3,1,{lime.r,lime.g,lime.b,.31f});
+            renderer_.roundedRect(rect.x,y,rect.w,rect.h,5.f,{.132f,.179f,.101f,.98f});
+            renderer_.roundedRect(rect.x+4.f,y+5.f,3.f,rect.h-10.f,1.5f,lime);
         } else {
-            renderer_.rect(rect.x,y,rect.w,rect.h,{ink.r,ink.g,ink.b,.86f});
-            renderer_.rect(rect.x,y+rect.h-1,rect.w,1,{rule.r,rule.g,rule.b,.34f});
+            renderer_.roundedRect(rect.x,y,rect.w,rect.h,5.f,{ink.r,ink.g,ink.b,.84f});
         }
         label(row.name,rect.x+15,y+rect.h*.5f-12.f,19.f,row.enabled?(selected?white:muted):faint);
         if (row.adjust) {
@@ -212,8 +210,8 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
     return {};
 }
 void Interface::header(std::string_view eyebrow,std::string_view heading) {
-    renderer_.rect(0,0,1280,90,{.018f,.024f,.031f,.93f});
-    renderer_.rect(0,88,1280,1,rule);
+    renderer_.rect(0,0,1280,90,{.016f,.022f,.028f,.95f});
+    renderer_.rect(0,89,1280,1,rule);
     renderer_.line(42,59,57,31,lime,4);
     renderer_.line(54,59,69,31,lime,4);
     label("APEX RELAY",83,31,23,white,Display);

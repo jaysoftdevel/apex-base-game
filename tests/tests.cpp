@@ -765,6 +765,11 @@ void weatherAndSignals() {
     };
     const auto [clearDay,dayLights]=illuminate(noon.sample(),true,lightingSettings);
     const auto [clearNight,nightLights]=illuminate(midnight.sample(),true,lightingSettings);
+    const auto [maximumDay,maximumLights]=illuminate(noon.sample(),true,gfx::GraphicsSettings::max());
+    require(clearNight.groundColor.g*clearNight.ambientIntensity<clearDay.groundColor.g*clearDay.ambientIntensity*.28f &&
+        nightLights.fixtures>.85f && clearDay.stars.intensity<clearNight.stars.intensity*.10f &&
+        maximumDay.shadowDistance>clearDay.shadowDistance*1.20f,
+        "Night contrast, powered fixtures or the extended Max shadow coverage were lost");
     auto rainy=noon.sample();
     rainy.kind=Weather::HeavyRain;
     rainy.cloud=.97f;

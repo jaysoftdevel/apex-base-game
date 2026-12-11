@@ -78,7 +78,7 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
     }
     const float pan=centered?garageYaw_:title?.12f*std::sin(time*.23f):.22f*std::sin(time*.28f);
     const V3 position=showroom?V3{-5.75f,1.86f,4.18f}:
-        centered?V3{-6.8f,2.03f,5.4f}:title?V3{-7.22f,1.80f,4.33f}:V3{-7.46f,2.12f,4.76f};
+        centered?V3{-6.8f,2.03f,5.4f}:title?V3{-7.4f,1.57f,4.82f}:V3{-7.46f,2.12f,4.76f};
     V3 eye=rf::rotate(position,pan)+V3{0,centered?garagePitch_:0.f,0};
     V3 target=showroom?pivot+V3{-.40f,0,.08f}:centered?pivot:title?V3{-.63f,.68f,-1.61f}:V3{-.64f,.70f,-1.43f};
     if (title) {
@@ -100,7 +100,10 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
     applyLens(camera,Shot::Garage,dt,rf::dot(pivot-eye,camera.direction));
     WorldArt* room=&garage_;
     const auto role=workshop.value_or(WorkshopRoom::Performance);
-    if (showroom) {
+    if (title) {
+        if (!showcase_) showcase_=std::make_unique<WorldArt>(buildShowcase(renderer_));
+        room=showcase_.get();
+    } else if (showroom) {
         auto& cached=dealerRooms_[unsigned(cityLayout().facility(*showroom).tier())];
         if (!cached) cached=std::make_unique<WorldArt>(buildShowroom(renderer_,*showroom));
         room=cached.get();
@@ -125,7 +128,7 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
     environment.atmosphere.time=time;
     environment.deltaSeconds=dt;
     environment.motionBlurScale=0.f;
-    const VehicleLook look{carSpec(model).color,style,wear,headlights?1.f:0.f};
+    const VehicleLook look{carSpec(model).color,style,wear,headlights?1.f:title?.62f:0.f};
     drawGarageVehicle(*room,camera,environment,pivot,model,look,rideOffset);
     return camera;
 }

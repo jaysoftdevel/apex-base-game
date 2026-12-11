@@ -69,14 +69,6 @@ void Interface::map(const Track& track,Rect r,Color color,const Race* race) {
         renderer_.rect(u-3.5f,v-3.5f,7,7,lime);
     }
 }
-void Interface::liveryTag(CarClass model,float x,float y) {
-    const auto& spec=carSpec(model);
-    renderer_.rect(x,y,307,76,{ink.r,ink.g,ink.b,.85f});
-    renderer_.rect(x,y,3,76,spec.color);
-    label(upper(spec.category),x+14,y+8,12,lime,Mono);
-    label(spec.name,x+13,y+23,31,white,Display);
-    label(spec.drivetrain,x+15,y+56,11,muted,Mono);
-}
 void Interface::standings(const Championship& series,float x,float y,float w) {
     if (!series.active) {
         panel({x,y,w,152},ink,lime);
@@ -111,30 +103,13 @@ void Interface::standings(const Championship& series,float x,float y,float w) {
 Choice Interface::menu(Screen screen,const MenuState& m,const Championship& series,const Race* race,
                        const UiInput& input,int& focus,const EventLeaderboard* records,const RecordedRun* result,
                        std::string_view recordsStatus) {
+    if (screen==Screen::Title) return titleMenu(m,input,focus);
     const auto& spec=carSpec(m.model);
     std::vector<Button> rows;
     const bool modelSelector=screen==Screen::Garage && m.carModelSelection();
     Rect list{43,408,392,42};
     float step=49;
-    if (screen==Screen::Title) {
-        for (int i=0;i<60;++i) {
-            const float t=float(i)/59.f;
-            renderer_.rect(float(i)*11.5f,0,11.7f,720,{.018f,.023f,.034f,.95f*std::pow(1.f-t,1.23f)});
-        }
-        renderer_.line(49,69,70,35,lime,5.8f);
-        renderer_.line(66,69,87,35,lime,5.8f);
-        renderer_.line(83,69,104,35,{.36f,.77f,.96f,1},5.8f);
-        label("APEX",46,67,108,white,Display);
-        label("RELAY",44,156,127,lime,Display);
-        renderer_.rect(51,282,361,1.2f,{.59f,.75f,.82f,.55f});
-        list={50,298,375,30}; step=34;
-        rows={{"Continue","",false,m.canContinue},{"Open world",""},{"Garage",""},
-              {"Settings",""},{"Controls",""},{"Load Game","",false,m.hasManualSave},{"Career",""},
-              {"Graphics benchmark","24 PASSES"},{"Exit",""}};
-        liveryTag(m.model,926,556);
-        if (!m.status.empty()) label(m.status,51,650,13,warning);
-        footer("UP / DOWN  SELECT    ENTER  OPEN    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT");
-    } else if (screen==Screen::Difficulty) {
+    if (screen==Screen::Difficulty) {
         header("DRIVER SETUP","Choose difficulty");
         panel({43,124,498,309},ink,lime);
         label("Each race has seven AI drivers of increasing skill.",63,148,18,white);
@@ -163,18 +138,22 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         }
         list={56,194,307,35}; step=42;
         const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;
-        panel({949,124,288,rearWing?213.f:189.f},ink,lime);
-        label("POWERTRAIN",965,140,13,lime,Mono);
-        label(number(units::torque(setup.torque,units_))+units::torqueSuffix(units_)+"   "+number(kw/.745699872f)+" BHP   "+number(kw/.73549875f)+" PS",
-            967,174,15,white,Mono);
-        label(number(units::mass(spec.mass,units_))+units::massSuffix(units_),967,207,14,muted,Mono);
+        panel({949,124,288,rearWing?211.f:182.f},ink,lime);
+        label("POWERTRAIN",968,140,12,lime,Mono);
+        const auto horsepower=number(kw/.745699872f);
+        label(horsepower,966,158,36,white,Display);
+        label("BHP",973+measure(horsepower,36,Display),177,12,muted,Mono);
+        right(number(kw/.73549875f)+" PS",1218,177,14,white,Mono);
+        renderer_.rect(967,209,252,1,rule);
+        label(number(units::torque(setup.torque,units_))+units::torqueSuffix(units_),967,220,15,white,Mono);
+        right(number(units::mass(spec.mass,units_))+units::massSuffix(units_),1218,220,15,muted,Mono);
         const auto loads=aerodynamicLoads(spec,setup,{},{.speed=200.f/3.6f,.frontRideDelta=setup.rideOffset,
             .rearRideDelta=setup.rideOffset,.spoilerDeployment=1.f});
         const auto front=std::to_string(std::lround(100.f*loads.front/std::max(1.f,loads.downforce())));
         label(decimal(units::force(loads.downforce(),units_),units::imperial(units_)?0:1)+units::forceSuffix(units_)+
-            " DOWN  /  "+front+"% FRONT AT "+(units::imperial(units_)?"124 MPH":"200 KM/H"),967,241,10,muted,Mono);
+            " DOWN  /  "+front+"% FRONT AT "+(units::imperial(units_)?"124 MPH":"200 KM/H"),967,256,11,muted,Mono);
         if (rearWing)
-            label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,266,11,muted,Mono);
+            label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,282,11,muted,Mono);
         footer("LEFT / RIGHT  ADJUST    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     } else if (screen==Screen::Tournament) {
         const bool complete=series.active && series.round==roundCount;
