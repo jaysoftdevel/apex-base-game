@@ -50,7 +50,9 @@ public:
 private:
     struct OutdoorLight {
         const WeatherFrame& weather;
-        float fixtures, streetLamps, sunAltitude;
+        float fixtures, streetLamps;
+        V3 sunDirection;
+        float shadowDistance,shadowReceiverLead;
         bool planarWater;
         const Race* race{};
         float alpha=1.f;

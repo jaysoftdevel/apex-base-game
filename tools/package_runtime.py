@@ -72,6 +72,34 @@ def audio_asset(name, path):
     return name.startswith("audio/") and (path.suffix == ".wav" or path.name == "profile.txt")
 
 
+def copy_material_input(source, target):
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
+def require_cooked_facades(compiled):
+    for texture in FACADE_TEXTURES:
+        if not (compiled / Path(texture).with_suffix(".mip")).is_file():
+            raise RuntimeError(f"The texture cooker did not produce the chain for {texture}")
+
+
+def cook_facades(cooker, out):
+    source = GAME_ASSETS / "glassport/materials"
+    out.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="relay-facades-", dir=out.parent) as temp:
+        work = Path(temp)
+        inputs, compiled = work / "input", work / "compiled"
+        inputs.mkdir()
+        for texture in sorted((*source.glob("facade-hd-*.png"), *source.glob("facade-urban-*.png"))):
+            copy_material_input(texture, inputs / texture.name)
+        subprocess.run([str(cooker.resolve()), str(inputs), str(compiled)], check=True)
+        require_cooked_facades(compiled)
+        for texture in compiled.iterdir():
+            texture.replace(out / texture.name)
+
+
 def world_payload(cooker, work):
     check_world(GAME_ASSETS)
     source = GAME_ASSETS / "glassport/materials"
@@ -82,14 +110,9 @@ def world_payload(cooker, work):
         material_input.mkdir()
         for file in source.glob("*.png"):
             if file.name not in LEGACY_FACADES:
-                try:
-                    os.link(file, material_input / file.name)
-                except OSError:
-                    shutil.copyfile(file, material_input / file.name)
+                copy_material_input(file, material_input / file.name)
     subprocess.run([str(cooker.resolve()), str(material_input), str(compiled)], check=True)
-    for texture in FACADE_TEXTURES:
-        if not (compiled / Path(texture).with_suffix(".mip")).is_file():
-            raise RuntimeError(f"The texture cooker did not produce the chain for {texture}")
+    require_cooked_facades(compiled)
     files = {}
     raw_materials = set()
     for relative, file in assets_in(GAME_ASSETS / "glassport"):
@@ -315,6 +338,9 @@ def main():
     pack = commands.add_parser("cook")
     pack.add_argument("--cooker", type=Path, required=True)
     pack.add_argument("--out", type=Path, required=True)
+    facades = commands.add_parser("cook-facades")
+    facades.add_argument("--cooker", type=Path, required=True)
+    facades.add_argument("--out", type=Path, required=True)
     component = commands.add_parser("pack")
     component.add_argument("component", choices=PACKS)
     component.add_argument("--out", type=Path, required=True)
@@ -330,6 +356,8 @@ def main():
     args = parser.parse_args()
     if args.operation == "cook":
         cook(args.cooker, args.out)
+    elif args.operation == "cook-facades":
+        cook_facades(args.cooker, args.out)
     elif args.operation == "pack":
         pack_component(args.component, args.out, args.cooker)
     elif args.operation == "stage":

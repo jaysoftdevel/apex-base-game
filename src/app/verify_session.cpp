@@ -1,9 +1,11 @@
 #include "game.hpp"
 #include "performance_trace.hpp"
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <jsd/project.hpp>
 #include <sstream>
+#include <vector>
 
 namespace relay::app {
 
@@ -133,6 +135,36 @@ void Game::verifySession() {
     act({int(DriverSkill::Expert)});
     require(screen_==Screen::Race && race_->openWorld() && race_->racers.front().vehicle.model==selected,
         "Open World did not start with the Daybreak 20");
+    {
+        const auto& art=scene_.cityArt();
+        const auto& city=cityLayout();
+        require(art.industrialDistrict && art.palisadeCenter &&
+            rf::flatDistance(*art.industrialDistrict,*art.palisadeCenter)>200.f,
+            "The two new districts are missing or overlap");
+        std::vector<unsigned> industrialStreets,neighborhoodStreets;
+        unsigned factories=0,rowBuildings=0,localShops=0;
+        for (const auto& building:art.mapBuildings) {
+            if (!building.industrial && !building.palisadeRow) continue;
+            require(building.industrial!=building.palisadeRow && building.sourceStreet &&
+                *building.sourceStreet<city.streets().size() && building.streetAccess &&
+                !city.highway().reserves(building.center,std::hypot(building.halfWidth,building.halfDepth)),
+                "A district building has conflicting placement or no safe street access");
+            auto& streets=building.industrial?industrialStreets:neighborhoodStreets;
+            if (std::ranges::find(streets,*building.sourceStreet)==streets.end()) streets.push_back(*building.sourceStreet);
+            factories+=building.industrial;
+            rowBuildings+=building.palisadeRow;
+            localShops+=building.palisadeRow && building.commercial;
+        }
+        require(factories>=8 && industrialStreets.size()>=3 && art.industrialChimneys.size()>=4,
+            "Foundry Works is missing its connected factory sites or chimneys");
+        require(rowBuildings>=12 && neighborhoodStreets.size()>=3 && localShops>=2,
+            "Palisade Row is missing its street-facing buildings or storefronts");
+        setMap(true);
+        render(1.f/60.f,{},false);
+        setMap(false);
+        std::cout<<factories<<" industrial buildings, "<<art.industrialChimneys.size()<<" chimneys, and "
+            <<rowBuildings<<" Palisade Row buildings with "<<localShops<<" storefronts verified\n";
+    }
     FramePhases trafficArt;
     {
         const FrameMeasurement measure(trafficArt);
@@ -148,8 +180,8 @@ void Game::verifySession() {
     require(rf::distance(driver.position,car.state.position)<1.1f &&
         rf::dot(driver.direction,rf::transformVector(car.pose(1.f),{0,0,1}))>.94f,
         "The Daybreak 20 cockpit camera missed the driver's seat");
-    require(driver.farPlane==2.f*renderer_.settings().effective.viewDistance,
-        "The open-world camera does not reach the doubled building distance");
+    const float buildingDistance=renderer_.settings().effective.viewDistance*(menu_.graphics.materialDetail>=3?2.25f:2.f);
+    require(driver.farPlane==buildingDistance,"The open-world camera does not reach the skyline distance");
     view_=previousView;
     scene_.cameraCut();
     car.fuel=car.spec().tank*.31f;

@@ -39,12 +39,13 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
     environment.contactShadows=false;
     auto& art=vehicleArt(model);
     const float distance=rf::distance(camera.position,pivot);
+    const VehicleStructureView vehicleStructures(camera,aspect_);
     if (garagePreviewModel_!=model || garagePreviewRoom_!=&room || garagePreviewDetail_!=options_.geometry) {
         // Submit the selected car before presenting it. Its detail meshes are
         // resident before the draw, even when it needs multiple normal upload budgets.
         renderer_.begin(camera,environment);
         art.preloadParked(distance,options_.geometry);
-        art.park(distance,look,rideOffset,options_.geometry);
+        art.park(distance,look,rideOffset,options_.geometry,&vehicleStructures);
         renderer_.end();
         renderer_.resetHistory(false);
         garagePreviewModel_=model;
@@ -53,7 +54,7 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
     }
     renderer_.begin(camera,environment);
     drawWorld(room,camera,environment.atmosphere.time,pivot);
-    art.park(distance,look,rideOffset,options_.geometry);
+    art.park(distance,look,rideOffset,options_.geometry,&vehicleStructures);
 }
 
 void Scene::PreviewFraming::apply(const OrbitInput& input,V3& eye,V3& target) {

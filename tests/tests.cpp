@@ -4,6 +4,7 @@
 #include "race.hpp"
 #include "race_records.hpp"
 #include "scene/city_environment.hpp"
+#include "scene/city_shadows.hpp"
 #include "city_benchmark.hpp"
 #include "city_survey.hpp"
 #include "legacy_vehicle_limits.hpp"
@@ -72,6 +73,28 @@ void sceneryVisibility() {
     OcclusionGrid turned(rf::cameraVisibilityMatrix(eye,{1,0,0},90.f,1.f,.05f,100.f));
     turned.add({{-7,-6,12},{14,0,0},{0,12,0},{0,0,-1}},eye,100.f);
     require(!turned.hides({{24,0,0},{1,1,1}}),"A camera turn left an occluder in the viewport");
+
+    gfx::Camera camera;
+    camera.position={0,2,0};
+    camera.direction=forward;
+    camera.fovDegrees=60.f;
+    camera.farPlane=500.f;
+    constexpr float aspect=16.f/9.f;
+    const auto lowSun=rf::normalized(V3{.96f,.28f,0});
+    const auto highSun=rf::normalized(V3{.2f,.98f,0});
+    const rf::VisibilityBounds tower{{245.f,50.f,45.f},{8.f,50.f,8.f}};
+    const CullingFrustum cityCamera(rf::cameraVisibilityMatrix(camera.position,forward,60.f,aspect,
+        camera.nearPlane,camera.farPlane));
+    const scene_detail::CityShadowView highQuality(camera,aspect,lowSun,195.f,0.f,0.f);
+    require(!cityCamera.intersects(tower) && highQuality.intersects(tower) &&
+        highQuality.intersects({tower.center,tower.halfExtent+V3{4,3,4}}) &&
+        !scene_detail::CityShadowView(camera,aspect,highSun,195.f,0.f,0.f).intersects(tower) &&
+        !scene_detail::CityShadowView(camera,aspect,lowSun,78.f,0.f,0.f).intersects(tower),
+        "Tall off-camera buildings must cast low-sun shadows onto visible streets within the shadow range");
+    const rf::VisibilityBounds approaching{{100.f,40.f,185.f},{1.f,30.f,1.f}};
+    require(!scene_detail::CityShadowView(camera,aspect,lowSun,150.f,0.f,0.f).intersects(approaching) &&
+        scene_detail::CityShadowView(camera,aspect,lowSun,150.f,26.f,0.f).intersects(approaching),
+        "The driving shadow receiver margin must stage the caster before it enters the map range");
 }
 void geometry() {
     const OpenWorld world;
@@ -916,6 +939,33 @@ void ambientTraffic() {
     const OpenWorld map;
     const auto& city=cityLayout();
     const auto& motorways=city.highway().sections();
+    unsigned controlledTJunctions=0,controlledRampJunctions=0,uncontrolledOutside=0;
+    for (unsigned index=0;index<city.junctions().size();++index) {
+        const auto& node=city.junctions()[index];
+        unsigned incoming=0,controlled=0;
+        bool ramp=false;
+        std::array<bool,2> phases{};
+        for (const auto street:node.streets) {
+            const auto& road=city.streets()[street];
+            const bool first=road.junctions[0]==index;
+            const auto& mark=approachMarkings(city,street,first);
+            ramp|=road.rampDirection!=0;
+            const bool arrives=!road.rampDirection || (first?road.rampDirection<0:road.rampDirection>0);
+            incoming+=arrives;
+            if (!mark.signalled) continue;
+            require(arrives && mark.stop>mark.signalStation && std::abs(mark.signalOffset)>road.halfWidth &&
+                mark.signalHeight>=3.8f,"A signal was installed without a valid inbound stop line and mount");
+            ++controlled;
+            phases[mark.alternate]=true;
+        }
+        require(controlled==0 || (controlled==incoming && phases[0] && phases[1]),
+            "An intersection was left under partial signal control");
+        controlledTJunctions+=controlled>0 && node.streets.size()==3 && city.urbanDensity(node.position)>=.49f;
+        controlledRampJunctions+=controlled>0 && ramp;
+        uncontrolledOutside+=controlled==0 && node.streets.size()==3 && !city.insideBeltway(node.position);
+    }
+    require(controlledTJunctions>0 && controlledRampJunctions>0 && uncontrolledOutside>0,
+        "Signals did not distinguish busy urban and ramp junctions from quiet rural junctions");
     const auto check=[&](V3 ground,V3 forward,bool expressway) {
         Race race(map,CarClass::ToyotaCorolla,{},ground,forward);
         unsigned moving=0,stoppedAtRed=0;
@@ -960,11 +1010,14 @@ void ambientTraffic() {
                 if (vehicle.speed>.17f) continue;
                 const bool towards=along>0.f;
                 const auto streetId=unsigned(pavement.street-city.streets().data());
-                const auto marks=approachMarkings(city,streetId,!towards);
+                const auto& marks=approachMarkings(city,streetId,!towards);
                 const float distance=(towards?street.length-projection.along:projection.along)-marks.stop;
                 if (marks.stop>0.f && distance>1.8f && distance<4.f &&
-                    signalAspect(weather.seconds,street.junctions[towards],marks.alternate)==SignalAspect::Red)
+                    signalAspect(weather.seconds,street.junctions[towards],marks.alternate)==SignalAspect::Red) {
+                    const float bumper=(vehicle.spec().length*.5f-vehicle.spec().massCenter())*std::abs(along);
+                    require(distance+.06f>=bumper+.29f,"Stopped ambient traffic crossed the painted signal stop line");
                     ++stoppedAtRed;
+                }
             }
         }
         require(moving>30,"Ambient traffic failed to keep moving through nearby roads");

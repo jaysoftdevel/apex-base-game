@@ -32,8 +32,8 @@ inline bool opaquePass(const gfx::Material& material) {
     return material.alphaMode==gfx::AlphaMode::Opaque || material.alphaMode==gfx::AlphaMode::Mask;
 }
 
-inline constexpr float buildingViewDistance(float baseRange) {
-    return 2.f*baseRange;
+inline constexpr float buildingViewDistance(float baseRange,bool richMaterials) {
+    return baseRange*(richMaterials?2.25f:2.f);
 }
 
 inline bool buildingLayer(SceneryLayer layer) {

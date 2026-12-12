@@ -200,6 +200,27 @@ set(retired_assets startup/relay-opening.film startup/relay-race-opening.film ra
     audio/v8-mid.wav
     audio/v8-high.wav)
 list(TRANSFORM retired_assets PREPEND "$<TARGET_FILE_DIR:apex-relay>/assets/")
+set(relay_stage_facades)
+if(NOT CMAKE_CROSSCOMPILING)
+    # Native development launches use loose assets. Run the same BC7/BC5 cooker
+    # used by release packs once per changed source set, outside the drive loop.
+    set(facade_source "${CMAKE_CURRENT_SOURCE_DIR}/game-assets/assets/glassport/materials")
+    file(GLOB facade_inputs CONFIGURE_DEPENDS "${facade_source}/facade-hd-*.png" "${facade_source}/facade-urban-*.png")
+    set(facade_cache "${CMAKE_CURRENT_BINARY_DIR}/compiled-facades/$<CONFIG>")
+    set(facade_mips)
+    foreach(facade IN LISTS facade_inputs)
+        get_filename_component(name "${facade}" NAME_WE)
+        list(APPEND facade_mips "${facade_cache}/${name}.mip")
+    endforeach()
+    add_custom_command(OUTPUT ${facade_mips}
+        COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" cook-facades
+            --cooker "$<TARGET_FILE:jsd-cook-materials>" --out "${facade_cache}"
+        DEPENDS jsd-cook-materials ${facade_inputs} "${RELAY_PACK_TOOL}" "${RELAY_ASSET_CHECK}"
+        VERBATIM)
+    add_custom_target(relay-facades DEPENDS ${facade_mips})
+    set(relay_stage_facades COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${facade_mips}
+        "$<TARGET_FILE_DIR:apex-relay>/assets/glassport/materials")
+endif()
 add_custom_target(relay-assets
     COMMAND "${CMAKE_COMMAND}" -E rm -f ${retired_assets}
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/cinematics"
@@ -208,7 +229,11 @@ add_custom_target(relay-assets
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/audio/engines"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/game-assets/assets" "$<TARGET_FILE_DIR:apex-relay>/assets"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/car-assets/assets" "$<TARGET_FILE_DIR:apex-relay>/assets"
+    ${relay_stage_facades}
     VERBATIM)
+if(TARGET relay-facades)
+    add_dependencies(relay-assets relay-facades)
+endif()
 option(RACE_COPY_LOOSE_ASSETS "Copy raw assets for development runs" ON)
 if(RACE_COPY_LOOSE_ASSETS)
     add_dependencies(apex-relay relay-assets)

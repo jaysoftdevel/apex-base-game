@@ -9,8 +9,7 @@ using namespace hud_detail;
 
 MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std::optional<Venue> activeRoute,
                               const Navigation* navigation,const UiInput& input,int& focus,MapView& view,
-                              std::span<const MapBuilding> buildings,std::span<const MapRecreation> recreation,
-                              PerformanceClass carClass) {
+                              const WorldArt& art,PerformanceClass carClass) {
     header("GLASSPORT","City map");
     constexpr Rect allEvents{998.f,134.f,102.f,26.f}, matchingEvents{1103.f,134.f,116.f,26.f};
     const bool overAll=pointsAt(input,allEvents.x,allEvents.y,allEvents.w,allEvents.h);
@@ -160,7 +159,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     fillRegion(bank,mapWater);
     const auto& lake=city.lake();
     for (std::size_t i=0,j=lake.size()-1;i<lake.size();j=i++) line(lake[j],lake[i],mapShore,1.2f);
-    for (const auto& park:recreation) {
+    for (const auto& park:art.mapRecreation) {
         const auto screen=project(park.center);
         const auto radius=(park.halfWidth+park.halfDepth)*scale;
         if (radius<.65f || !MapView::contains(screen.x,screen.z,-radius)) continue;
@@ -170,7 +169,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
     if (view.zoom>2.35f) {
         const float fade=rf::clamp((view.zoom-2.35f)/1.5f);
-        for (const auto& building:buildings) {
+        for (const auto& building:art.mapBuildings) {
             const Color footprint=building.landmark?Color{.29f,.26f,.17f,.81f*fade}:Color{.116f,.157f,.17f,.84f*fade};
             const Color rim=building.landmark?Color{.57f,.51f,.30f,.88f*fade}:Color{.204f,.27f,.30f,.85f*fade};
             const auto drawWing=[&](V3 p,float w,float d) {
@@ -316,14 +315,30 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         MapLabel{"HIGHRIDGE",{-200.f,0.f,2495.f}},MapLabel{"GLASSHOUSE",{2595.f,0.f,480.f}},
         MapLabel{"GRANARY",{225.f,0.f,-3350.f}},MapLabel{"BEACON RIDGE",{-2920.f,0.f,470.f}}
     };
-    for (const auto& feature:names) {
-        const auto at=project(feature.position);
+    std::array<Rect,names.size()+2> labelBounds{};
+    std::size_t labelsDrawn=0;
+    const auto districtLabel=[&](std::string_view name,V3 anchor,Color ink) {
+        const auto at=project(anchor);
         const float size=view.zoom>2.35f?11.f:9.5f;
-        const float width=measure(feature.name,size,Mono);
-        if (!MapView::contains(at.x-width*.5f,at.z,31.f) || !MapView::contains(at.x+width*.5f,at.z,31.f)) continue;
-        renderer_.roundedRect(at.x-width*.5f-5.f,at.z-3.f,width+10.f,size+5.f,4.f,{.036f,.074f,.116f,.94f});
-        label(feature.name,at.x-width*.5f,at.z-1.f,size,{.58f,.76f,.87f,1},Mono);
-    }
+        const float width=measure(name,size,Mono);
+        constexpr std::array shifts{0.f,-21.f,21.f};
+        for (float dy:shifts) {
+            const Rect badge{at.x-width*.5f-5.f,at.z+dy-3.f,width+10.f,size+5.f};
+            if (!MapView::contains(badge.x,badge.y,24.f) ||
+                !MapView::contains(badge.x+badge.w,badge.y+badge.h,24.f)) continue;
+            if (std::ranges::any_of(std::span(labelBounds).first(labelsDrawn),[&](Rect other) {
+                return badge.x<other.x+other.w+4.f && badge.x+badge.w+4.f>other.x &&
+                    badge.y<other.y+other.h+3.f && badge.y+badge.h+3.f>other.y;
+            })) continue;
+            labelBounds[labelsDrawn++]=badge;
+            renderer_.roundedRect(badge.x,badge.y,badge.w,badge.h,4.f,{.036f,.074f,.116f,.94f});
+            label(name,badge.x+5.f,badge.y+2.f,size,ink,Mono);
+            return;
+        }
+    };
+    if (art.industrialDistrict) districtLabel("FOUNDRY WORKS",*art.industrialDistrict,{.92f,.72f,.45f,1});
+    if (art.palisadeCenter) districtLabel("PALISADE ROW",*art.palisadeCenter,{.80f,.83f,.69f,1});
+    for (const auto& feature:names) districtLabel(feature.name,feature.position,{.58f,.76f,.87f,1});
 
     struct Pin { int index; V3 point, badge; };
     std::vector<Pin> pins;
@@ -438,7 +453,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     filterButton(matchingEvents,upper(performanceNames[unsigned(carClass)])+" ONLY",view.matchingEventsOnly,overMatching);
     renderer_.rect(164.f,615.f,16.f,10.f,metropolitanMapColor);
     label("METROPOLITAN AREA",187.f,612.f,11,muted,Mono);
-    if (!recreation.empty()) {
+    if (!art.mapRecreation.empty()) {
         renderer_.rect(327.f,615.f,16.f,10.f,mapPark);
         label("PARKS",350.f,612.f,11,muted,Mono);
     }

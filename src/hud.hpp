@@ -117,8 +117,7 @@ public:
     void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,const WeatherFrame&);
     void setUnits(UnitSystem units) { units_=units; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
-                      const UiInput&,int& focus,MapView&,std::span<const MapBuilding> buildings,
-                      std::span<const MapRecreation> recreation,PerformanceClass carClass);
+                      const UiInput&,int& focus,MapView&,const WorldArt&,PerformanceClass carClass);
     void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,PerformanceClass carClass,std::string_view message={},
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
                  float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f,bool matchingEventsOnly=false);

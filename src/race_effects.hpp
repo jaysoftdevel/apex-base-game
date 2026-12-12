@@ -8,11 +8,14 @@
 namespace relay {
 
 struct PavingGrid;
+class VehicleFitment;
 
 class RaceEffects {
 public:
     void update(const Race&,std::span<const RaceImpact>,float dt,std::span<const RoadsideImpact> roadside={});
     void sampleTires(const Race&,const PavingGrid* paving=nullptr);
+    std::optional<unsigned> takeExhaustSample();
+    void exhaust(const Vehicle&,const Mat4&,const VehicleFitment&,const WeatherFrame&,float distance);
     void draw(gfx::Renderer&,const gfx::Camera&,float aspect);
     void configure(unsigned density,bool markings);
     void resetPlayerTrail() { trails_.front()={}; }
@@ -32,7 +35,7 @@ private:
         bool dirty{};
     };
     void emit(unsigned count, V3 p, V3 velocity, gfx::ParticleStyle, Color, float size, float life,
-              float spread, float gravity,float drag,float stretch);
+              float spread, float gravity,float drag,float stretch,float positionJitter=.22f);
     enum class TireMark { Rubber, Loose, Grass };
     struct MarkPoint {
         V3 center{}, across{}, normal{};
@@ -44,13 +47,14 @@ private:
         TireMark kind{};
     };
     void appendMark(const MarkPoint&,const MarkPoint&,TireMark);
+    void sampleTires(const Vehicle&,std::span<TireTrail,4>,const WeatherFrame&,const PavingGrid*);
     void roadsideParticles(const RoadsideImpact&);
     void ageParticles(float dt);
     bool emitInterval(float dt);
     struct WheelSpray { float droplets{}, mist{}; };
     void spray(const Wheel&,WheelSpray&,V3 motion,V3 outward,float tread,const WeatherFrame&,const jsd::PhysicsWorld*);
-    void surfaceParticles(std::span<const Wheel>,V3 velocity,V3 forward,float speed,float frontTread,float rearTread,
-        const WeatherFrame&,std::array<WheelSpray,4>&,const jsd::PhysicsWorld*);
+    void surfaceParticles(const Vehicle&,V3 forward,const WeatherFrame&,std::span<WheelSpray>,
+        const jsd::PhysicsWorld*);
     void rainParticles(V3 position,V3 velocity,const WeatherFrame&,float dt);
     void clearMarks();
     std::vector<Particle> particles_;
@@ -63,8 +67,12 @@ private:
     std::vector<gfx::MeshId> retiredMarks_;
     gfx::TextureId treadMask_{};
     std::array<std::array<TireTrail,4>,fieldSize> trails_{};
+    struct TrafficTrails { unsigned id=~0u; std::array<TireTrail,4> tires{}; };
+    std::array<TrafficTrails,AmbientTraffic::maxCars> trafficTrails_{};
     std::array<std::array<WheelSpray,4>,fieldSize> sprays_{};
     float emitClock_{},rainClock_{};
+    unsigned exhaustPhase_{};
+    std::optional<unsigned> exhaustSample_;
     uint32_t sequence_=1349;
 };
 

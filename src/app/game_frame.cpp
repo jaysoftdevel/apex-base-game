@@ -57,8 +57,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         ui_.setUnits(menu_.units);
         const auto heading=rf::transformVector(vehicle.pose(1.f),{0,0,1});
         const auto target=ui_.worldMap(layout_,position,heading,race_->freeDrive()?std::nullopt:std::optional(race_->track.venue()),
-            directions,input.ui,mapFocus_,mapView_,scene_.cityArt().mapBuildings,scene_.cityArt().mapRecreation,
-            performanceClass(activeModel_,activeTune_));
+            directions,input.ui,mapFocus_,mapView_,scene_.cityArt(),performanceClass(activeModel_,activeTune_));
         if (directions) {
             if (target.clear) directions->clear();
             else if (target.waypoint && !target.fastTravel) directions->select(cityLayout(),position,*target.waypoint);

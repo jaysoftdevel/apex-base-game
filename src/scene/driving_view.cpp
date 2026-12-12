@@ -207,6 +207,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         rf::dot(focusPoint-camera.position,camera.direction);
     applyLens(camera,shot,dt,focusDepth);
     const ViewBounds viewBounds(camera,aspect_);
+    const VehicleStructureView vehicleStructures(camera,aspect_);
     auto& world=*city_;
     const auto& weather=race.weather();
     if (!filmCamera) {
@@ -321,6 +322,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         auto farthest=std::ranges::max_element(npcBeams,{},&NearbyBeam::distance);
         if (distance<farthest->distance) *farthest={&art,&damage,pose,distance,lod,index};
     };
+    const auto exhaustSample=vfx.takeExhaustSample();
     for (unsigned i=0;i<race.racers.size();++i) {
         const auto& actor=race.racers[i];
         const auto& vehicle=actor.vehicle;
@@ -339,7 +341,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         auto& art=i?vehicleArt(vehicle.model):playerArt;
         const auto id=(1ull<<46)+i*256u;
         look.indicators=i==0 && distance<64.f?race.litIndicators():0u;
-        const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry);
+        const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
+        if (exhaustSample && *exhaustSample==i%3u && look.drawInCamera)
+            vfx.exhaust(vehicle,pose,art.fitment(),weather,distance);
         const auto driverView=i?DriverView::Exterior:
             cockpit && !filmCamera?DriverView::Cockpit:DriverView::PlayerExterior;
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,
@@ -363,7 +367,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (traffic.turnSignal &&
             std::fmod(weather.seconds*1.35+double(traffic.id%7u)*.061,1.)<.48)
             look.indicators=1u<<unsigned(traffic.turnSignal>0);
-        const auto lod=art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry);
+        const auto lod=art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry,&vehicleStructures);
+        if (exhaustSample && *exhaustSample==(fieldSize+traffic.id)%3u)
+            vfx.exhaust(vehicle,pose,art.fitment(),weather,distance);
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,false);
         queueNpcBeam(art,vehicle.damage,pose,distance,lod,fieldSize+traffic.id);
     }

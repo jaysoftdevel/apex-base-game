@@ -32,7 +32,7 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     environment.useReflectionGeometry=true;
     environment.contactShadows=false;
     const auto& graphics=renderer_.settings().effective;
-    camera.farPlane=std::max(camera.farPlane,buildingViewDistance(graphics.viewDistance));
+    camera.farPlane=std::max(camera.farPlane,buildingViewDistance(graphics.viewDistance,options_.materialDetail>=3));
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
         options_.clouds,options_.materialDetail>=2,options_.haze);
     const bool capturesReflectionViews=!renderer_.capabilities().nativeDirect3D12;
@@ -48,8 +48,12 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
         });
     }
     if (capturesReflectionViews && planarWater) environment.reflectionPlaneHeight=CityLayout::waterLevel;
-    const OutdoorLight outdoor{weather,light.fixtures,light.streetLamps,
-        environment.sunDirection.y,planarWater,race,alpha};
+    // Both backends bound their sun maps even when the horizon extends much farther.
+    const float shadowDistance=environment.sunIntensity>(capturesReflectionViews?0.f:.005f)?
+        std::min(environment.shadowDistance,capturesReflectionViews?250.f:220.f):0.f;
+    const float shadowReceiverLead=std::min(26.f,std::abs(roadSpeed)*.30f);
+    const OutdoorLight outdoor{weather,light.fixtures,light.streetLamps,environment.sunDirection,
+        shadowDistance,shadowReceiverLead,planarWater,race,alpha};
     environment.deltaSeconds=std::min(.1f,dt);
     environment.speedEffects=speedEffects;
     const float speedExposure=rf::mix(.32f,1.72f,smooth(7.f,81.f,roadSpeed));
