@@ -103,7 +103,7 @@ public:
     void fps(double framesPerSecond,bool racing);
     void screenshotToast(float opacity);
     void radioToast(std::string_view station,std::string_view track,float opacity);
-    void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,float elapsed);
+    void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,const WeatherFrame&);
     void setUnits(UnitSystem units) { units_=units; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,std::span<const MapBuilding> buildings,
@@ -143,8 +143,6 @@ private:
     gfx::TextureId fontAtlas_{};
     gfx::TextureId titleShade_{};
     bool usableFont_{};
-    std::string radioDisplayTrack_;
-    float radioDisplayBegan_{};
     UnitSystem units_=UnitSystem::Metric;
     float minimapRange_{};
     const Race* minimapRace_{};

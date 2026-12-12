@@ -205,7 +205,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             490,promptY+41.f,13,lime,Mono);
     }
     const auto& weather=race.weather();
-    const int minutes=int(weather.hours*60.f)%1440;
+    const int minutes=weather.minuteOfDay();
     char clock[8];
     std::snprintf(clock,sizeof(clock),"%02d:%02d",minutes/60,minutes%60);
     // Keep the forecast beneath the timing card and clear of central prompts.

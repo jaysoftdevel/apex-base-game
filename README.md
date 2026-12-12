@@ -10,7 +10,7 @@ In the main menu and garages, scroll to zoom, hold the right mouse button and dr
 
 The title presents the active car in a live pit bay. Its ceiling panels account for light on the car and the highlights in its paint. The workshops use their own lighting rig. Garage controls and vehicle specifications frame the car on either side.
 
-The radio uses the active keyboard layout. On German keyboards, press **+** for the next song, **#** for the next station and **-** to toggle mute. **T** switches the radio on or off. In driving and workshops the display shows the station, song and your device's local time. It shows the local weekday and date when the radio is off. Muting the radio keeps the current broadcast running silently.
+The radio uses the active keyboard layout. On German keyboards, press **+** for the next song, **#** for the next station and **-** to toggle mute. **T** switches the radio on or off. The compact LCD shows the station, song and Glassport time. It shows Glassport's weekday and date when the radio is off. A speaker icon indicates mute while the current broadcast keeps running silently.
 
 Source builds copy the current assets into the game directory. For a pack-only player build, cook the three asset packs from the updated source tree. The world, audio and vehicle packs use a shared release format.
 

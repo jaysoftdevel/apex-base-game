@@ -160,10 +160,12 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             results?eventBoard:nullptr,results && recordedFinish_?&*recordedFinish_:nullptr,
             results?std::string_view(recordsNotice_):std::string_view{});
     }
-    if (drivingView() || workshopRadio()) {
+    const bool driving=drivingView();
+    if (driving || workshopRadio()) {
         const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
             audio_.radioNowPlaying():RadioInfo{};
-        ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,drivingView(),time_);
+        const auto weather=driving?race_->weather():weather_.sample();
+        ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,driving,weather);
         if (radioToastTime_>0.f)
             ui_.radioToast(radioToast_.station,radioToast_.track,rf::clamp(radioToastTime_/.38f));
     }
@@ -203,18 +205,19 @@ void Game::updateMusic(const Input& input) {
             input.radioNext?audio_.nextRadioTrack():audio_.radioInfo();
         if (selected.station.empty()) {
             selected.station="Radio unavailable";
-        } else if (input.radioToggle || input.radioMute) {
+        } else {
             if (input.radioToggle) menu_.radioOn=!menu_.radioOn;
             if (input.radioMute) menu_.radioMuted=!menu_.radioMuted;
-            if (!menu_.radioOn) selected={"Radio off",{}};
-            else if (menu_.radioMuted) selected={"Radio muted",{}};
-            else if (input.radioMute) selected={"Radio unmuted",{}};
-            savePrefs();
-        } else if (!menu_.radioOn) {
-            selected.station+=" (off)";
+            if (input.radioToggle || input.radioMute) savePrefs();
+            if (!menu_.radioOn) {
+                if (input.radioToggle) selected={"Radio off",{}};
+                else selected.station+=" (off)";
+            }
         }
-        radioToast_=std::move(selected);
-        radioToastTime_=2.8f;
+        if (input.radioToggle || input.radioNext || input.radioStation) {
+            radioToast_=std::move(selected);
+            radioToastTime_=2.8f;
+        }
     }
     const auto frontEnd=screen_==Screen::Title ||
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
