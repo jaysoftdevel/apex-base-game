@@ -20,6 +20,7 @@ void Game::beginBenchmark() {
     prepareCity(route.at(bridge-30.f).position);
     scene_.warmCity(route.at(bridge-30.f).position,300.f);
     benchmark_=std::make_unique<CityBenchmark>(scene_.cityArt());
+    scene_.prepareDrivingVehicles(benchmark_->race());
     benchmarkTelemetry_.emplace(platform_);
     platform_.dimensions();
     benchmarkSize_={platform_.width,platform_.height};

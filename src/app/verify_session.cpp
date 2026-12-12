@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "performance_trace.hpp"
 #include <fstream>
 #include <iostream>
 #include <jsd/project.hpp>
@@ -132,6 +133,12 @@ void Game::verifySession() {
     act({int(DriverSkill::Expert)});
     require(screen_==Screen::Race && race_->openWorld() && race_->racers.front().vehicle.model==selected,
         "Open World did not start with the Daybreak 20");
+    FramePhases trafficArt;
+    {
+        const FrameMeasurement measure(trafficArt);
+        for (const auto model:AmbientTraffic::spawnModels) scene_.vehicleArt(model);
+    }
+    require(trafficArt.assets.reads==0,"First use of traffic vehicle art read from an asset package");
     auto& car=race_->racers.front().vehicle;
     require(car.bodyStyle.paint==1u,"The paint selection did not make it into Open World");
     const auto previousView=view_;
@@ -155,6 +162,28 @@ void Game::verifySession() {
     weather_.advance(211.);
     const auto weatherTime=weather_.sample().seconds;
     show(Screen::Pause);
+#ifndef NDEBUG
+    Input openWorldConditions;
+    openWorldConditions.ui.navigate=-1;
+    openWorldConditions.ui.accept=true;
+    render(1.f/60.f,openWorldConditions,false);
+    require(screen_==Screen::DebugWeather,"Debug pause did not open world conditions");
+    Input midnight;
+    midnight.ui.adjust=-1;
+    render(1.f/60.f,midnight,false);
+    require(race_->weather().minuteOfDay()==0 && race_->weather().seconds==weatherTime,
+        "Debug time did not select midnight without moving the simulation clock");
+    Input manualWeather;
+    manualWeather.ui.navigate=1;
+    manualWeather.ui.adjust=-1;
+    render(1.f/60.f,manualWeather,false);
+    act({DebugWeatherCondition,-1});
+    require(race_->weather().kind==Weather::HeavyRain && race_->weather().rain==1.f &&
+        race_->weather().wetness==1.f && race_->weather().secondsUntilChange<0.f,
+        "Debug weather did not replace the weather and road grip while paused");
+    goBack();
+    require(screen_==Screen::Pause,"Returning from debug world conditions did not stay paused");
+#endif
     act({7});
     require(menu_.hasManualSave,"Save Game did not create its slot");
     act({9});
@@ -168,6 +197,10 @@ void Game::verifySession() {
         std::abs(race_->racers.front().vehicle.damage.body-.23f)<1e-5f &&
         weather_.sample().seconds==weatherTime && navigation_.target() &&
         navigation_.target()->name==destination.name,"Continue did not restore the full open-world session");
+#ifndef NDEBUG
+    require(weather_.debugTime()==DebugTimeOfDay::Live && !weather_.debugWeather() &&
+        race_->weather().secondsUntilChange>=0.f,"Debug overrides leaked into the saved forecast");
+#endif
 
     Input enter;
     enter.ui.accept=true;

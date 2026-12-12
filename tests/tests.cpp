@@ -1,6 +1,6 @@
 #include <algorithm>
 #include <string>
-#include "app/supersample_guard.hpp"
+#include "app/temporal_scale_budget.hpp"
 #include "race.hpp"
 #include "race_records.hpp"
 #include "scene/city_environment.hpp"
@@ -28,19 +28,23 @@ void require(bool result,const char* message) {
     if (!result)
         throw std::runtime_error(message);
 }
-void supersamplingUnderLoad() {
-    app::SupersampleGuard guard;
-    guard.reset(2.f);
-    require(guard.observe(10,8,110.)==2.f && guard.observe(11,8,110.)==2.f &&
-        guard.observe(12,9,110.)==2.f && guard.observe(13,10,110.)==1.f,
-        "Max must reduce oversampling only after three distinct slow GPU frames");
-    require(guard.observe(14,12,10.)==1.f && guard.observe(15,13,10.)==1.f,
-        "A resolution change must discard outstanding measurements from the old resolution");
-    for (std::uint64_t frame=14;frame<163;++frame)
-        require(guard.observe(frame+2,frame,10.)==1.f,"Max restored oversampling before the GPU had stable headroom");
-    require(guard.observe(165,163,10.)==1.25f,"Max must restore oversampling in quarter steps");
-    guard.reset(.85f);
-    require(guard.observe(170,168,250.)==.85f,"The guard must respect a native or lower render scale");
+void temporalScaleUnderLoad() {
+    app::TemporalScaleBudget budget;
+    budget.reset(.95f);
+    require(budget.observe(10,8,110.)==.95f && budget.observe(11,8,110.)==.95f,
+        "Max must ignore repeated measurements and isolated spikes");
+    for (std::uint64_t frame=9;frame<31;++frame)
+        require(budget.observe(frame+2,frame,34.)==.95f,"Max reduced resolution before GPU pressure persisted");
+    require(budget.observe(33,31,34.)==.90f && budget.observe(34,32,34.)==.90f,
+        "Max must reduce resolution by one step and discard old frame timings");
+    for (std::uint64_t frame=34;frame<213;++frame)
+        require(budget.observe(frame+2,frame,15.)==.90f,"Max restored resolution before the GPU had stable headroom");
+    require(budget.observe(215,213,15.)==.95f,"Max must recover up to the requested internal scale");
+    budget.reset(.95f);
+    float scale=.95f;
+    for (std::uint64_t frame=1;frame<=200;++frame)
+        scale=budget.observe(frame,frame,42.);
+    require(scale==.70f,"The automatic quality budget must keep its minimum internal scale");
 }
 void sceneryVisibility() {
     using rf::CullingFrustum;
@@ -781,6 +785,19 @@ void weatherAndSignals() {
         rainyDay.sunAngularRadius>clearDay.sunAngularRadius &&
         nightLights.streetLamps>rainLights.streetLamps && rainLights.streetLamps>0.f && dayLights.streetLamps==0.f,
         "Solar energy, cloud softness or fixture output lost its weather response");
+    auto sunrise=noon.sample();
+    sunrise.hours=6.4f;
+    const auto lowSun=illuminate(sunrise,true,lightingSettings).first;
+    require(lowSun.sunIntensity>0.f && lowSun.sunColor.r<clearDay.sunColor.r &&
+        lowSun.sunColor.b*clearDay.sunColor.r<lowSun.sunColor.r*clearDay.sunColor.b*.65f,
+        "Low-angle sunlight lost its dimmer, warmer optical transmission");
+    auto afterRain=noon.sample();
+    afterRain.wetness=.92f;
+    const auto wetDay=illuminate(afterRain,true,lightingSettings).first;
+    require(wetDay.groundColor.g<clearDay.groundColor.g*.8f &&
+        wetDay.sunIntensity==clearDay.sunIntensity &&
+        wetDay.aerial.extinctionPerMetre==clearDay.aerial.extinctionPerMetre,
+        "Residual wetness must darken ground bounce without extending storm haze or clouding the sun");
     require(rainyDay.aerial.extinctionPerMetre>clearDay.aerial.extinctionPerMetre &&
         rainyDay.aerial.scaleHeightMetres<clearDay.aerial.scaleHeightMetres,
         "Rain did not confine denser haze to the near-ground layer");
@@ -3317,7 +3334,7 @@ void fullRace(Venue venue,CarClass model,bool strict,const WeatherFrame* weather
 }
 int main() {
     try {
-        supersamplingUnderLoad();
+        temporalScaleUnderLoad();
         sceneryVisibility();
         geometry();
         boundaryAndRivals();

@@ -7,6 +7,10 @@ namespace relay {
 
 using namespace scene_detail;
 
+namespace {
+constexpr std::uint64_t vehicleLightBase=5100000u;
+}
+
 float Scene::cityCameraSurface(V3 position) const {
     const auto& layout=cityLayout();
     float height=city_?city_->pavingGrid.elevation(layout,position):layout.elevation(position.x,position.z);
@@ -57,10 +61,10 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     return {light.headlamps,light.beamScattering};
 }
 
-void Scene::drawCarLights(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,float headlight,float braking,const Damage& damage,
-                          bool primary,const CityLighting& lighting,unsigned carIndex,bool reversing) {
-    if (!primary && !options_.localLights) return;
-    const std::uint64_t lightId=5100000u+std::uint64_t(carIndex)*12u;
+void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
+                            const CityLighting& lighting) {
+    const auto& damage=*look.damage;
+    const float headlight=look.headlight;
     const auto aim=[&](V3 point,V3 deformed,V3 direction) {
         if (damage.scarCount) {
             const auto beam=art.deformedPoint(damage,point+direction*.16f)-deformed;
@@ -69,8 +73,7 @@ void Scene::drawCarLights(const VehicleArt& art,unsigned lod,const Mat4& pose,fl
         return rf::transformVector(pose,direction);
     };
     if (headlight>.04f) {
-        const float fade=primary?1.f:1.f-smooth(25.f,49.f,distance);
-        const float flux=(primary?560.f:355.f)*fade*headlight*lighting.beamPower*(1.f-damage.engine*.61f);
+        const float flux=560.f*headlight*lighting.beamPower*(1.f-damage.engine*.61f);
         for (unsigned j=0;j<2 && flux>1.f;++j) {
             const float intact=art.lampOutput(damage,j,true,lod);
             if (intact<=0.f) continue;
@@ -80,20 +83,18 @@ void Scene::drawCarLights(const VehicleArt& art,unsigned lod,const Mat4& pose,fl
             const auto emitter=rf::transformPoint(pose,deformed);
             const auto direction=aim(point,deformed,{optic.normal.x*.07f+(j==0?-1.f:1.f)*(.021f+.11f*(1.f-intact)),
                 -.052f-.15f*(1.f-intact),1.f});
-            const float strength=intact*(primary || j==0?1.f:1.f-smooth(19.f,28.f,distance));
-            if (strength<=.001f) continue;
-            auto lamp=gfx::spotLightLumens(emitter,direction,flux*strength,primary?66.f:38.f,.097f,.352f,art.headlightTint());
-            lamp.shadowId=lightId+j;
+            auto lamp=gfx::spotLightLumens(emitter,direction,flux*intact,66.f,.097f,.352f,art.headlightTint());
+            lamp.shadowId=vehicleLightBase+j;
             lamp.sourceRadiusMetres=optic.radius();
             lamp.sourceSpan=rf::transformVector(pose,optic.span);
             lamp.sourceCrossSpan=rf::transformVector(pose,optic.crossSpan);
             lamp.contactShadowReach=0.f;
             lamp.fogScattering=lighting.beamScattering;
-            lamp.lensFlare=fade*headlight*(1.f-damage.engine*.61f)*(primary?1.6f:1.25f)*strength;
+            lamp.lensFlare=1.6f*headlight*(1.f-damage.engine*.61f)*intact;
             renderer_.light(lamp);
         }
     }
-    if (reversing && (primary || distance<22.f)) {
+    if (look.reverse) {
         for (const float side:{-1.f,1.f}) {
             const float intact=art.lampOutput(damage,side>0.f,false,lod);
             if (intact<=0.f) continue;
@@ -102,19 +103,17 @@ void Scene::drawCarLights(const VehicleArt& art,unsigned lod,const Mat4& pose,fl
             const auto deformed=art.deformedPoint(damage,point);
             const auto emitter=rf::transformPoint(pose,deformed);
             const auto direction=aim(point,deformed,{side*.13f,-.31f,-1.f});
-            const float lumens=primary?130.f:68.f*(1.f-smooth(16.f,22.f,distance));
-            auto lamp=gfx::spotLightLumens(emitter,direction,lumens*intact,9.f,.30f,.71f,{1.f,.98f,.90f,1.f});
-            lamp.shadowId=lightId+(side<0.f?2u:3u);
+            auto lamp=gfx::spotLightLumens(emitter,direction,130.f*intact,9.f,.30f,.71f,{1.f,.98f,.90f,1.f});
+            lamp.shadowId=vehicleLightBase+(side<0.f?2u:3u);
             lamp.sourceRadiusMetres=optic.radius();
             lamp.contactShadowReach=0.f;
             renderer_.light(lamp);
         }
     }
-    if (!options_.localLights || (!primary && distance>23.f)) return;
-    const float brake=smooth(.045f,.90f,braking);
-    const float fade=primary?1.f:1.f-smooth(13.f,23.f,distance);
+    if (!options_.localLights) return;
+    const float brake=smooth(.045f,.90f,look.brake);
     for (unsigned side=0;side<2;++side) {
-        const float strength=art.lampOutput(damage,side,false,lod)*fade;
+        const float strength=art.lampOutput(damage,side,false,lod);
         const float flux=(6.1f*headlight*(.28f+.72f*lighting.beamPower)+31.f*brake)*strength;
         if (flux<.15f) continue;
         const auto& optic=art.lamp(VehicleLampKind::Tail,side,lod);
@@ -122,7 +121,7 @@ void Scene::drawCarLights(const VehicleArt& art,unsigned lod,const Mat4& pose,fl
         const auto direction=aim(optic.position,lamp,{optic.normal.x*.15f,-.41f,-1.f});
         auto tail=gfx::spotLightLumens(rf::transformPoint(pose,lamp),direction,flux,
             rf::mix(2.6f,4.7f,brake),.39f,1.08f,{1.f,.074f,.033f,1.f});
-        tail.shadowId=lightId+4u+side;
+        tail.shadowId=vehicleLightBase+4u+side;
         tail.sourceRadiusMetres=optic.radius();
         tail.sourceSpan=rf::transformVector(pose,optic.span);
         tail.sourceCrossSpan=rf::transformVector(pose,optic.crossSpan);
@@ -132,25 +131,46 @@ void Scene::drawCarLights(const VehicleArt& art,unsigned lod,const Mat4& pose,fl
     }
 }
 
-void Scene::drawIndicators(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,const Damage& damage,
-                           unsigned indicators,unsigned carIndex,bool primary) {
-    if (!indicators || distance>=25.f || (!primary && !options_.localLights)) return;
+void Scene::drawPlayerIndicators(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,const VehicleLook& look) {
+    if (!look.indicators || distance>=25.f) return;
+    const auto& damage=*look.damage;
     constexpr Color amber{1.f,.34f,.038f,1.f};
-    const float fade=primary?1.f:1.f-smooth(12.f,25.f,distance);
     for (unsigned side=0;side<2;++side) {
-        if (!(indicators&(1u<<side))) continue;
+        if (!(look.indicators&(1u<<side))) continue;
         for (const bool front:{true,false}) {
             const float intact=art.lampOutput(damage,side,front,lod);
             if (intact<=0.f) continue;
             const auto& optic=art.lamp(front?VehicleLampKind::FrontSignal:VehicleLampKind::RearSignal,side,lod);
             const auto position=rf::transformPoint(pose,art.deformedPoint(damage,optic.position));
-            auto light=gfx::pointLightLumens(position,19.f*intact*fade,3.8f,amber);
-            light.shadowId=5100006u+std::uint64_t(carIndex)*12u+side+(front?0u:2u);
+            auto light=gfx::pointLightLumens(position,19.f*intact,3.8f,amber);
+            light.shadowId=vehicleLightBase+6u+side+(front?0u:2u);
             light.sourceRadiusMetres=optic.radius();
             light.contactShadowReach=0.f;
             renderer_.light(light);
         }
     }
+}
+
+void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,float headlight,
+                       const Damage& damage,unsigned carIndex) {
+    const float left=art.lampOutput(damage,0u,true,lod);
+    const float right=art.lampOutput(damage,1u,true,lod);
+    const float strength=left+right;
+    const float fade=1.f-smooth(16.f,30.f,distance);
+    const float lumens=228.f*strength*headlight*fade*(1.f-damage.engine*.61f);
+    if (lumens<=1.f) return;
+
+    const auto& leftLamp=art.lamp(VehicleLampKind::Head,0u,lod);
+    const auto& rightLamp=art.lamp(VehicleLampKind::Head,1u,lod);
+    const auto center=(leftLamp.position*left+rightLamp.position*right)*(1.f/strength);
+    const auto position=rf::transformPoint(pose,art.deformedPoint(damage,center));
+    const auto downRoad=rf::transformVector(pose,{0.f,-.082f,1.f});
+    // Both lenses are already emissive. Only the nearby road receives a shared spill light.
+    auto spill=gfx::spotLightLumens(position,downRoad,lumens,24.f,.14f,.43f,art.headlightTint());
+    spill.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u;
+    spill.contactShadowReach=0.f;
+    spill.fogScattering=0.f;
+    renderer_.light(spill);
 }
 
 void Scene::drawCityWeather(const WeatherFrame& weather,V3 car,V3 ahead) {

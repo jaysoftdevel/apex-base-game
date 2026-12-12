@@ -34,6 +34,9 @@ void Game::goBack() {
         else show(Screen::Pause);
         break;
     case Screen::Pause: show(Screen::Race); break;
+#ifndef NDEBUG
+    case Screen::DebugWeather: show(Screen::Pause); break;
+#endif
     case Screen::Controls: case Screen::Settings: show(subReturn_); break;
     case Screen::Graphics: case Screen::Audio: show(Screen::Settings); break;
     case Screen::GraphicsTest:
@@ -286,7 +289,25 @@ void Game::act(Choice choice) {
             setMap(false);
             show(Screen::Title);
         }
+#ifndef NDEBUG
+        if (row==PauseWorldConditions && race_) show(Screen::DebugWeather);
+#endif
         break;
+#ifndef NDEBUG
+    case Screen::DebugWeather:
+        if (row==DebugWeatherBack) { goBack(); break; }
+        if (row==DebugTime) {
+            const auto time=cycle(unsigned(weather_.debugTime()),choice.direction,unsigned(DebugTimeOfDay::Count));
+            weather_.setDebugTime(DebugTimeOfDay(time));
+        } else if (row==DebugWeatherCondition) {
+            const auto preset=weather_.debugWeather();
+            const auto index=cycle(preset?unsigned(*preset)+1u:0u,choice.direction,1u+unsigned(Weather::Count));
+            weather_.setDebugWeather(index?std::optional(Weather(index-1u)):std::nullopt);
+        } else break;
+        race_->setWeather(weather_.sample());
+        scene_.cameraCut();
+        break;
+#endif
     case Screen::Results:
         if (row==0) {
             if (menu_.careerMode) {

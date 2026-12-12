@@ -177,10 +177,10 @@ void Game::careerHub(bool leave) {
 void Game::startCareerWorld(std::optional<std::pair<V3,V3>> spawn,std::optional<Facility> destination) {
     const auto& start=layout_.event(Venue::Westbank);
     const auto [ground,heading]=spawn.value_or(careerPosition_.value_or(std::pair{start.position,start.forward}));
-    prepareCity(ground);
     menu_.model=career_.active();
     menu_.tune=career_.car().tune;
     race_=std::make_unique<Race>(layout_,menu_.model,menu_.tune,ground,heading);
+    prepareCity(ground,race_.get());
     race_->keepPlayerCondition();
     race_->addObstacles(scene_.cityArt().obstacles);
     race_->addPromenade(scene_.cityArt().promenade);

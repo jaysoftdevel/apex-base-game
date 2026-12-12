@@ -23,7 +23,7 @@ public:
     ~Scene();
     void prepare(const LoadingProgress& loading={},std::optional<V3> start={},
                  std::unique_ptr<CityBuild> preloaded={},V3 preloadOrigin={});
-    void prepareDrivingVehicles(const Race&);
+    void prepareDrivingVehicles(const Race&,const LoadingProgress& loading={});
     void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
     void streamCity(float dt);
     std::size_t pendingCityClusters() const { return cityBuild_?cityBuild_->pendingClusters():0; }
@@ -64,10 +64,9 @@ private:
     CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
-    void drawCarLights(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,float brake,const Damage&,
-                       bool primary,const CityLighting&,unsigned carIndex,bool reversing=false);
-    void drawIndicators(const VehicleArt&,unsigned lod,const Mat4&,float distance,const Damage&,unsigned indicators,
-                        unsigned carIndex,bool primary);
+    void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&);
+    void drawPlayerIndicators(const VehicleArt&,unsigned lod,const Mat4&,float distance,const VehicleLook&);
+    void drawNpcBeam(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,const Damage&,unsigned carIndex);
     void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
     void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
     void drawRoute(const Race&,const gfx::Camera&);

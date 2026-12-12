@@ -56,7 +56,6 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
         fuelNoticeTime_=3.8f;
         return;
     }
-    prepareCity(layout_.track(venue).at(freeDrive?-14.f:trackInfo(venue).type==EventType::Drag?-4.5f:-20.f).position);
     const auto grid=tournament?championship_.standings():initialGrid();
     const auto format=tournament?RaceFormat::Championship:menu_.careerMode && rules?RaceFormat::Career:
         worldEvent?RaceFormat::CityEvent:rules?RaceFormat::QuickRace:RaceFormat::TimeTrial;
@@ -64,6 +63,8 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
     const RaceRules aiRules=rules.value_or(RaceRules{division,menu_.difficulty});
     race_=std::make_unique<Race>(venue,car,tune,raceEventLaps(*activeEvent_),
         grid,freeDrive,RaceGrid::Full,aiRules);
+    prepareCity(layout_.track(venue).at(freeDrive?-14.f:trackInfo(venue).type==EventType::Drag?-4.5f:-20.f).position,
+        race_.get());
     race_->addObstacles(scene_.cityArt().obstacles);
     race_->addPromenade(scene_.cityArt().promenade);
     if (menu_.careerMode) {
@@ -86,8 +87,8 @@ void Game::startOpenWorld(std::optional<Venue> after) {
     const auto lane=layout_.recoveryPoint(approach.position,approach.tangent);
     const auto start=!after && lastOpenPosition_?*lastOpenPosition_:lane;
     const auto venue=layout_.district(start.first);
-    prepareCity(start.first);
     race_=std::make_unique<Race>(layout_,menu_.model,menu_.tune,start.first,start.second);
+    prepareCity(start.first,race_.get());
     if (const auto& condition=openCondition_[unsigned(menu_.model)])
         condition->apply(race_->racers.front().vehicle);
     race_->addObstacles(scene_.cityArt().obstacles);
@@ -102,7 +103,6 @@ void Game::saveOpenPosition() {
     lastOpenPosition_=layout_.recoveryPoint(car.state.position,rf::transformVector(car.pose(1.f),{0,0,1}));
 }
 void Game::beginDriving(Venue venue,CarClass car,Tune tune) {
-    scene_.prepareDrivingVehicles(*race_);
     pollLoadEvents(platform_);
     recordedFinish_.reset();
     finishCondition_.reset();

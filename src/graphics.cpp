@@ -305,7 +305,7 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
 
     const bool max=preset==GraphicsPreset::Max;
     s=max?gfx::GraphicsSettings::max():gfx::GraphicsSettings::high();
-    s.renderScale=max?2.f:.90f;
+    s.renderScale=max?.95f:.90f;
     s.viewDistance=max?gfx::maximumViewDistance:1050.f;
     s.tessellationBackend=gfx::TessellationBackend::Automatic;
     s.msaaSamples=max?8:4;

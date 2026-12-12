@@ -146,7 +146,7 @@ void Game::loadSession(bool manual) {
                 next=std::make_unique<Race>(course,car,tune,laps,grid,kind==SessionKind::City,RaceGrid::Full,ai);
             }
             next->readCheckpoint(in,static_cast<RaceCheckpoint>(version),true);
-            prepareCity(next->racers.front().vehicle.state.position);
+            prepareCity(next->racers.front().vehicle.state.position,next.get());
             next->addObstacles(scene_.cityArt().obstacles);
             next->addPromenade(scene_.cityArt().promenade);
             if (careerMode) next->keepPlayerCondition();

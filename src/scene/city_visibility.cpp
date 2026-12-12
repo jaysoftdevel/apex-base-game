@@ -53,7 +53,7 @@ void WorldArt::indexNewBatches() {
             const V3 a=item.center-item.halfExtent,b=item.center+item.halfExtent;
             lo={std::min(lo.x,a.x),std::min(lo.y,a.y),std::min(lo.z,a.z)};
             hi={std::max(hi.x,b.x),std::max(hi.y,b.y),std::max(hi.z,b.z)};
-            hasBuildings|=item.layer==SceneryLayer::Buildings;
+            hasBuildings|=buildingLayer(item.layer);
             if (opaquePass(item.material)) {
                 casts|=item.material.castShadow;
                 reflects|=reflectionLayer(item.layer);
@@ -319,6 +319,24 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const float buildingLimit=outdoor?buildingViewDistance(limit):limit;
     const V3 eye=camera.position;
     const ViewBounds view(camera,aspect_);
+    if (outdoor) {
+        const float detailDistance=std::min(limit,std::array{110.f,145.f,205.f,265.f}[options_.geometry]);
+        for (auto& tile:world.buildingLods) {
+            const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
+            const float distanceSquared=bounds.distanceSquared(eye);
+            const float reach=detailDistance*(tile.detailed?1.13f:1.f);
+            tile.detailed=distanceSquared<reach*reach &&
+                (distanceSquared<95.f*95.f || view.frustum.intersects(bounds));
+            if (!tile.detailed) continue;
+
+            // Keep the entire skyline cell until every structural mesh can replace it.
+            const float distance=std::sqrt(distanceSquared);
+            for (const auto mesh:tile.streamedMeshes) {
+                if (!renderer_.requestMesh(mesh,distance))
+                    tile.detailed=false;
+            }
+        }
+    }
     const auto* race=outdoor?outdoor->race:nullptr;
     const auto broken=[&](unsigned appearance) {
         const auto* prop=race && appearance!=~0u?race->roadsideProp(appearance):nullptr;
@@ -539,6 +557,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const auto submitBatch=[&](unsigned i,CameraMasks masks,bool shadow,bool reflection,
                               const Mat4* relocation=nullptr,const RoadsideSign* displaced=nullptr) {
         auto& batch=world.batches[i];
+        if (outdoor && batch.buildingLod!=~0u) {
+            const bool skyline=batch.layer==SceneryLayer::Skyline;
+            if (skyline==world.buildingLods[batch.buildingLod].detailed) return;
+        }
         if (!displaced && broken(batch.roadsideSign)) return;
         if (displaced && displaced->kind==RoadsideKind::BusShelter && batch.material.glassIOR>0.f) return;
         if (batch.terrainFallbackTile && world.fineTerrainTiles[batch.terrainFallbackTile-1u]) return;
@@ -546,7 +568,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         if (batch.reflection==ReflectiveSurface::Pools && wetness<.12f) return;
         const bool vegetation=batch.layer==SceneryLayer::VegetationDetail;
         if (vegetation && options_.clutter<2u) return;
-        const bool building=batch.layer==SceneryLayer::Buildings;
+        const bool building=buildingLayer(batch.layer);
         const float layerLimit=building?buildingLimit:limit;
         const float range=batch.layer==SceneryLayer::Clutter?std::min(limit,clutterRange):
             batch.layer==SceneryLayer::CloseDetail?std::min(limit,closeDetailRange):

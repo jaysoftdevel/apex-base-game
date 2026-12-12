@@ -191,7 +191,9 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
-        auto priorColor=updated;
+        auto priorScale=updated;
+        if (current==GraphicsPreset::Max) priorScale.renderer.renderScale=2.f;
+        auto priorColor=priorScale;
         if (current==GraphicsPreset::High || current==GraphicsPreset::Max) {
             const bool max=current==GraphicsPreset::Max;
             auto& previous=priorColor.renderer;
@@ -223,7 +225,8 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         auto previousDistance=previousUpscaling;
         if (current==GraphicsPreset::High) previousDistance.renderer.viewDistance=685.f;
         if (current==GraphicsPreset::Max) previousDistance.renderer.viewDistance=800.f;
-        if (m.graphics==priorColor || m.graphics==lastPreset || m.graphics==previousUpscaling || m.graphics==previousDistance ||
+        if (m.graphics==priorScale || m.graphics==priorColor || m.graphics==lastPreset ||
+            m.graphics==previousUpscaling || m.graphics==previousDistance ||
             std::any_of(revisions.begin(),revisions.end(),
                 [&](PresetRevision revision){ return m.graphics==previous(revision); }))
             m.graphics=updated;

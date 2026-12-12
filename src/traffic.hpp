@@ -39,6 +39,8 @@ struct TrafficHorn {
 class AmbientTraffic {
 public:
     static constexpr unsigned maxCars=18;
+    static constexpr std::array spawnModels{productionCar,CarClass::QuarryRs,
+        CarClass::Ironwood57,CarClass::MeridianR6};
     static void prepareNetwork();
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt);
     void finishTick(jsd::PhysicsWorld&);

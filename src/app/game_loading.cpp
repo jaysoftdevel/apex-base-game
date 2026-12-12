@@ -23,9 +23,9 @@ void Game::preloadMenuCity() {
     cityPreload_->serviceMenuFrame();
 }
 
-void Game::prepareCity(std::optional<V3> start) {
+void Game::prepareCity(std::optional<V3> start,const Race* race) {
     const bool ready=scene_.cityReady();
-    if (ready && !start) return;
+    if (ready && !start && !race) return;
     const auto started=Clock::now();
     bool visible=loadingScreen_ && !ready;
     if (visible) loadingScreen_->begin("Preparing Glassport");
@@ -42,14 +42,22 @@ void Game::prepareCity(std::optional<V3> start) {
         loadingScreen_->update(phase,completion);
     };
 
-    if (ready) scene_.warmCity(*start,130.f,progress);
-    else if (cityPreload_) {
+    const float cityCompletion=race?.88f:1.f;
+    const auto cityProgress=[&](std::string_view phase,float completion) {
+        if (!race || completion<1.f) progress(phase,completion*cityCompletion);
+    };
+    if (ready) {
+        if (start) scene_.warmCity(*start,130.f,cityProgress);
+    } else if (cityPreload_) {
         auto preloaded=cityPreload_->finish([&](std::string_view phase,float completion) {
-            progress(phase,completion*.90f);
+            if (!race || completion<1.f) cityProgress(phase,completion*.90f);
         });
         cityPreload_.reset();
-        scene_.prepare(progress,start.value_or(preloadOrigin_),std::move(preloaded),preloadOrigin_);
-    } else scene_.prepare(progress,start);
+        scene_.prepare(cityProgress,start.value_or(preloadOrigin_),std::move(preloaded),preloadOrigin_);
+    } else scene_.prepare(cityProgress,start);
+    if (race) scene_.prepareDrivingVehicles(*race,[&](std::string_view phase,float completion) {
+        if (completion<1.f) progress(phase,cityCompletion+(1.f-cityCompletion)*completion);
+    });
     if (visible) loadingScreen_->update("Ready to drive",1.f,true);
 }
 

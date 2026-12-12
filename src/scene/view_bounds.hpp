@@ -36,8 +36,12 @@ inline constexpr float buildingViewDistance(float baseRange) {
     return 2.f*baseRange;
 }
 
+inline bool buildingLayer(SceneryLayer layer) {
+    return layer==SceneryLayer::Buildings || layer==SceneryLayer::Skyline;
+}
+
 inline bool structuralLayer(SceneryLayer layer) {
-    return layer==SceneryLayer::Main || layer==SceneryLayer::Buildings;
+    return layer==SceneryLayer::Main || buildingLayer(layer);
 }
 
 inline bool reflectionLayer(SceneryLayer layer) {

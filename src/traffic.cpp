@@ -499,9 +499,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
             }
             if (!choice) break;
             const auto& lane=graph.lanes[choice->lane];
-            constexpr std::array trafficModels{productionCar,CarClass::QuarryRs,
-                CarClass::Ironwood57,CarClass::MeridianR6};
-            const auto model=trafficModels[mixBits(serial*1291u)%trafficModels.size()];
+            const auto model=spawnModels[mixBits(serial*1291u)%spawnModels.size()];
             const auto color=colors[mixBits(serial*679u)%colors.size()];
             auto& car=cars_.emplace_back(world,model,color,serial);
             car.lane=choice->lane;

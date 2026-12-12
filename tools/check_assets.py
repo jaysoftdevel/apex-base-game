@@ -19,7 +19,15 @@ FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
                      "argent-x10", "vesper-r", "emberline-s", "caldera-r")
 VEHICLES = ("daybreak-20", *IMPORTED_VEHICLES)
-GENERATED_VEHICLE_MAPS = {"Black leather grain", "Seat cloth grain", "Soft dash grain", "Tire grain"}
+GENERATED_VEHICLE_MAPS = {
+    "Black leather grain", "Seat cloth grain", "Soft dash grain", "Tire grain",
+    "Clear lacquer roughness", "Moulded trim grain", "Tire sidewall finish", "Carbon twill grain",
+}
+WINDOW_PARTS = {"windshield", "window_rear", "window_roof", "window_side_neg", "window_side_pos"}
+LAMP_COVERS = {
+    "headlamp_neg": "Head cover", "headlamp_pos": "Head cover",
+    "taillamp_neg": "Tail cover", "taillamp_pos": "Tail cover",
+}
 STARTUP_ART = "startup/night-grid.jpg"
 
 
@@ -55,11 +63,63 @@ def check_music(folder):
                 raise ValueError(f"Invalid Ogg music file {folder / song}")
 
 
+def check_vehicle_maps(stream, path, document, binary_start, binary_size):
+    for image in document.get("images", ()):
+        if (image.get("name") not in GENERATED_VEHICLE_MAPS or "uri" in image or
+                image.get("mimeType") != "image/png"):
+            raise ValueError(f"{path} contains an unexpected image or decal")
+        view = document["bufferViews"][image["bufferView"]]
+        start, length = view.get("byteOffset", 0), view["byteLength"]
+        if view["buffer"] != 0 or start < 0 or length < 33 or start + length > binary_size:
+            raise ValueError(f"{path} contains an invalid embedded image")
+        stream.seek(binary_start + start)
+        header = stream.read(33)
+        if (header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or
+                header[24:26] != bytes((8, 2))):
+            raise ValueError(f"{path} contains a vehicle map that is not opaque 8-bit RGB")
+        remaining = length - len(header)
+        # RGB PNGs also support a tRNS color key. Disallow it before the pixel data.
+        while remaining >= 12:
+            chunk_size, chunk_type = struct.unpack(">I4s", stream.read(8))
+            if chunk_size + 12 > remaining or chunk_type in {b"tRNS", b"IEND"}:
+                break
+            if chunk_type == b"IDAT":
+                break
+            stream.seek(chunk_size + 4, os.SEEK_CUR)
+            remaining -= chunk_size + 12
+        else:
+            chunk_type = b""
+        if chunk_type != b"IDAT" or chunk_size + 12 > remaining:
+            raise ValueError(f"{path} contains a transparent or invalid vehicle map")
+
+
+def check_vehicle_opacity(path, document):
+    materials = document["materials"]
+    parts = {node["name"]: document["meshes"][node["mesh"]]["primitives"]
+             for node in document["nodes"] if "mesh" in node}
+    for node, primitives in parts.items():
+        lod, _, part = node.partition("/")
+        names = {materials[primitive["material"]]["name"] for primitive in primitives}
+        has_cabin = bool(parts.get(f"{lod}/cabin"))
+        for primitive in primitives:
+            material = materials[primitive["material"]]
+            tint = material.get("pbrMetallicRoughness", {}).get("baseColorFactor", (1, 1, 1, 1))
+            transmission = material.get("extensions", {}).get("KHR_materials_transmission", {})
+            mode = material.get("alphaMode", "OPAQUE")
+            if mode == "OPAQUE" and tint[3] == 1 and not transmission:
+                continue
+            window_part = part in WINDOW_PARTS or (path.stem == "daybreak-20" and part == "body")
+            window = window_part and has_cabin and material["name"] == "Window"
+            lens = LAMP_COVERS.get(part) == material["name"] and "Optical liner" in names
+            if mode not in {"OPAQUE", "BLEND"} or not (window or lens):
+                raise ValueError(f"{path} contains a transparent solid part at {node} ({material['name']})")
+
+
 def check_vehicle_fleet(folder):
     expected={f"{name}.glb" for name in VEHICLES}
     if {path.name for path in folder.glob("*.glb")}!=expected:
         raise ValueError(f"{folder} must contain exactly the current vehicle lineup")
-    for filename in expected:
+    for filename in sorted(expected):
         path=folder/filename
         with path.open('rb') as stream:
             header=stream.read(20)
@@ -69,10 +129,15 @@ def check_vehicle_fleet(folder):
             if (magic,version,size,kind)!=(b'glTF',2,path.stat().st_size,b'JSON') or not 0<length<8*1024*1024:
                 raise ValueError(f"Invalid vehicle GLB header {path}")
             doc=json.loads(stream.read(length))
+            binary_header = stream.read(8)
+            if len(binary_header) != 8:
+                raise ValueError(f"Missing vehicle GLB data in {path}")
+            binary_length, binary_kind = struct.unpack("<I4s", binary_header)
+            if binary_kind != b"BIN\0" or stream.tell() + binary_length != size:
+                raise ValueError(f"Invalid vehicle GLB data in {path}")
+            check_vehicle_maps(stream, path, doc, stream.tell(), binary_length)
         imported=path.stem in IMPORTED_VEHICLES
-        for image in doc.get("images", ()):
-            if not imported or image.get("name") not in GENERATED_VEHICLE_MAPS or "uri" in image:
-                raise ValueError(f"{path} contains an unexpected image or decal")
+        check_vehicle_opacity(path, doc)
         names={node.get("name","") for node in doc["nodes"]}
         for lod in range(3):
             prefix=f"LOD{lod}/"

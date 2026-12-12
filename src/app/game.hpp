@@ -5,7 +5,7 @@
 #include "driving_condition.hpp"
 #include "input.hpp"
 #include "preferences.hpp"
-#include "supersample_guard.hpp"
+#include "temporal_scale_budget.hpp"
 
 #include <chrono>
 #include <jsd/game_shell.hpp>
@@ -108,7 +108,7 @@ private:
     void tickResults(float dt);
     void tick(float dt,const Input&);
     gfx::Camera render(float dt,const Input&,bool present=true,FramePhases* timing=nullptr,bool streamCity=false);
-    void updateSupersampling();
+    void updateTemporalScale();
     void saveScreenshot();
     bool workshopRadio() const {
         return screen_==Screen::Garage || screen_==Screen::Tuning ||
@@ -121,7 +121,7 @@ private:
     void loadSession(bool manual);
     void savePrefs() const;
     void saveSeries();
-    void prepareCity(std::optional<V3> start={});
+    void prepareCity(std::optional<V3> start={},const Race* race=nullptr);
     void preloadMenuCity();
     rf::Platform& platform_;
     gfx::Renderer& renderer_;
@@ -136,8 +136,8 @@ private:
     std::unique_ptr<CityPreload> cityPreload_;
     V3 preloadOrigin_{};
     Clock::time_point preloadAfter_{};
-    SupersampleGuard supersampling_;
-    bool interactiveTuning_{},guardSupersampling_{};
+    TemporalScaleBudget temporalScale_;
+    bool interactiveTuning_{},adaptiveTemporalScale_{};
     std::array<Tune,carCount> garageTuning_{};
     std::array<WorkshopProgress,carCount> workshop_{};
     std::array<BodyProgress,carCount> body_{};

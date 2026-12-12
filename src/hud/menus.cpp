@@ -100,6 +100,23 @@ void Interface::standings(const Championship& series,float x,float y,float w) {
         right(std::to_string(entry.points),x+w-22,at+0,18,id==0?lime:white,Mono);
     }
 }
+
+#ifndef NDEBUG
+Choice Interface::debugWeatherMenu(const WorldWeather& weather,const UiInput& input,int& focus) {
+    renderer_.rect(0,0,1280,720,{.015f,.021f,.029f,.26f});
+    panel({43,76,520,260},ink,lime);
+    label("World conditions",63,117,43,white,Display);
+    const auto condition=weather.debugWeather();
+    const std::array<Button,3> rows{{
+        {"Time of day",std::string(debugTimeName(weather.debugTime())),true},
+        {"Weather",condition?std::string(weatherName(*condition)):"Automatic",true},
+        {"Back",""}
+    }};
+    footer("UP / DOWN  SELECT      LEFT / RIGHT  ADJUST      ESC  BACK");
+    return buttons(rows,{63,191,480,34},39.f,input,focus);
+}
+#endif
+
 Choice Interface::menu(Screen screen,const MenuState& m,const Championship& series,const Race* race,
                        const UiInput& input,int& focus,const EventLeaderboard* records,const RecordedRun* result,
                        std::string_view recordsStatus) {
@@ -253,6 +270,11 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
               {m.careerMode?"Career garage":m.worldReturn?"Return to open world":"Main menu",""},{"Tow to repair shop",""},
               {"Save Game",""},{"Load Game","",false,m.hasManualSave},{"Save and exit to main menu",""}};
         list={62,223,420,34}; step=37;
+#ifndef NDEBUG
+        rows.push_back({"World conditions","DEBUG"});
+        list.h=31;
+        step=34;
+#endif
         if (!m.status.empty()) label(m.status,62,609,14,warning);
         footer("ESC  RESUME      UP / DOWN  SELECT      ENTER  CONFIRM");
     } else if (screen==Screen::Results && race) {

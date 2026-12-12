@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.108. `ENGINE_REVISION` records the [synced engine commit](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.108 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -26,13 +26,13 @@ Both backends render using linear HDR. High and Max use ACES tone mapping. Max e
 
 Car paint and polished trim use separate paint and clearcoat roughness values. OpenGL combines the sky with prefiltered local reflections at scene resolution. Moving cars stay out of the OpenGL incremental city cubemap captures, and their planar reflections still appear on nearby water. Sun and spotlight filters account for the orientation of the surface receiving the shadow.
 
-On Direct3D 12, Reflection Quality enables an opaque screen-space reflection pass for suitable surfaces, including wet pavement and car paint. Reflected scene detail fades into the environment lighting as rays leave the screen. Depth of Field uses the camera lens and focus distance with the opaque depth buffer. Both renderers use the same display transfer, with a soft highlight shoulder and hue-preserving gamut compression.
+On Direct3D 12, Reflection Quality enables opaque screen-space reflections for wet pavement and car paint. Medium and above blend nearby building reflections from a prefiltered, box-projected atlas where screen-space coverage falls away. The engine bakes the atlas from Glassport's building shapes during loading. High and Ultra sun shadows split near and far coverage in broad outdoor scenes, with stable texel alignment and a blended transition. Depth of Field uses the camera lens and focus distance with the opaque depth buffer. Both renderers use the same display transfer, with a soft highlight shoulder and hue-preserving gamut compression.
 
-Glassport uses a metre-scaled photo scan for close asphalt on eligible quality settings. Source credits are recorded with the world assets. City lighting now sets the sun, sky, streetlights, and fog together from time of day and current weather.
+Glassport uses a metre-scaled photo scan for close asphalt on eligible quality settings. Asphalt repairs follow the generated road surface and reuse its material maps. Source credits are recorded with the world assets. City lighting adjusts solar transmission, sky, wet ground bounce, streetlights and fog together from time of day and current weather.
 
 The Windows build compiles HLSL shaders ahead of time with the DirectX Shader Compiler. Bloom thresholds source HDR pixels before filtering the halo at half resolution, preserving small emissive details. Sun shadows use four hardware-filtered comparison taps with the same weights as the previous nine taps. It prepares the standard scene pipelines during startup and reuses the pipeline binaries on drivers with cache support. Direct3D 12 rejects covered fragments early and draws opaque shadow casters with a depth-only pass. The OpenGL renderer filters draw batches for the camera, shadows, and reflection captures independently. It retains valid sun shadow cascades when another cascade changes and uses roughness-filtered versions of the planar reflection. The OpenGL hardware path prepares its raster and compute shader variants during startup and reuses compatible cached binaries on subsequent starts. Linux software rendering uses Minimal for compatibility testing and render profiling.
 
-Select **Temporal** under **Upscaling** and set the **3D render scale** below 100% to reconstruct the scene from jittered samples and motion history. High and Max select the temporal upscaler for subnative render scales. The full-resolution HUD is composited after scene reconstruction.
+Select **Temporal** under **Upscaling** and set the **3D render scale** below 100% to reconstruct the scene from jittered samples and motion history. High starts at 90% and Max starts at 95%. Interactive Direct3D 12 Max can adapt down to 70% under sustained GPU load. With contact shadows off, the opaque pass writes motion vectors alongside color and reflection data. The full-resolution HUD is composited after scene reconstruction.
 
 Cockpit rain follows the visible windshield, vehicle speed, wind, and rainfall. Automatic wipers clear the glass as they sweep. Higher weather quality on Direct3D 12 integrates fog over a camera-aligned 3D grid and lights the volume with the sun and nearby lamps.
 

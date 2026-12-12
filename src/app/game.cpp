@@ -65,19 +65,20 @@ void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
 void Game::setGraphics() {
     menu_.preset=matchGraphicsPreset(menu_.graphics,menu_.graphicsTier);
     auto settings=menu_.graphics.renderer;
-    guardSupersampling_=interactiveTuning_ && menu_.preset==GraphicsPreset::Max && settings.renderScale>1.f;
-    supersampling_.reset(settings.renderScale);
-    if (guardSupersampling_ || performanceTrace_) settings.gpuProfiling=true;
+    adaptiveTemporalScale_=interactiveTuning_ && menu_.preset==GraphicsPreset::Max &&
+        renderer_.capabilities().nativeDirect3D12;
+    temporalScale_.reset(settings.renderScale);
+    if (adaptiveTemporalScale_ || performanceTrace_) settings.gpuProfiling=true;
     renderer_.setSettings(settings);
     scene_.setGraphics(menu_.graphics);
     effects_.configure(menu_.graphics.particles,menu_.graphics.decals);
     benchmarkEffects_.configure(menu_.graphics.particles,menu_.graphics.decals);
 }
 
-void Game::updateSupersampling() {
-    if (!guardSupersampling_) return;
+void Game::updateTemporalScale() {
+    if (!adaptiveTemporalScale_) return;
     const auto& stats=renderer_.statistics();
-    const auto scale=supersampling_.observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds);
+    const auto scale=temporalScale_.observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds);
     auto settings=renderer_.settings().requested;
     if (scale==settings.renderScale) return;
     settings.renderScale=scale;

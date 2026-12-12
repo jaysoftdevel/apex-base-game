@@ -2,6 +2,7 @@
 #include "scene/navigation_art.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <unordered_set>
 
 namespace relay {
@@ -72,12 +73,42 @@ VehicleArt& Scene::vehicleArt(CarClass model) {
     if (!art) art=std::make_unique<VehicleArt>(renderer_,model);
     return *art;
 }
-void Scene::prepareDrivingVehicles(const Race& race) {
-    if (!race.racers.empty()) vehicleArt(race.racers.front().vehicle.model).preloadParked(0.f,options_.geometry);
-    if (race.openWorld() && !trafficPrepared_) {
+void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loading) {
+    // Construct the current field and the spawn fleet before their first visible frame.
+    // Only the player's finest LOD is made resident here; traffic still streams it near the camera.
+    std::bitset<carCount> missingModels;
+    const auto queue=[&](CarClass model) {
+        const auto index=unsigned(model);
+        if (!vehicles_.at(index)) missingModels.set(index);
+    };
+    for (const auto& racer:race.racers) queue(racer.vehicle.model);
+    if (race.openWorld()) for (const auto model:AmbientTraffic::spawnModels) queue(model);
+
+    const bool prepareTraffic=race.openWorld() && !trafficPrepared_;
+    const bool preparePlayer=!race.racers.empty() && options_.geometry>0u;
+    const auto total=missingModels.count()+std::size_t(prepareTraffic)+std::size_t(preparePlayer);
+    std::size_t completed=0;
+    const auto report=[&](std::string_view phase) {
+        if (loading) loading(phase,float(completed)/float(total));
+    };
+    for (unsigned index=0;index<carCount;++index) {
+        if (!missingModels.test(index)) continue;
+        report("Preparing vehicle models");
+        vehicleArt(static_cast<CarClass>(index));
+        ++completed;
+    }
+    if (preparePlayer) {
+        report("Preparing player car geometry");
+        vehicleArt(race.racers.front().vehicle.model).preloadParked(0.f,options_.geometry);
+        ++completed;
+    }
+    if (prepareTraffic) {
+        report("Preparing city traffic");
         AmbientTraffic::prepareNetwork();
         trafficPrepared_=true;
+        ++completed;
     }
+    if (total) report("Ready to drive");
 }
 void Scene::releaseWorldArt(const WorldArt& world) {
         std::unordered_set<unsigned> meshes, textures;

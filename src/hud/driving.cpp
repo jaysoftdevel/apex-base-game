@@ -10,6 +10,52 @@ namespace relay {
 
 using namespace hud_detail;
 
+namespace {
+
+void weatherIcon(gfx::Renderer& renderer,Weather kind,bool day,float x,float y,Color color) {
+    const auto stroke=[&](float x1,float y1,float x2,float y2) {
+        renderer.line(x+x1,y+y1,x+x2,y+y2,color,1.55f);
+    };
+    switch (kind) {
+    case Weather::Clear:
+        if (day) {
+            disk(renderer,x,y,3.3f,color);
+            constexpr std::array rays{V3{1,0,0},V3{.707f,0,.707f},V3{0,0,1},V3{-.707f,0,.707f},
+                V3{-1,0,0},V3{-.707f,0,-.707f},V3{0,0,-1},V3{.707f,0,-.707f}};
+            for (const auto ray:rays) stroke(ray.x*5.f,ray.z*5.f,ray.x*7.7f,ray.z*7.7f);
+        } else {
+            renderer.arc(x,y,6.f,1.024f,2.f*rf::pi-1.024f,1.65f,color,color);
+            renderer.arc(x+4.f,y,5.2f,1.741f,2.f*rf::pi-1.741f,1.65f,color,color);
+        }
+        break;
+    case Weather::Overcast:
+    case Weather::Showers:
+    case Weather::HeavyRain: {
+        const bool rain=kind!=Weather::Overcast;
+        const float base=y+(rain?-2.8f:1.f);
+        disk(renderer,x-4.9f,base,3.3f,color);
+        disk(renderer,x-.7f,base-2.5f,4.4f,color);
+        disk(renderer,x+4.4f,base,3.8f,color);
+        renderer.roundedRect(x-5.f,base,10.f,3.6f,1.3f,color);
+        if (rain) {
+            stroke(-3.2f,3.1f,-4.7f,6.6f);
+            stroke(1.0f,3.1f,-.5f,6.6f);
+            if (kind==Weather::HeavyRain) stroke(5.2f,3.1f,3.7f,6.6f);
+        }
+        break;
+    }
+    case Weather::SeaFog:
+        stroke(-4.7f,-3.9f,6.f,-3.9f);
+        stroke(-7.3f,0.f,7.3f,0.f);
+        stroke(-5.4f,3.9f,4.6f,3.9f);
+        break;
+    case Weather::Count:
+        break;
+    }
+}
+
+} // namespace
+
 void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView view,bool frontView,bool tournament,unsigned round,PerformanceClass carClass,std::string_view message,
                         const Navigation* navigation,std::span<const MapBuilding> buildings,const Career* career,float dt,
                         const EventLeaderboard* records,float interpolation,bool matchingEventsOnly) {
@@ -208,20 +254,32 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const int minutes=weather.minuteOfDay();
     char clock[8];
     std::snprintf(clock,sizeof(clock),"%02d:%02d",minutes/60,minutes%60);
-    // Keep the forecast beneath the timing card and clear of central prompts.
-    constexpr float weatherLeft=1047.f,weatherWidth=204.f;
-    const float weatherTop=race.freeDrive()?(open?102.f:23.f):progress.done()?167.f:192.f;
+    // The inset is in the HUD's 1280x720 coordinate space.
+    constexpr float weatherRight=1272.f,weatherWidth=160.f,weatherLeft=weatherRight-weatherWidth;
+    constexpr Color weatherText{.91f,.95f,.97f,.96f},forecastText{.80f,.86f,.90f,.93f},
+        weatherShadow{.008f,.016f,.025f,.90f};
+    const float weatherTop=race.freeDrive()?(open?100.f:8.f):190.f;
     const bool forecast=weather.secondsUntilChange>=0.f;
-    capsule(weatherLeft,weatherTop,weatherWidth,forecast?52.f:28.f,8.f,{.020f,.037f,.052f,.68f});
-    label(upper(weatherName(weather.kind)),weatherLeft+12.f,weatherTop+5.f,14.f,white,Mono);
-    constexpr float weatherRight=weatherLeft+weatherWidth-12.f;
-    right(clock,weatherRight,weatherTop+6.f,12.f,muted,Mono);
+    const bool daylight=minutes>=6*60 && minutes<18*60;
+    capsule(weatherLeft,weatherTop,weatherWidth,forecast?40.f:24.f,5.f,{.012f,.026f,.039f,.29f});
+    weatherIcon(renderer_,weather.kind,daylight,weatherLeft+15.7f,weatherTop+12.7f,weatherShadow);
+    weatherIcon(renderer_,weather.kind,daylight,weatherLeft+15.f,weatherTop+12.f,weatherText);
+    const auto weatherLabel=[&](std::string_view value,float x,float y,float size,Color color) {
+        label(value,x+.65f,y+1.f,size,weatherShadow,Mono);
+        label(value,x,y,size,color,Mono);
+    };
+    constexpr float weatherContentRight=weatherRight-8.f;
+    const auto weatherTime=[&](std::string_view value,float y,float size,Color color) {
+        weatherLabel(value,weatherContentRight-measure(value,size,Mono),y,size,color);
+    };
+    weatherLabel(upper(weatherName(weather.kind)),weatherLeft+29.f,weatherTop+3.f,12.f,weatherText);
+    weatherTime(clock,weatherTop+4.f,11.f,forecastText);
     if (forecast) {
         const auto remaining=unsigned(std::ceil(weather.secondsUntilChange));
         char countdown[16];
         std::snprintf(countdown,sizeof(countdown),"%02u:%02u",remaining/60u,remaining%60u);
-        label("NEXT  "+upper(weatherName(weather.nextKind)),weatherLeft+12.f,weatherTop+28.f,11.f,muted,Mono);
-        right(countdown,weatherRight,weatherTop+27.f,13.f,routeColor,Mono);
+        weatherLabel("NEXT "+upper(weatherName(weather.nextKind)),weatherLeft+8.f,weatherTop+21.f,10.5f,forecastText);
+        weatherTime(countdown,weatherTop+20.f,12.f,weatherText);
     }
 
     constexpr float mx=128.f,my=577.f,mr=78.f;

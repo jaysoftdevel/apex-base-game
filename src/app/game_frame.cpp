@@ -73,6 +73,9 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     scene_.setAspect(float(platform_.width)/float(std::max(1,platform_.height)));
     if (menu_.careerMode) menu_.careerFunds=career_.funds();
     const bool course=race_ && (screen_==Screen::Race || screen_==Screen::Pause || screen_==Screen::Results ||
+#ifndef NDEBUG
+          screen_==Screen::DebugWeather ||
+#endif
           ((screen_==Screen::Settings || screen_==Screen::Graphics || screen_==Screen::Audio || screen_==Screen::Controls) && subReturn_==Screen::Pause));
     const bool paintWorkshop=screen_==Screen::PaintShop;
     const bool inventory=screen_==Screen::Career;
@@ -154,6 +157,10 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             menu_.status,input.ui,focus_);
     } else if (screen_==Screen::CareerEvent) {
         action=ui_.careerEvent(career_,layout_.track(menu_.venue),careerRules_,menu_.status,input.ui,focus_);
+#ifndef NDEBUG
+    } else if (screen_==Screen::DebugWeather) {
+        action=ui_.debugWeatherMenu(weather_,input.ui,focus_);
+#endif
     } else {
         const bool results=screen_==Screen::Results;
         action=ui_.menu(screen_,menu_,championship_,race_.get(),input.ui,focus_,
@@ -284,7 +291,7 @@ bool Game::frame(double seconds,const Input& input) {
                     timing.renderMs=std::max(0.,Milliseconds(end-renderBegan).count()-timing.cityMs);
                     performanceTrace_->record(timing,renderer_.statistics(),race_->racers.front().vehicle.speed,menu_.vsync);
                 }
-                updateSupersampling();
+                updateTemporalScale();
             }
         }
     } else {
