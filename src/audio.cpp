@@ -87,8 +87,10 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     target.superchargerPressureBar=car.superchargerPressureBar;
     target.superchargerCapacityBar=car.setup.superchargerBoostBar;
     target.identity=identity;
+    target.ambientTraffic=identity!=0;
     const auto relative=target.position-listener;
-    if (player || rf::dot(relative,relative)<55.f*55.f)
+    const float tireRange=target.ambientTraffic?trafficRoadAudioRange:55.f;
+    if (player || rf::dot(relative,relative)<tireRange*tireRange)
         for (unsigned wheel=0;wheel<car.wheels.size();++wheel)
             target.tires[wheel]=tireAudio(car,car.wheels[wheel]);
     return target;

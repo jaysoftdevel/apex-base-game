@@ -387,7 +387,7 @@ void MusicPlayer::mix(std::span<float> stereo) noexcept {
     const bool menuActive=program==MusicProgram::Menu,radioActive=program==MusicProgram::Radio;
     const auto revision=stream_->radioRevision.load(std::memory_order_acquire);
     const auto menu=stream_->menu.mix(stereo,volume*.36f,0u,stream_->fade,menuActive);
-    const auto radio=stream_->radio.mix(stereo,volume*.54f,revision,stream_->fade,radioActive);
+    const auto radio=stream_->radio.mix(stereo,volume*.75f,revision,stream_->fade,radioActive);
     if (radio.song) stream_->playingSong.store((std::uint64_t(revision)<<32)|radio.song,std::memory_order_relaxed);
     if (menu.audible || radio.audible)
         for (std::size_t i=0;i+1u<stereo.size();i+=2u)

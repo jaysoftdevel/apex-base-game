@@ -52,6 +52,7 @@ void Game::goBack() {
         if (paintReturn_==Screen::Race) leaveGarage();
         else show(paintReturn_);
         break;
+    case Screen::Safehouse: departSafehouse(false); break;
     case Screen::Career: careerHub(true); break;
     case Screen::CareerEvent: show(eventReturn_); break;
     case Screen::Repair: show(repairReturn_); break;
@@ -140,6 +141,14 @@ void Game::act(Choice choice) {
         }
         if (row==1) selectDealerCar();
         if (row==2) goBack();
+        break;
+    case Screen::Safehouse:
+        if (row==SafehouseBrowse) {
+            safehouseSelection_=cycle(safehouseSelection_,choice.direction,unsigned(safehouseCars_.size()));
+            menu_.status.clear();
+        }
+        if (row==SafehouseDrive) departSafehouse(true);
+        if (row==SafehouseBack) goBack();
         break;
     case Screen::Garage:
         if (row==GarageModel) {

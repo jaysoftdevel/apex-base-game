@@ -11,14 +11,14 @@
 namespace relay {
 struct BenchmarkReadout;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics, GraphicsTest,
-    Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop,
+    Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
 #ifndef NDEBUG
     DebugWeather
 #endif
 };
 constexpr float audioGain(unsigned level) { return float(std::min(level,10u))*.1f; }
 struct AudioLevels {
-    unsigned master=8,game=10,radio=10;
+    unsigned master=8,game=10,radio=8;
     bool operator==(const AudioLevels&) const=default;
 };
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
@@ -26,6 +26,7 @@ enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, Title
 enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsFps, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack };
+enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
 #ifndef NDEBUG
 constexpr int PauseWorldConditions=10;
 enum DebugWeatherRow { DebugTime, DebugWeatherCondition, DebugWeatherBack };
@@ -103,6 +104,8 @@ public:
 #endif
     Choice dealer(const GarageSite&,CarClass,const Tune&,const Career*,unsigned index,unsigned count,
                   std::string_view status,const UiInput&,int& focus);
+    Choice safehouse(CarClass,const Tune&,bool career,bool active,bool disabled,unsigned index,unsigned count,
+                     std::string_view status,const UiInput&,int& focus);
     void graphicsTest(std::string_view condition,float progress);
     void openingTitles(float seconds,float reveal,float fade,bool showSkip);
     void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);

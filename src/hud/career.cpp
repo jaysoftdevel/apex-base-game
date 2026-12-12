@@ -75,6 +75,31 @@ Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,
     footer("LEFT / RIGHT  BROWSE    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     return action;
 }
+Choice Interface::safehouse(CarClass model,const Tune& tune,bool careerMode,bool active,bool disabled,
+        unsigned index,unsigned count,std::string_view status,const UiInput& input,int& focus) {
+    constexpr Color mint{.56f,.92f,.81f,1};
+    const auto& spec=carSpec(model);
+    header("PRIVATE GARAGE",GarageSite::safehouseName);
+    panel({43,125,330,316},ink,mint);
+    label(careerMode?"Stored cars":"Open World fleet",59,146,25,white,Display);
+    const std::array<Button,3> rows{{
+        {"Browse cars",std::to_string(index+1u)+" / "+std::to_string(count),true,count>1},
+        {active?"Drive current car":"Switch and drive","",false,!disabled},
+        {"Return to driving",""}
+    }};
+    const auto action=buttons(rows,{58,204,300,42},52.f,input,focus);
+    if (!status.empty()) label(status,59,386,14,warning);
+    else if (disabled) label("This car needs repairs.",59,386,14,warning);
+
+    panel({930,125,307,171},ink,mint);
+    const float nameSize=std::min(23.f,23.f*270.f/std::max(1.f,measure(spec.name,23.f,Display)));
+    label(spec.name,947,144,nameSize,white,Display);
+    label(upper(performanceNames[unsigned(performanceClass(model,tune))])+" CLASS",948,180,13,mint,Mono);
+    label(spec.drivetrain,948,208,12,muted,Mono);
+    label(active?"CURRENT CAR":careerMode?"STORED":"AVAILABLE",948,258,12,mint,Mono);
+    footer("LEFT / RIGHT  BROWSE    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
+    return action;
+}
 Choice Interface::repairs(CarClass model,const OwnedCar& car,const Career* profile,bool towing,std::string_view location,
         std::string_view status,const UiInput& input,int& focus) {
     header(towing?"TOW SERVICE":"REPAIR SHOP",location);

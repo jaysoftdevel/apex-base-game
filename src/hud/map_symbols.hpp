@@ -69,7 +69,7 @@ void traceHighways(const Highway& highway,float scale,V3 lo,V3 hi,Draw draw) {
     drawSpans(false);
 }
 
-enum class PlaceIcon { Flag, Bridge, Bend, Chicane, Tuning, Body, Wrench, Key, Fuel, Pin };
+enum class PlaceIcon { Flag, Bridge, Bend, Chicane, Tuning, Body, Wrench, Key, Fuel, Pin, Monument, Hotel, Parking };
 struct PlaceSign { PlaceIcon icon; Color color; std::string_view type, description; };
 
 void disk(gfx::Renderer&,float x,float y,float radius,Color);

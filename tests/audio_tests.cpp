@@ -584,6 +584,69 @@ void virtualEngineAndRoad() {
         "Rolling audio did not follow contact, wet pavement, gravel and cockpit attenuation");
 }
 
+void trafficRoadAudio() {
+    VehicleAudioAssets assets;
+    assets.effects[unsigned(VehicleEffect::Rolling)]=tone(rate,320u);
+    assets.effects[unsigned(VehicleEffect::Gravel)]=tone(rate,950u);
+    assets.effects[unsigned(VehicleEffect::Spray)]=tone(rate,2400u);
+    VehicleAudio mixer(std::move(assets));
+    std::array<VehicleAudioPhysics,2> cars{};
+    auto& traffic=cars[1];
+    traffic.ambientTraffic=true;
+    traffic.identity=20u;
+    VehicleAudioFrame frame{.vehicles=cars,.generation=1};
+    const auto capture=[&](float speed,float water,float distance,float load=1.f,float loose=0.f,
+                            bool cabin=false,float radialSpeed=0.f) {
+        traffic.position={distance,0.f,0.f};
+        traffic.velocity={radialSpeed,0.f,0.f};
+        frame.cabin=cabin;
+        for (auto& tire:traffic.tires) {
+            tire.position=traffic.position;
+            tire.rollingSpeed=speed;
+            tire.contactLoad=load;
+            tire.roughness=.22f;
+            tire.loose=loose;
+            tire.waterDepth=water;
+        }
+        mixer.updateVehicleAudio(1.f/60.f,frame);
+        hear(mixer,rate/2u);
+        return hear(mixer,rate/2u);
+    };
+    const auto dry=capture(14.f,0.f,6.f);
+    const auto damp=capture(14.f,.00022f,6.f);
+    const auto rain=capture(14.f,.00172f,6.f);
+    // Measure the independent spray recording without background rain in the mix.
+    const auto hiss=[](std::span<const float> samples) {
+        double energy=0.;
+        for (std::size_t i=3;i<samples.size();i+=2) {
+            const double change=double(samples[i])-samples[i-2];
+            energy+=change*change;
+        }
+        return std::sqrt(energy/double(samples.size()/2u));
+    };
+    require(rms(dry,1)>.020f && rms(dry,0)<.0001f && rms(rain,1)>rms(dry,1)*1.45f &&
+        hiss(damp)>hiss(dry)*3. && hiss(rain)>hiss(damp)*1.5,
+        "Traffic lost the speed-dependent contrast between dry, drying, and rain-covered streets");
+    require(rms(capture(1.5f,.00172f,6.f),1)<.001f && rms(capture(14.f,.00172f,6.f,0.f),1)<.0001f &&
+        rms(capture(14.f,.00172f,6.f,1.f,0.f,true),1)<rms(rain,1)*.65f &&
+        hiss(capture(14.f,.00172f,6.f,1.f,1.f))<hiss(rain)*.75,
+        "Traffic sprayed at rest or without contact, or ignored road material and cabin filtering");
+
+    const float near=rms(capture(32.f,.00172f,8.f),1),far=rms(capture(32.f,.00172f,68.f),1);
+    require(far>.001f && far<near*.085f && rms(capture(32.f,.00172f,trafficRoadAudioRange+2.f),1)<.0001f,
+        "Traffic rolling noise lost its sustained low-level distance fade");
+    const auto rising=capture(32.f,0.f,14.f,1.f,0.f,false,-32.f);
+    const auto falling=capture(32.f,0.f,14.f,1.f,0.f,false,32.f);
+    const auto crossings=[](std::span<const float> samples) {
+        unsigned count=0;
+        for (std::size_t i=3;i<samples.size();i+=2)
+            count+=samples[i-2]<0.f && samples[i]>=0.f;
+        return count;
+    };
+    require(float(crossings(rising))>float(crossings(falling))*1.16f,
+        "Traffic rolling sound did not change pitch through a flyby");
+}
+
 void tiresScrapesAndHits() {
     VehicleAudioAssets sound;
     sound.effects[unsigned(VehicleEffect::Skid)]=tone(997,11);
@@ -803,6 +866,7 @@ int main() {
         singleRecordedNeutral();
         continuousCombustion();
         virtualEngineAndRoad();
+        trafficRoadAudio();
         tiresScrapesAndHits();
         w16AndSupercharger();
         trafficHorns();

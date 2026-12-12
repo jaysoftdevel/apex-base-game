@@ -226,6 +226,7 @@ void Game::tick(float dt,const Input& input) {
             if (garageAccess(player,facility)!=GarageAccess::Ready) continue;
             if (facility.dealer()) enterDealer(facility.kind);
             else if (facility.kind==Facility::Repair) openRepair(false,&facility);
+            else if (facility.kind==Facility::Safehouse) enterSafehouse(facility);
             else enterGarage(facility);
             return;
         }

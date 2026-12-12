@@ -59,7 +59,6 @@ void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
     performanceTrace_=trace;
     loadingScreen_=&loading;
     interactiveTuning_=true;
-    preloadAfter_=Clock::now()+std::chrono::milliseconds(200);
     setGraphics();
 }
 void Game::setGraphics() {

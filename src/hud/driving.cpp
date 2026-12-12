@@ -247,8 +247,9 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     if (garage!=GarageAccess::Away) {
         dashboard({475,promptY,330,73},lime);
         label(facility->label(),489,promptY+7.f,21,white,Display);
-        label(garage==GarageAccess::Ready?(facility->dealer()?"ENTER / A  BROWSE CARS":"ENTER / A  CONFIRM"):"STOP IN THE MARKED BAY",
-            490,promptY+41.f,13,lime,Mono);
+        const auto enter=facility->kind==Facility::Safehouse?"ENTER / A  OPEN PRIVATE GARAGE":
+            facility->dealer()?"ENTER / A  BROWSE CARS":"ENTER / A  CONFIRM";
+        label(garage==GarageAccess::Ready?enter:"STOP IN THE MARKED BAY",490,promptY+41.f,13,lime,Mono);
     }
     const auto& weather=race.weather();
     const int minutes=weather.minuteOfDay();

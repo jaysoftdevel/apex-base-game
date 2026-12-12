@@ -80,8 +80,9 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const bool inventory=screen_==Screen::Career;
     const bool repair=screen_==Screen::Repair;
     const bool dealer=screen_==Screen::Dealer;
+    const bool safehouse=screen_==Screen::Safehouse;
     const bool garage=screen_==Screen::Garage || screen_==Screen::Tuning || paintWorkshop ||
-        inventory || repair || dealer;
+        inventory || repair || dealer || safehouse;
     std::optional<WorkshopRoom> workshopRoom;
     if (paintWorkshop) workshopRoom=WorkshopRoom::Paint;
     else if (repair) workshopRoom=WorkshopRoom::Repair;
@@ -91,10 +92,12 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const auto tuning=tuningShop?ui_.tuningInput(menu_,progress,input.ui,tuning_,input.orbit.dragging || input.orbit.panning):TuningDisplay{};
     auto style=fitment.installed;
     if (paintWorkshop) style.paint=static_cast<unsigned char>(paintSelection_);
-    const auto model=dealer?showroomCar():menu_.model;
-    const auto* owned=dealer && menu_.careerMode?career_.owned(model):nullptr;
-    const auto tune=dealer?(owned?owned->tune:menu_.careerMode?Tune{}:garageTuning_[unsigned(model)]):menu_.tune;
-    if (dealer) style=owned?owned->body.installed:menu_.careerMode?BodyStyle{}:body_[unsigned(model)].installed;
+    const auto model=dealer?showroomCar():safehouse?safehouseCars_[safehouseSelection_]:menu_.model;
+    const auto* owned=(dealer || safehouse) && menu_.careerMode?career_.owned(model):nullptr;
+    const auto tune=(dealer || safehouse)?
+        (owned?owned->tune:menu_.careerMode?Tune{}:garageTuning_[unsigned(model)]):menu_.tune;
+    if (dealer || safehouse)
+        style=owned?owned->body.installed:menu_.careerMode?BodyStyle{}:body_[unsigned(model)].installed;
     const Damage* workshopWear=nullptr;
     if (garage && !dealer) {
         if (race_ && (menu_.driveInGarage || repair) && race_->racers.front().vehicle.model==model)
@@ -148,6 +151,9 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     } else if (dealer) {
         action=ui_.dealer(cityLayout().facility(showroom_),model,tune,menu_.careerMode?&career_:nullptr,
             showroomSelection_,unsigned(showroomCars_.size()),menu_.status,input.ui,focus_);
+    } else if (safehouse) {
+        action=ui_.safehouse(model,tune,menu_.careerMode,model==activeModel_,owned && owned->disabled(),
+            safehouseSelection_,unsigned(safehouseCars_.size()),menu_.status,input.ui,focus_);
     } else if (repair) {
         OwnedCar condition;
         if (menu_.careerMode) condition=career_.car();

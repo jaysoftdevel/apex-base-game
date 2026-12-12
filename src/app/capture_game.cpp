@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <jsd/assets.hpp>
 #include <jsd/project.hpp>
 #include <numeric>
@@ -34,9 +35,26 @@ void Game::capture(const std::filesystem::path& out) {
             if (graphics(preset).renderer.viewDistance<500.f)
                 throw std::runtime_error("A stock graphics preset draws less than 500 metres");
         }
+        const auto path=profile/"preferences.txt";
+        auto priorMax=fresh.menu;
+        priorMax.preset=GraphicsPreset::Max;
+        priorMax.graphics=graphics(GraphicsPreset::Max);
+        writePreferences(path,priorMax,fresh.tuning,fresh.workshop,CameraView::Chase);
+        std::ifstream savedMax(path,std::ios::binary);
+        std::string priorProfile{std::istreambuf_iterator<char>(savedMax),{}};
+        savedMax.close();
+        constexpr std::string_view maxRange="\nview_distance=3200\n";
+        const auto rangeField=priorProfile.find(maxRange);
+        if (rangeField==std::string::npos) throw std::runtime_error("The Max draw distance was not saved");
+        priorProfile.replace(rangeField,maxRange.size(),"\nview_distance=1600\n");
+        jsd::project::atomicWrite(path,priorProfile);
+        const auto upgraded=loadPreferences(profile);
+        if (upgraded.menu.preset!=GraphicsPreset::Max || upgraded.menu.graphics!=graphics(GraphicsPreset::Max))
+            throw std::runtime_error("An existing Max profile did not follow the updated draw distance");
         auto custom=fresh.menu;
         custom.preset=GraphicsPreset::Custom;
         custom.graphics=graphics(GraphicsPreset::Max);
+        custom.graphics.renderer.viewDistance=1600.f;
         custom.graphics.fieldOfView=67.125f;
         custom.graphics.renderer.motionBlurStrength=.41627f;
         custom.graphics.renderer.antiAliasing=gfx::AntiAliasing::SMAA;
@@ -50,7 +68,6 @@ void Game::capture(const std::filesystem::path& out) {
         const auto nitrous=UpgradePart::Nitrous;
         if (!ownership[unsigned(productionCar)].apply(productionCar,tuning[unsigned(productionCar)],nitrous,UpgradeTier::Performance))
             throw std::runtime_error("A compatible road car could not install the nitrous kit");
-        const auto path=profile/"preferences.txt";
         writePreferences(path,fresh.menu,fresh.tuning,fresh.workshop,CameraView::Chase);
         writePreferences(path,custom,tuning,ownership,CameraView::Hood);
         const auto persisted=loadPreferences(profile);

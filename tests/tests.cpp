@@ -95,6 +95,10 @@ void sceneryVisibility() {
     require(!scene_detail::CityShadowView(camera,aspect,lowSun,150.f,0.f,0.f).intersects(approaching) &&
         scene_detail::CityShadowView(camera,aspect,lowSun,150.f,26.f,0.f).intersects(approaching),
         "The driving shadow receiver margin must stage the caster before it enters the map range");
+    const auto diagonalSun=rf::normalized(V3{.87f,.21f,.54f});
+    const rf::VisibilityBounds besideView{{-340.f,31.f,275.f},{5.f,29.f,5.f}};
+    require(!scene_detail::CityShadowView(camera,aspect,diagonalSun,195.f,0.f,0.f).intersects(besideView),
+        "A caster outside the receiver must not qualify through unrelated points on its sun sweep");
 }
 void geometry() {
     const OpenWorld world;
@@ -494,6 +498,33 @@ void parkingAndFuel() {
         quoteFuel(12.f,112,0).litres==0.f && quoteFuel(0.f,112,2200).cost==0 &&
         quoteFuel(6.f,0,0).litres==6.f && quoteFuel(6.f,0,0).cost==0,
         "Fuel purchases did not follow capacity, price and available cash");
+}
+
+void destinationRouting() {
+    const auto& city=cityLayout();
+    const OpenWorld world;
+    const auto& sites=city.destinationSites();
+    require(sites.size()>=8u && std::ranges::count(sites,DestinationKind::Hotel,&CityDestination::kind)>=2 &&
+        std::ranges::count(sites,DestinationKind::Mall,&CityDestination::kind)>=2,
+        "The city is missing its intended landmark, hotel or mall destinations");
+    for (const auto& site:sites) {
+        const auto& places=world.waypoints();
+        const auto pin=std::ranges::find_if(places,[&](const Waypoint& place) { return place.name==site.name; });
+        require(pin!=places.end() && pin->destination==site.kind && !pin->ramp,
+            "A city landmark or commercial destination was missing from navigation");
+        const float incoming=site.approach.along-36.f*site.streetSide;
+        const auto start=city.roadPosition({site.approach.street,incoming});
+        Navigation route;
+        route.select(city,start,*pin);
+        require(!route.unavailable() && route.plannedPath().size()>3u,
+            "A city destination could not be reached from its approach road");
+        if (site.commercial()) {
+            require(rf::flatDistance(route.plannedPath().back(),site.entrance())<.12f,
+                "The commercial route ended before the driveway entrance");
+        }
+        route.update(city,pin->position);
+        require(route.arrived(),"The city destination did not register an arrival");
+    }
 }
 
 void paintShopAndLegacyRoster() {
@@ -3397,6 +3428,7 @@ int main() {
         waypointRouting();
         motorwayRoutingGraph();
         parkingAndFuel();
+        destinationRouting();
         cityNetwork();
         superchargerShift();
         {

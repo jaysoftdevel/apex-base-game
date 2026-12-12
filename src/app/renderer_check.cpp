@@ -1,5 +1,6 @@
 #include "renderer_check.hpp"
 #include "graphics.hpp"
+#include "scene/view_bounds.hpp"
 #include <frontier/detail/reflection_extent.hpp>
 
 #include <algorithm>
@@ -135,6 +136,8 @@ void verifyRenderer(rf::Platform& platform) {
     auto scaledHigh=high;
     scaledHigh.renderScale=.75f;
     const auto maximum=relay::graphics(GraphicsPreset::Max).renderer;
+    if (maximum.viewDistance!=3200.f || scene_detail::buildingViewDistance(maximum.viewDistance,true)!=3600.f)
+        throw std::runtime_error("Max must render the city to 3200 metres and the skyline to 3600 metres");
     if (maximum.toneMapper!=gfx::ToneMapper::ACES || high.toneMapper!=gfx::ToneMapper::ACES ||
         maximum.textureQuality!=gfx::TextureQuality::Ultra ||
         maximum.reflections!=gfx::Quality::Ultra || high.reflections!=gfx::Quality::High ||
@@ -293,7 +296,7 @@ void verifyRenderer(rf::Platform& platform) {
             studio.aerial.extinctionPerMetre=0.f;
             renderer.resetHistory(true);
             renderer.begin(camera,studio);
-            const float distance=settings.viewDistance*.84f;
+            const float distance=camera.position.z+settings.viewDistance-25.f;
             gfx::Material marker;
             marker.emissive={.01f,2.f,.01f,1.f};
             marker.castShadow=false;
@@ -302,11 +305,12 @@ void verifyRenderer(rf::Platform& platform) {
             const auto distant=renderer.captureRgba();
             if (int(distant.rgba[center+1])<=int(distant.rgba[center])+40 ||
                 int(distant.rgba[center+1])<=int(distant.rgba[center+2])+40)
-                throw std::runtime_error(std::string(label)+" could not draw past the old 800 metre limit");
+                throw std::runtime_error(std::string(label)+" could not draw close to its selected distance limit");
 
             auto skylineCamera=camera;
-            skylineCamera.farPlane=2.f*settings.viewDistance;
-            gfx::Draw tower{sampleMesh,{{0,0,1.65f*settings.viewDistance},{64.f,64.f,12.f},0.f},marker};
+            skylineCamera.farPlane=scene_detail::buildingViewDistance(settings.viewDistance,true);
+            const float skylineDistance=rf::mix(settings.viewDistance,skylineCamera.farPlane,.5f);
+            gfx::Draw tower{sampleMesh,{{0,0,camera.position.z+skylineDistance},{64.f,64.f,12.f},0.f},marker};
             const auto distantDraw=[&](float range) {
                 renderer.resetHistory(true);
                 renderer.begin(skylineCamera,studio);
@@ -320,6 +324,8 @@ void verifyRenderer(rf::Platform& platform) {
             if (int(skyline.rgba[center+1])<=int(skyline.rgba[center])+40 ||
                 int(skyline.rgba[center+1])<=int(nearbyOnly.rgba[center+1])+30)
                 throw std::runtime_error(std::string(label)+" did not apply the extended draw distance per building");
+            std::cout<<label<<" scenery at "<<settings.viewDistance-25.f<<" m and skyline at "<<skylineDistance
+                <<" m verified\n";
         }
         renderer.destroyTexture(atlas);
         renderer.destroyMesh(sampleMesh);

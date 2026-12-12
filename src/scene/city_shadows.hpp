@@ -22,20 +22,23 @@ public:
         for (std::size_t i=0;i<planes.size();++i) {
             const auto [x,y,z,offset]=planes[i];
             const rf::V3 normal{x,y,z};
-            planes_[i]={normal,{std::abs(x),std::abs(y),std::abs(z)},offset,
-                std::max(0.f,-rf::dot(normal,sun))};
+            const float rate=-rf::dot(normal,sun);
+            planes_[i]={normal,{std::abs(x),std::abs(y),std::abs(z)},offset,rate};
         }
     }
 
     bool intersects(const rf::VisibilityBounds& caster) const {
         const float drop=std::max(0.f,caster.center.y+caster.halfExtent.y-floor_);
-        const float travel=std::min(travelLimit_,drop*inverseAltitude_);
-        // Test the box swept along the light direction. Extending an axis-aligned box
-        // instead would also admit buildings that can only shade neighboring streets.
+        float enter=0.f,leave=std::min(travelLimit_,drop*inverseAltitude_);
+        // The shifted box must satisfy all receiver planes at a common distance
+        // along the sun ray. Clip that distance interval using the box's support.
         for (const auto& plane:planes_) {
             const float support=rf::dot(plane.normal,caster.center)+plane.offset+
-                rf::dot(plane.absolute,caster.halfExtent)+plane.travel*travel;
-            if (support<0.f) return false;
+                rf::dot(plane.absolute,caster.halfExtent)+.002f;
+            if (support<0.f && plane.rate>0.f) enter=std::max(enter,-support/plane.rate);
+            else if (support<0.f) return false;
+            else if (plane.rate<0.f && support+plane.rate*leave<0.f) leave=-support/plane.rate;
+            if (enter>leave) return false;
         }
         return true;
     }
@@ -43,7 +46,7 @@ public:
 private:
     struct Plane {
         rf::V3 normal,absolute;
-        float offset,travel;
+        float offset,rate;
     };
     std::array<Plane,6> planes_;
     float floor_,travelLimit_,inverseAltitude_;

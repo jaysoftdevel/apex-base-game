@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "performance_trace.hpp"
+#include "scene/view_bounds.hpp"
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -136,6 +137,61 @@ void Game::verifySession() {
     require(screen_==Screen::Race && race_->openWorld() && race_->racers.front().vehicle.model==selected,
         "Open World did not start with the Daybreak 20");
     {
+        const auto& home=cityLayout().facility(Facility::Safehouse);
+        const auto& street=cityLayout().streets()[home.approach.street];
+        auto& current=race_->racers.front().vehicle;
+        const auto original=current.state.position;
+        const auto originalHeading=rf::transformVector(current.pose(1.f),{0,0,1});
+        require(std::ranges::any_of(layout_.waypoints(),[&](const Waypoint& pin) {
+            return pin.facility==Facility::Safehouse && rf::distance(pin.position,home.stall())<.05f;
+        }),"The safehouse does not have a map destination");
+        const auto ray=[&](float x) {
+            return race_->world().rayCast(home.at(x,home.apron)+V3{0,.82f,0},
+                home.at(x,-10.f)+V3{0,.82f,0},{current.body,false});
+        };
+        require(!ray(0.f) && ray(GarageSite::doorHalfWidth+.8f),
+            "The safehouse entrance does not match its collision geometry");
+        const auto parkingApproach=home.at(0.f,home.apron+1.9f);
+        current.place(race_->world(),{parkingApproach.x,cityLayout().streetElevation(street,home.approach.along,
+            home.streetSide*(street.halfWidth-1.9f)),parkingApproach.z},home.outward*-1.f);
+        Input enter;
+        enter.ui.accept=true;
+        tick(0.f,enter);
+        require(screen_==Screen::Race,"The safehouse opened from outside its bay");
+        for (unsigned frame=0;frame<520 && garageAccess(current,home)!=GarageAccess::Ready;++frame) {
+            const float depth=rf::dot(current.state.position-home.door,home.outward);
+            const float speed=rf::dot(current.state.velocity,home.outward*-1.f);
+            const float target=depth<-5.65f?0.f:3.6f;
+            Input drive;
+            drive.gas=rf::clamp((target-speed)*.32f,0.f,.49f);
+            drive.brake=rf::clamp((speed-target)*.39f);
+            tick(1.f/60.f,drive);
+        }
+        require(garageAccess(current,home)==GarageAccess::Ready,"The safehouse bay is not reachable by driving");
+        current.damage.body=.17f;
+        tick(0.f,enter);
+        require(screen_==Screen::Safehouse && safehouseCars_[safehouseSelection_]==selected,
+            "The safehouse showroom did not open on the current car");
+        render(1.f/60.f,{},false);
+        act({SafehouseBrowse,1});
+        const auto alternate=safehouseCars_[safehouseSelection_];
+        require(alternate!=selected && menu_.model==selected,"Browsing the safehouse changed the active car");
+        act({SafehouseDrive});
+        require(screen_==Screen::Race && activeModel_==alternate && home.parked(race_->racers.front().vehicle.state.position),
+            "Driving the selected car did not resume at the safehouse");
+        tick(0.f,enter);
+        act({SafehouseBrowse,-1});
+        act({SafehouseDrive});
+        auto& restored=race_->racers.front().vehicle;
+        require(screen_==Screen::Race && restored.model==selected && std::abs(restored.damage.body-.17f)<1e-5f &&
+            rf::dot(rf::transformVector(restored.pose(1.f),{0,0,1}),home.outward)>.98f,
+            "The stored car failed to retain its condition or the exit facing");
+        restored.damage.body=0.f;
+        restored.place(race_->world(),{original.x,cityLayout().elevation(original.x,original.z),original.z},originalHeading);
+        race_->racers.front().progress.relocate(race_->track,restored.state.position);
+        std::cout<<"Private garage driving access, showroom and stored car swap verified\n";
+    }
+    {
         const auto& art=scene_.cityArt();
         const auto& city=cityLayout();
         require(art.industrialDistrict && art.palisadeCenter &&
@@ -165,6 +221,50 @@ void Game::verifySession() {
         std::cout<<factories<<" industrial buildings, "<<art.industrialChimneys.size()<<" chimneys, and "
             <<rowBuildings<<" Palisade Row buildings with "<<localShops<<" storefronts verified\n";
     }
+    {
+        const auto& art=scene_.cityArt();
+        const auto& city=cityLayout();
+        require(art.walkwayLights.size()>=30 && std::ranges::all_of(art.walkwayLights,[&](unsigned index) {
+            const auto& lamp=art.lights.at(index);
+            return lamp.type==gfx::LightType::Spot && lamp.direction.y<-.65f &&
+                city.roadClearance(lamp.position)>1.f && city.sidewalkClearance(lamp.position)<0.f &&
+                art.roadsideLightOwners.at(index)<art.roadsideSigns.size();
+        }),"Sidewalk spotlights are missing, obstruct traffic, or have no supporting pole");
+        require(art.monumentSpots.size()>=4 && std::ranges::all_of(art.monumentSpots,[](const gfx::Light& spot) {
+            return spot.type==gfx::LightType::Spot && spot.direction.y>0.f && spot.intensity>0.f;
+        }),"Historic monument spotlights do not illuminate their structures");
+        const auto savedGraphics=menu_.graphics;
+        const auto savedWeather=race_->weather();
+        const bool savedCarLights=race_->carLights;
+        menu_.graphics=graphics(GraphicsPreset::Minimal);
+        setGraphics();
+        race_->carLights=false;
+        const auto& spot=art.monumentSpots.front();
+        const auto approach=rf::normalized(V3{spot.direction.x,0.f,spot.direction.z});
+        const auto eye=spot.position-approach*9.f+V3{0,2.4f,0};
+        const gfx::Camera camera{eye,rf::normalized(spot.position+spot.direction*7.f-eye),61.f};
+        const auto lightFrame=[&](float hour) {
+            WeatherFrame clear;
+            clear.hours=hour;
+            scene_.cameraCut();
+            race_->setWeather(clear);
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+            renderer_.end();
+            return renderer_.statistics();
+        };
+        const auto day=lightFrame(12.f);
+        const auto night=lightFrame(23.f);
+        require(night.localLights>day.localLights && night.localShadowMaps==0,
+            "Night illumination did not reach the monuments within the Minimal shadow budget");
+        menu_.graphics=savedGraphics;
+        setGraphics();
+        race_->setWeather(savedWeather);
+        race_->carLights=savedCarLights;
+        scene_.cameraCut();
+        std::cout<<art.walkwayLights.size()<<" sidewalk lights and "<<art.monumentSpots.size()<<
+            " historic monument spots verified, with "<<day.localLights<<" local lights at noon and "<<
+            night.localLights<<" at night from the monument camera\n";
+    }
     FramePhases trafficArt;
     {
         const FrameMeasurement measure(trafficArt);
@@ -177,10 +277,12 @@ void Game::verifySession() {
     view_=CameraView::Cockpit;
     scene_.cameraCut();
     const auto driver=render(1.f/60.f,{},false);
-    require(rf::distance(driver.position,car.state.position)<1.1f &&
+    const auto seatedEye=rf::transformPoint(car.pose(1.f),scene_.vehicleArt(car.model).driverEye());
+    require(rf::distance(driver.position,seatedEye)<.14f &&
         rf::dot(driver.direction,rf::transformVector(car.pose(1.f),{0,0,1}))>.94f,
         "The Daybreak 20 cockpit camera missed the driver's seat");
-    const float buildingDistance=renderer_.settings().effective.viewDistance*(menu_.graphics.materialDetail>=3?2.25f:2.f);
+    const float buildingDistance=scene_detail::buildingViewDistance(renderer_.settings().effective.viewDistance,
+        menu_.graphics.materialDetail>=3);
     require(driver.farPlane==buildingDistance,"The open-world camera does not reach the skyline distance");
     view_=previousView;
     scene_.cameraCut();
@@ -284,6 +386,33 @@ void Game::verifySession() {
     act({TitleCareer});
     require(screen_==Screen::Difficulty,"Career did not require a difficulty");
     act({int(DriverSkill::Rookie)});
+    {
+        const auto& home=cityLayout().facility(Facility::Safehouse);
+        const auto initialCareer=career_;
+        const auto secondCar=playableCars[1];
+        for (unsigned win=0;win<512 && career_.funds()<carPrice(secondCar);++win)
+            career_.finish(Venue::MeridianCircuit,{PerformanceClass::Street,DriverSkill::Rookie},0);
+        require(career_.purchase(secondCar),"Could not prepare a second career safehouse car");
+        career_.car().tune.power=1u;
+        career_.car().body.installed.paint=2u;
+        career_.select(selected);
+        startCareerWorld(std::pair{home.stall(),home.outward});
+        race_->racers.front().vehicle.damage.body=.26f;
+        tick(0.f,enter);
+        require(screen_==Screen::Safehouse && safehouseCars_==career_.garage() && safehouseCars_.size()==2u,
+            "The career safehouse did not limit its showroom to owned cars");
+        act({SafehouseBrowse,1});
+        act({SafehouseDrive});
+        const auto persisted=Career::load(persistence_/"career.txt");
+        require(screen_==Screen::Race && activeModel_==secondCar && activeTune_.power==1u &&
+            race_->racers.front().vehicle.bodyStyle.paint==2u && home.parked(race_->racers.front().vehicle.state.position) &&
+            persisted && persisted->active()==secondCar && persisted->owned(selected) &&
+            std::abs(persisted->owned(selected)->wear.body-.26f)<1e-5f,
+            "The safehouse did not persist the parked car or restore the cars' saved configurations");
+        career_=initialCareer;
+        careerHub();
+        std::cout<<"Private garage career ownership and saved car condition verified\n";
+    }
     act({1});
     act({3});
     require(screen_==Screen::Race && menu_.careerMode && race_->racers.size()==fieldSize &&

@@ -3,6 +3,9 @@
 #include "world_art.hpp"
 
 #include <frontier/culling.hpp>
+#include <frontier/settings.hpp>
+
+#include <algorithm>
 
 namespace relay::scene_detail {
 
@@ -16,7 +19,7 @@ struct ViewBounds {
           right(rf::normalized(rf::cross(forward,std::abs(forward.y)>.999f?V3{0,0,1}:V3{0,1,0}))),
           up(rf::cross(right,forward)),vertical(std::tan(camera.fovDegrees*rf::pi/360)),horizontal(vertical*aspect),
           matrix(rf::cameraVisibilityMatrix(origin,forward,camera.fovDegrees,aspect,camera.nearPlane,
-              camera.farPlane>0.f?camera.farPlane:3200.f)),
+              camera.farPlane>0.f?camera.farPlane:gfx::maximumViewDistance)),
           frustum(matrix) {}
     bool sees(V3 point,V3 box,float range,float padding=0.f) const {
         const rf::VisibilityBounds bounds{point,box+V3{padding,padding,padding}};
@@ -33,7 +36,9 @@ inline bool opaquePass(const gfx::Material& material) {
 }
 
 inline constexpr float buildingViewDistance(float baseRange,bool richMaterials) {
-    return baseRange*(richMaterials?2.25f:2.f);
+    // Keep an extended backdrop on shorter presets and retain Max's existing skyline horizon.
+    const float horizon=richMaterials?3600.f:3200.f;
+    return std::max(baseRange,std::min(baseRange*(richMaterials?2.25f:2.f),horizon));
 }
 
 inline bool buildingLayer(SceneryLayer layer) {

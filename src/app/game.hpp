@@ -34,7 +34,7 @@ public:
     bool canOrbit() const {
         return (screen_==Screen::Title || screen_==Screen::Garage || screen_==Screen::Tuning ||
             screen_==Screen::Career || screen_==Screen::Repair || screen_==Screen::Dealer ||
-            screen_==Screen::PaintShop ||
+            screen_==Screen::PaintShop || screen_==Screen::Safehouse ||
             (race_ && drivingView()));
     }
     void capture(const std::filesystem::path& out);
@@ -83,6 +83,8 @@ private:
     void beginDriving(Venue,CarClass,Tune);
     void enterGarage(const GarageSite&);
     void leaveGarage();
+    void enterSafehouse(const GarageSite&);
+    void departSafehouse(bool useSelectedCar);
     void openPaintShop(Screen returnTo);
     void enterDealer(Facility);
     void selectDealerCar();
@@ -112,7 +114,7 @@ private:
     void saveScreenshot();
     bool workshopRadio() const {
         return screen_==Screen::Garage || screen_==Screen::Tuning ||
-            screen_==Screen::PaintShop || screen_==Screen::Repair || screen_==Screen::Dealer;
+            screen_==Screen::PaintShop || screen_==Screen::Repair || screen_==Screen::Dealer || screen_==Screen::Safehouse;
     }
     void updateMusic(const Input&);
     enum class SessionKind { City, Race, Career, Championship, CityReturn };
@@ -135,7 +137,7 @@ private:
     LoadingScreen* loadingScreen_{};
     std::unique_ptr<CityPreload> cityPreload_;
     V3 preloadOrigin_{};
-    Clock::time_point preloadAfter_{};
+    bool preloadUnavailable_{};
     TemporalScaleBudget temporalScale_;
     bool interactiveTuning_{},adaptiveTemporalScale_{};
     std::array<Tune,carCount> garageTuning_{};
@@ -145,6 +147,8 @@ private:
     Facility showroom_=Facility::MotorExchange;
     std::vector<CarClass> showroomCars_;
     unsigned showroomSelection_{};
+    std::vector<CarClass> safehouseCars_;
+    unsigned safehouseSelection_{};
     bool careerSaveReady_{},careerSaveBlocked_{},towPending_{};
     bool newChampionshipChosen_{};
     std::pair<CarClass,Tune> sandboxSetup_{};

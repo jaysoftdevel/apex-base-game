@@ -130,6 +130,7 @@ add_executable(apex-relay
     src/app/game_loading.cpp
     src/app/game_menu.cpp
     src/app/game_options.cpp
+    src/app/game_safehouse.cpp
     src/app/game_session.cpp
     src/app/input.cpp
     src/app/launch_splash.cpp

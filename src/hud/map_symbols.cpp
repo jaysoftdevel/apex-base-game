@@ -130,7 +130,8 @@ bool mapWaypointVisible(const Waypoint& place,PerformanceClass carClass,bool mat
 }
 std::string_view mapWaypointName(const Waypoint& place) {
     if (place.ramp) return "Saved waypoint";
-    if (!place.event && !place.garage && !place.fuel && cityLayout().streets()[place.road.street].rampDirection)
+    if (!place.event && !place.garage && !place.fuel && !place.destination &&
+        cityLayout().streets()[place.road.street].rampDirection)
         return "Map waypoint";
     return place.name;
 }
@@ -156,7 +157,18 @@ PlaceSign placeSign(const Waypoint& place) {
         "High-performance cars between $75,000 and $159,999."};
     case Facility::Signature: return {PlaceIcon::Key,{1.f,.72f,.41f,1},"Exotic cars",
         "Limited-production and flagship cars from $160,000."};
+    case Facility::Safehouse: return {PlaceIcon::Key,{.55f,.94f,.84f,1},"Private garage",
+        "Drive into the marked bay to browse or switch your stored cars."};
     case Facility::Count: break;
+    }
+    if (place.destination) switch (*place.destination) {
+    case DestinationKind::Hotel:
+        return {PlaceIcon::Hotel,{.91f,.65f,.91f,1},"Hotel","Drive into the private drop-off loop beside the hotel."};
+    case DestinationKind::Mall:
+        return {PlaceIcon::Parking,{.55f,.81f,1.f,1},"Shopping mall","Drive inside the parking garage and use the ramps between decks."};
+    case DestinationKind::MemorialArch: case DestinationKind::FoundersColumn:
+    case DestinationKind::BeaconTower: case DestinationKind::TreatyPavilion:
+        return {PlaceIcon::Monument,{1.f,.80f,.48f,1},"Historic landmark","The route ends beside the monument plaza."};
     }
     return {PlaceIcon::Pin,routeColor,"Street waypoint","Follow the marked lane to this point on the street."};
 }
@@ -220,6 +232,21 @@ void placeIcon(gfx::Renderer& renderer,PlaceIcon icon,float x,float y,float size
         stroke({{0,7.9f},{-5.8f,1.1f},{-5.5f,-3.2f},{-2.6f,-6.1f},{2.6f,-6.1f},{5.5f,-3.2f},{5.8f,1.1f},{0,7.9f}});
         disk(renderer,x,y-1.5f*size,1.7f*size,color);
         break;
+    case PlaceIcon::Monument:
+        stroke({{-7.f,-1.7f},{0.f,-6.8f},{7.f,-1.7f},{-7.f,-1.7f}});
+        stroke({{-7.f,6.1f},{7.f,6.1f}});
+        for (const float x:{-4.9f,0.f,4.9f})
+            stroke({{x,-1.1f},{x,5.6f}});
+        break;
+    case PlaceIcon::Hotel:
+        stroke({{-7.f,5.7f},{-7.f,-3.3f}});
+        stroke({{-7.f,3.8f},{6.8f,3.8f},{6.8f,5.7f}});
+        stroke({{-6.2f,.8f},{5.f,.8f},{6.8f,2.1f},{6.8f,3.3f}});
+        tile(-5.4f,-2.f,3.6f,2.4f);
+        break;
+    case PlaceIcon::Parking:
+        stroke({{-3.8f,6.2f},{-3.8f,-6.2f},{1.6f,-6.2f},{4.2f,-4.4f},{4.2f,-.8f},{1.6f,1.f},{-3.8f,1.f}},2.f);
+        break;
     }
 }
 
@@ -234,6 +261,7 @@ void placeBadge(gfx::Renderer& renderer,V3 point,const PlaceSign& sign,float sca
 }
 bool samePlace(const Waypoint& a,const Waypoint& b) {
     return a.facility==b.facility && a.fuel==b.fuel && a.event==b.event && a.ramp==b.ramp &&
+        a.destination==b.destination &&
         rf::flatDistance(a.position,b.position)<.5f;
 }
 

@@ -7,15 +7,16 @@
 namespace relay::app {
 
 void Game::preloadMenuCity() {
-    if (!loadingScreen_ || screen_!=Screen::Title || scene_.cityReady() ||
-        race_ || quit_ || Clock::now()<preloadAfter_) return;
+    const bool beforeDrive=screen_==Screen::Title || screen_==Screen::Difficulty;
+    if (!loadingScreen_ || !beforeDrive || scene_.cityReady() || race_ || quit_ || preloadUnavailable_) return;
     if (!cityPreload_) {
         const auto approach=layout_.track(Venue::River).at(-74.f);
-        preloadOrigin_=layout_.recoveryPoint(approach.position,approach.tangent).first;
+        preloadOrigin_=lastOpenPosition_?lastOpenPosition_->first:
+            layout_.recoveryPoint(approach.position,approach.tangent).first;
         try {
             cityPreload_=std::make_unique<CityPreload>(renderer_,layout_,preloadOrigin_);
         } catch (const std::system_error& error) {
-            preloadAfter_=Clock::time_point::max();
+            preloadUnavailable_=true;
             std::clog<<"Apex Relay city preload: "<<error.what()<<'\n';
             return;
         }

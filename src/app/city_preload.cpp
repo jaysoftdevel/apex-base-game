@@ -1,4 +1,5 @@
 #include "city_preload.hpp"
+#include <algorithm>
 #include <utility>
 
 #ifdef _WIN32
@@ -91,24 +92,42 @@ bool CityPreload::serviceUpload() {
 }
 
 void CityPreload::serviceMenuFrame() {
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::microseconds(1250);
-    while (std::chrono::steady_clock::now()<deadline && serviceUpload()) {}
+    using Clock=std::chrono::steady_clock;
+    const auto deadline=Clock::now()+std::chrono::microseconds(1250);
+    while (serviceUpload()) {
+        const auto now=Clock::now();
+        if (now>=deadline) break;
+        // The worker needs a scheduling turn to enqueue the next upload. A
+        // brief wait lets bursts complete without pairing every upload with a frame.
+        std::unique_lock lock(mutex_);
+        const auto next=std::min(deadline,now+std::chrono::microseconds(160));
+        if (!ready_.wait_until(lock,next,[&] { return finished_ || bool(upload_); }) || finished_) break;
+    }
 }
 
 std::unique_ptr<CityBuild> CityPreload::finish(const LoadingProgress& progress) {
+    using Clock=std::chrono::steady_clock;
+    auto nextProgress=Clock::time_point::min();
     for (;;) {
         std::string phase;
         float completion{};
+        const auto now=Clock::now();
+        const bool report=progress && now>=nextProgress;
         {
             const std::lock_guard lock(mutex_);
             if (finished_) {
                 if (error_) std::rethrow_exception(error_);
                 return std::move(city_);
             }
-            phase=phase_;
-            completion=completion_;
+            if (report) {
+                phase=phase_;
+                completion=completion_;
+            }
         }
-        if (progress) progress(phase,completion);
+        if (report) {
+            progress(phase,completion);
+            nextProgress=now+std::chrono::milliseconds(16);
+        }
         if (!serviceUpload()) {
             std::unique_lock lock(mutex_);
             ready_.wait_for(lock,std::chrono::milliseconds(8),[&] { return finished_ || bool(upload_); });

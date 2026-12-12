@@ -487,7 +487,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     constexpr Rect travel{858.f,602.f,350.f,28.f};
     const Waypoint* confirmed=action.waypoint?&*action.waypoint:mapTarget;
     const bool overTravel=navigation && confirmed && confirmed->event && pointsAt(input,travel.x,travel.y,travel.w,travel.h);
-    const bool streetInspect=mapTarget && !mapTarget->event && !mapTarget->garage && !mapTarget->fuel && overMap && nearest==pins.end();
+    const bool streetInspect=mapTarget && !mapTarget->event && !mapTarget->garage && !mapTarget->fuel &&
+        !mapTarget->destination && overMap && nearest==pins.end();
     const Waypoint* detail=overTravel?confirmed:mapTarget;
     if (!overTravel && !streetInspect && focus>=0 && focus<count) detail=&places[focus];
     if (!detail && !placeIndices.empty() && placeIndices.front()<count) detail=&places[placeIndices.front()];
