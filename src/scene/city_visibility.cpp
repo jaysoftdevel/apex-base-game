@@ -25,7 +25,7 @@ void WorldArt::indexBatches() {
         return rf::VisibilityBounds{lights[walkwayLights[index]].position,{1.f,1.f,1.f}};
     });
     monumentLightVisibility.build(unsigned(monumentSpots.size()),[&](unsigned index) {
-        const auto& light=monumentSpots[index];
+        const auto& light=monumentSpots[index].light;
         const auto [center,radius]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,light.outerCone);
         return rf::VisibilityBounds{center,{radius,radius,radius}};
     });
@@ -203,6 +203,19 @@ struct ForecastSegment {
     float start, length;
 };
 
+std::span<const ForecastSegment> forecastSegments(std::span<const V3> points,std::span<ForecastSegment> segments) {
+    std::size_t count=0;
+    float start=0.f;
+    for (std::size_t i=1;i<points.size();++i) {
+        const auto offset=planar(points[i]-points[i-1u]);
+        const float length=rf::length(offset);
+        if (length<.1f) continue;
+        segments[count++]={points[i-1u],offset/length,start,length};
+        start+=length;
+    }
+    return segments.first(count);
+}
+
 // Clip against the expanded tile bounds, including wide objects intersecting a road along one edge.
 std::optional<float> forecastArrival(std::span<const ForecastSegment> path,V3 center,V3 half,
                                      float corridor,float minimumLead) {
@@ -228,7 +241,7 @@ void Scene::prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
     const auto horizontalVelocity=planar(velocity);
     const float speed=rf::length(horizontalVelocity);
     auto& forecast=roadReadAhead_;
-    if (!city_ || speed<6.f) {
+    if (!city_ || speed<2.f) {
         forecast.speed=0.f;
         forecast.delay=0.f;
         forecast.meshCount=0;
@@ -247,16 +260,7 @@ void Scene::prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
         forecast.meshCount=0;
         traceRoadAhead(forecast.points,car,heading,std::clamp(speed*3.1f+32.f,57.f,272.f),navigation);
         std::array<ForecastSegment,5> segments{};
-        unsigned segmentCount=0;
-        float start=0.f;
-        for (std::size_t i=1;i<forecast.points.size();++i) {
-            const auto offset=planar(forecast.points[i]-forecast.points[i-1u]);
-            const float length=rf::length(offset);
-            if (length<.1f) continue;
-            segments[segmentCount++]={forecast.points[i-1u],offset/length,start,length};
-            start+=length;
-        }
-        const auto path=std::span(segments).first(segmentCount);
+        const auto path=forecastSegments(forecast.points,segments);
         const float corridor=std::clamp(34.f+speed*.22f,36.f,53.f);
         const float lead=std::min(speed*.4f+14.f,48.f);
         const auto visit=[&](auto&& self,unsigned index)->void {
@@ -271,11 +275,14 @@ void Scene::prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
             }
             for (unsigned i=node.begin;i<node.end;++i) {
                 const auto& part=city_->batches[i];
-                if (!part.streamed || (part.terrainFallbackTile && city_->fineTerrainTiles[part.terrainFallbackTile-1u]))
+                // Building tiles request their structural meshes as one group below.
+                if (!part.streamed || (part.layer==SceneryLayer::Buildings && part.buildingLod!=~0u) ||
+                    (part.terrainFallbackTile && city_->fineTerrainTiles[part.terrainFallbackTile-1u]))
                     continue;
                 const bool structure=structuralLayer(part.layer) && !part.coarse.value;
                 const bool terrain=part.layer==SceneryLayer::Main && part.coarse.value && options_.terrainDetail;
-                const bool architecture=part.layer==SceneryLayer::ArchitectureDetail && options_.materialDetail;
+                const bool architecture=(part.layer==SceneryLayer::ArchitectureDetail && options_.materialDetail) ||
+                    (part.layer==SceneryLayer::CloseDetail && options_.materialDetail>=2u);
                 if (!structure && !terrain && !architecture) continue;
                 const auto first=forecastArrival(path,part.center,part.halfExtent,corridor,lead);
                 if (!first) continue;
@@ -313,7 +320,7 @@ void Scene::prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
         if (missing<8u && !renderer_.requestMesh(part.mesh,rank)) ++missing;
         const bool close=item.arrival<std::clamp(speed*1.35f,52.f,106.f);
         const int edge=std::min(maxEdge,close?512:256);
-        warmTexture(part.material.albedoTexture,edge,rank);
+        if (!part.facadeAtlas) warmTexture(part.material.albedoTexture,edge,rank);
         if (options_.materialDetail>=2) {
             warmTexture(part.material.normalTexture,edge,rank+4.f);
             warmTexture(part.material.ormTexture,std::min(edge,256),rank+6.f);
@@ -332,28 +339,60 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const V3 eye=camera.position;
     const ViewBounds view(camera,aspect_);
     const int fullEdge=gfx::textureEdgeLimit(settings.textureQuality);
-    const auto requestTexture=[&](gfx::TextureId texture,int edge,float distance) {
-        if (!texture.value) return;
+    const auto textureFrame=++worldTextureFrame_;
+    const auto textureDemand=[&](gfx::TextureId texture)->WorldTextureDemand& {
         if (worldTextureDemands_.size()<=texture.value)
             worldTextureDemands_.resize(std::size_t(texture.value)+1u);
-        auto& current=worldTextureDemands_[texture.value];
+        return worldTextureDemands_[texture.value];
+    };
+    const auto requestTexture=[&](gfx::TextureId texture,int edge,float distance) {
+        if (!texture.value) return;
+        auto& current=textureDemand(texture);
         edge=std::min(edge,fullEdge);
         if (!current.edge) {
             pendingWorldTextures_.push_back(texture);
-            current={edge,distance};
+            current.edge=edge;
+            current.distance=distance;
         } else {
             current.edge=std::max(current.edge,edge);
             current.distance=std::min(current.distance,distance);
         }
     };
+    const auto facadeMipReady=[&](gfx::TextureId texture,int edge) {
+        if (!texture.value) return true;
+        auto& current=textureDemand(texture);
+        if (current.inspectedFrame!=textureFrame) {
+            const auto [width,height]=renderer_.textureDimensions(texture);
+            current.residentEdge=std::max(width,height);
+            // A resident atlas can be demoted when it goes unrequested.
+            current.inspectedFrame=textureFrame;
+        }
+        return current.residentEdge>=edge || current.residentEdge==0;
+    };
+    const auto requireFacadeMip=[&](gfx::TextureId texture,int edge,float rank) {
+        if (facadeMipReady(texture,edge)) return true;
+        requestTexture(texture,edge,rank);
+        auto& demand=worldTextureDemands_[texture.value];
+        // The renderer merges a texture's finest size with its highest
+        // priority. Send the floor alone while it's missing, even if a visible
+        // draw also asked that same atlas for a large refinement.
+        demand.coreEdge=edge;
+        return false;
+    };
     if (outdoor) {
         const auto detailRanges=richMaterials?std::array{110.f,145.f,248.f,319.f}:
             std::array{110.f,145.f,205.f,265.f};
         const float detailDistance=std::min(limit,detailRanges[options_.geometry]);
-        const float prepareDistance=richMaterials?std::min(buildingLimit,detailDistance+94.f):detailDistance*1.13f;
-        const auto route=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(2):
-            std::span<const V3>{};
-        struct ApproachingTile { const BuildingLod* tile; float distanceSquared; bool geometryRequested; };
+        const int coreEdge=std::min(fullEdge,256);
+        // The shared base maps already cover quality tiers capped at 128 or less.
+        const bool inspectFacades=options_.materialDetail>=2u && coreEdge>128;
+        const float lead=std::clamp(54.f+roadReadAhead_.speed*1.6f,54.f,143.f);
+        const float prepareDistance=std::min(buildingLimit,detailDistance+lead);
+        const float routeCorridor=std::clamp(detailDistance*.43f,49.f,100.f);
+        std::array<ForecastSegment,5> segments{};
+        const auto route=roadReadAhead_.speed>0.f?forecastSegments(roadReadAhead_.points,segments):
+            std::span<const ForecastSegment>{};
+        struct ApproachingTile { const BuildingLod* tile; float distance,rank; };
         std::array<ApproachingTile,8> approaching{};
         unsigned approachingCount=0;
         for (auto& tile:world.buildingLods) {
@@ -362,41 +401,64 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             const float reach=detailDistance*(tile.detailed?1.13f:1.f);
             if (distanceSquared>=prepareDistance*prepareDistance) {
                 tile.detailed=false;
+                tile.detailHoldSeconds=0.f;
                 continue;
             }
-            const bool ahead=(richMaterials || distanceSquared<reach*reach) && view.frustum.intersects(bounds);
-            const bool requestGeometry=distanceSquared<reach*reach &&
+            const bool ahead=view.frustum.intersects(bounds);
+            const bool wantsGeometry=distanceSquared<reach*reach &&
                 (distanceSquared<95.f*95.f || ahead);
+            // Hold an already detailed tile through a brief look away. Only
+            // resident geometry within range is retained, and normal camera
+            // culling still decides whether it needs any draw this frame.
+            tile.detailHoldSeconds=wantsGeometry?.65f:std::max(0.f,tile.detailHoldSeconds-outdoor->deltaSeconds);
+            const bool requestGeometry=wantsGeometry ||
+                (tile.detailed && distanceSquared<reach*reach && tile.detailHoldSeconds>0.f);
             tile.detailed=requestGeometry;
             if (requestGeometry) {
-                // Keep the skyline until every structural mesh in the cell can replace it.
+                // Keep the skyline until the complete set of structural meshes
+                // and the core color/emission mips can replace it together.
                 const float distance=std::sqrt(distanceSquared);
                 for (const auto mesh:tile.streamedMeshes) {
                     if (!renderer_.requestMesh(mesh,distance)) tile.detailed=false;
                 }
+                if (inspectFacades) for (const auto color:tile.facadeColors)
+                    if (!requireFacadeMip(color,coreEdge,2.f+.05f*distance)) tile.detailed=false;
             }
-            if (!richMaterials || tile.detailed) continue;
-            if (!ahead && !std::ranges::any_of(route,[&](V3 point) {
-                return bounds.distanceSquared(point)<60.f*60.f;
-            })) continue;
+            if (requestGeometry) continue;
+            const auto arrival=forecastArrival(route,tile.center,tile.halfExtent,routeCorridor,0.f);
+            if (!ahead && !arrival) continue;
+            const float distance=std::sqrt(distanceSquared);
+            // A navigation turn can bring an off-axis tile into view before
+            // the nearest tile down a straight sightline will need detail.
+            const float untilDetail=std::max(0.f,distance-detailDistance);
+            const float rank=std::min(ahead?untilDetail+22.f:1.e6f,arrival.value_or(1.e6f))+.12f*distance;
             const auto where=std::upper_bound(approaching.begin(),approaching.begin()+approachingCount,
-                distanceSquared,[](float distance,const ApproachingTile& item) { return distance<item.distanceSquared; });
+                rank,[](float value,const ApproachingTile& item) { return value<item.rank; });
             if (where==approaching.end()) continue;
             if (approachingCount<approaching.size()) ++approachingCount;
             std::move_backward(where,approaching.begin()+approachingCount-1u,approaching.begin()+approachingCount);
-            *where={&tile,distanceSquared,requestGeometry};
+            *where={&tile,distance,rank};
         }
-        // The skyline's simple material draws immediately. Independently warm facade mips
-        // and a bounded number of meshes while the detail cell is still on the horizon.
-        unsigned missingMeshes=0;
+        // Fill a small speculative queue at the existing streaming budget.
+        // Visible requests can still win, and repeated facade IDs share one demand.
+        unsigned missingMeshes=0,missingTextures=0;
         for (const auto& item:std::span(approaching).first(approachingCount)) {
-            const float distance=std::sqrt(item.distanceSquared);
-            for (const auto color:item.tile->facadeColors)
-                requestTexture(color,distance<152.f?1024:512,distance+26.f);
-            if (item.geometryRequested) continue;
+            if (inspectFacades) for (const auto color:item.tile->facadeColors) {
+                if (missingTextures>=16u) break;
+                const auto queued=color.value<worldTextureDemands_.size()?worldTextureDemands_[color.value].edge:0;
+                if (!requireFacadeMip(color,coreEdge,4.f+.15f*item.rank)) {
+                    if (queued<coreEdge) ++missingTextures;
+                    continue;
+                }
+                const int refinement=std::min(fullEdge,item.distance<145.f && richMaterials?1024:512);
+                if (queued<refinement && !facadeMipReady(color,refinement)) {
+                    requestTexture(color,refinement,36.f+item.rank);
+                    ++missingTextures;
+                }
+            }
             for (const auto mesh:item.tile->streamedMeshes) {
                 if (missingMeshes>=8u) break;
-                if (!renderer_.requestMesh(mesh,distance+32.f)) ++missingMeshes;
+                if (!renderer_.requestMesh(mesh,detailDistance+12.f+item.rank)) ++missingMeshes;
             }
         }
     }
@@ -455,21 +517,31 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         };
         const float monumentPower=1.f-smooth(-.11f,.095f,outdoor->sunDirection.y);
         if (monumentPower>0.f) {
-            const unsigned slots=std::array{2u,2u,4u,6u}[tier];
-            constexpr float distanceLimit=112.f;
-            std::array<Local,7> accents{};
-            unsigned count=0;
+            // Silhouette lights keep their slots as the camera passes the smaller architectural accents.
+            constexpr unsigned keySlots=2u;
+            const unsigned accentSlots=std::array{0u,0u,2u,4u}[tier];
+            const float distanceLimit=std::array{112.f,112.f,148.f,178.f}[tier];
+            const float detailLimit=tier==3u?94.f:72.f;
+            std::array<Local,keySlots+1u> keys{};
+            std::array<Local,5u> accents{};
+            unsigned keyCount=0,accentCount=0;
             const auto visible=[&](const rf::VisibilityBounds& bounds) {
                 return bounds.distanceSquared(eye)<distanceLimit*distanceLimit && view.frustum.intersects(bounds);
             };
             world.monumentLightVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
                 if (!visible(bounds)) return;
-                const auto& spot=world.monumentSpots[index];
+                const auto& fixture=world.monumentSpots[index];
+                if (fixture.accent && !accentSlots) return;
+                const auto& spot=fixture.light;
                 const float distance=rf::distance(eye,spot.position);
-                const float strength=monumentPower*(1.f-smooth(82.f,distanceLimit,distance));
-                if (strength>0.f) insert(accents,count,slots+1u,{&spot,strength,distance});
+                const float spotReach=fixture.accent?detailLimit:distanceLimit;
+                const float strength=monumentPower*(1.f-smooth(spotReach*.74f,spotReach,distance));
+                if (strength<=0.f) return;
+                if (fixture.accent) insert(accents,accentCount,accentSlots+1u,{&spot,strength,distance});
+                else insert(keys,keyCount,keySlots+1u,{&spot,strength,distance});
             });
-            submitAccent(std::span(accents).first(count),slots,5.f);
+            submitAccent(std::span(keys).first(keyCount),keySlots,5.f);
+            submitAccent(std::span(accents).first(accentCount),accentSlots,4.f);
         }
         if (lampStrength>0.f) {
             const unsigned slots=std::array{1u,2u,5u,7u}[tier];
@@ -570,7 +642,11 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const float reach=std::min(limit,190.f);
         return bounds.distanceSquared(eye)<reach*reach && view.frustum.intersects(bounds);
     },[&](unsigned index,const rf::VisibilityBounds& bounds) {
-        occlusion.add(world.opaqueFacades[index],eye,limit,bounds.center,bounds.halfExtent.x);
+        const auto& face=world.opaqueFacades[index];
+        // A detailed wall is not an occluder while its simpler skyline shell
+        // is on screen. The two representations can have different outlines.
+        if (face.buildingLod==~0u || world.buildingLods[face.buildingLod].detailed)
+            occlusion.add(face,eye,limit,bounds.center,bounds.halfExtent.x);
     });
     const uint64_t id=outdoor?200000u:700000u;
     const auto street=streetReflections(options_,settings);
@@ -899,7 +975,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     }
     for (const auto texture:pendingWorldTextures_) {
         auto& demand=worldTextureDemands_[texture.value];
-        renderer_.requestTexture(texture,demand.edge,demand.distance);
+        renderer_.requestTexture(texture,demand.coreEdge?demand.coreEdge:demand.edge,demand.distance);
         demand={};
     }
     pendingWorldTextures_.clear();

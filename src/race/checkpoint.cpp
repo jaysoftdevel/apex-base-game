@@ -68,8 +68,8 @@ void Race::writeCheckpoint(std::ostream& out) const {
     for (const auto& racer:racers) writePartFinishes(out,racer.vehicle.bodyStyle)<<'\n';
 }
 unsigned checkpointCarSlots(RaceCheckpoint format) {
-    if (format>=RaceCheckpoint::Mustang && format<=currentRaceCheckpoint)
-        return std::min(carCount,unsigned(format)-unsigned(RaceCheckpoint::Mustang)+1u-
+    if (format>=RaceCheckpoint::Mustang && format<=maxReadableRaceCheckpoint)
+        return std::min(std::max(carCount,conceptFleetEnd),unsigned(format)-unsigned(RaceCheckpoint::Mustang)+1u-
             unsigned(unsigned(format)>=superchargerCheckpointVersion)-unsigned(unsigned(format)>=paintCheckpointVersion)-
             unsigned(unsigned(format)>=partFinishCheckpointVersion));
     return retiredCarCount;
@@ -93,7 +93,7 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         const bool changedModel=!previousRoster && model!=unsigned(v.model);
         if (changedModel && !migrateFleet) invalid();
         const auto& spec=v.spec();
-        const auto& source=changedModel?carSpec(CarClass(model)):spec;
+        const auto source=changedModel?checkpointVehicleSpec(CarClass(model)):spec;
         if (!(in>>v.fuel>>v.gear>>v.rpm>>v.steering>>v.tireHeat>>v.nitrousKg>>v.bodyDirt>>v.bodyWetness) ||
             !within(v.fuel,0.f,(previousRoster?150.f:source.tank)) || v.gear < -1 || v.gear>(previousRoster?9:source.gearCount) ||
             !within(v.rpm,0.f,previousRoster?19500.f:source.redline*2.f) || !within(v.steering,-2.f,2.f) || !within(v.tireHeat,0.f,5.f) ||

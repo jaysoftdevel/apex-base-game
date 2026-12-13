@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vehicle.hpp"
 #include <array>
 
 namespace relay {
@@ -12,4 +13,52 @@ inline constexpr std::array<float,23> earlyCheckpointRide{
 inline constexpr std::array<float,retiredCarCount> priorCheckpointRide{
     0.5100f, 0.5720f, 0.5000f, 0.4090f, 0.6110f, 0.5740f, 0.5070f, 0.5270f, 0.5030f, 0.5510f, 0.5510f, 0.5500f, 0.5270f, 0.5450f, 0.5770f, 0.4860f, 0.5190f, 0.4560f, 0.5440f, 0.5340f, 0.5140f, 0.5090f, 0.5010f, 0.5940f
 };
+
+// The 0.0.26 concept fleet appears only in saved model slots 31 through 50.
+// Keep its serialized limits for migration without making those cars playable.
+inline constexpr unsigned conceptFleetFirst=31u;
+struct RetiredVehicle {
+    unsigned price;
+    float ride, tank, idle, redline;
+    int gears;
+};
+inline constexpr std::array<RetiredVehicle,20> conceptFleet{{
+    {4800u,0.33900f,36.00000f,770.00000f,6800.00000f,5},
+    {6500u,0.36100f,36.00000f,770.00000f,6800.00000f,5},
+    {8200u,0.37900f,36.00000f,770.00000f,6800.00000f,5},
+    {12400u,0.38200f,43.00000f,794.00000f,6800.00000f,5},
+    {15800u,0.39700f,43.00000f,794.00000f,6800.00000f,5},
+    {17400u,0.46800f,43.00000f,794.00000f,6800.00000f,5},
+    {29900u,0.40500f,50.00000f,818.00000f,7300.00000f,6},
+    {31900u,0.50300f,50.00000f,818.00000f,7300.00000f,6},
+    {38200u,0.41700f,50.00000f,818.00000f,7300.00000f,6},
+    {31800u,0.38900f,50.00000f,818.00000f,7300.00000f,6},
+    {51800u,0.42200f,57.00000f,842.00000f,7550.00000f,6},
+    {68900u,0.43600f,57.00000f,842.00000f,7550.00000f,6},
+    {64800u,0.42800f,57.00000f,842.00000f,7550.00000f,6},
+    {72000u,0.43900f,57.00000f,842.00000f,7550.00000f,6},
+    {112000u,0.41700f,64.00000f,866.00000f,8250.00000f,6},
+    {139000u,0.43300f,64.00000f,866.00000f,8250.00000f,6},
+    {153000u,0.43500f,64.00000f,866.00000f,8250.00000f,6},
+    {238000u,0.43200f,71.00000f,890.00000f,8250.00000f,7},
+    {395000u,0.44400f,71.00000f,890.00000f,8250.00000f,7},
+    {538000u,0.44300f,71.00000f,890.00000f,8250.00000f,7},
+}};
+inline constexpr unsigned conceptFleetEnd=conceptFleetFirst+conceptFleet.size();
+constexpr bool retiredConcept(unsigned index) {
+    return index>=conceptFleetFirst && index<conceptFleetEnd;
+}
+
+inline CarSpec checkpointVehicleSpec(CarClass model) {
+    const auto index=unsigned(model);
+    if (!retiredConcept(index)) return carSpec(model);
+    const auto& removed=conceptFleet[index-conceptFleetFirst];
+    auto spec=carSpec(productionCar);
+    spec.ride=removed.ride;
+    spec.tank=removed.tank;
+    spec.idle=removed.idle;
+    spec.redline=removed.redline;
+    spec.gearCount=removed.gears;
+    return spec;
+}
 }

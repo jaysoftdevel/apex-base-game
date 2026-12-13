@@ -44,7 +44,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         const auto first=version.data()+prefix.size();
         const auto end=version.data()+version.size();
         const auto [last,error]=std::from_chars(first,end,release);
-        currentRoster=error==std::errc{} && last==end && release>=15u && release<=currentPrefsVersion;
+        currentRoster=error==std::errc{} && last==end && release>=15u && release<=std::max(currentPrefsVersion,16u+conceptFleetEnd);
     }
     const bool withSupercharger=currentRoster && release>=superchargerPrefsVersion;
     const bool withPartFinishes=currentRoster && release>=partFinishPrefsVersion;
@@ -116,7 +116,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
             if (singleFile) return {};
             break;
         }
-        if (currentRoster) result.tuning[car]=tune;
+        if (currentRoster && car<carCount) result.tuning[car]=tune;
     }
     if (hasWorkshop) for (unsigned car=0;car<savedCars;++car) {
         for (unsigned i=0;i<tunePartCount(tuneFormat);++i) {
@@ -125,7 +125,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
                 if (singleFile) return {};
                 break;
             }
-            if (currentRoster && value<(1u<<upgradeTiers.size())) result.workshop[car].owned[i]|=value;
+            if (currentRoster && car<carCount && value<(1u<<upgradeTiers.size())) result.workshop[car].owned[i]|=value;
         }
     }
     if (version=="AR_PREFS_8" || singleFile) {
@@ -144,12 +144,14 @@ Preferences loadPreferences(const std::filesystem::path& path) {
                     unsigned installed=0,mask=0;
                     if (!(in>>installed>>mask) || installed>=bodyOptionCount || mask>=(1u<<bodyOptionCount) ||
                         !(mask&1u) || !(mask&(1u<<installed))) return {};
-                    if (currentRoster) {
+                    if (currentRoster && car<carCount) {
                         result.body[car].installed.options[part]=static_cast<unsigned char>(installed);
                         result.body[car].owned[part]=static_cast<unsigned char>(mask);
                     }
                 }
-                if (withPartFinishes && !readPartFinishes(in,result.body[car].installed)) return {};
+                BodyStyle retiredStyle;
+                auto& style=car<carCount?result.body[car].installed:retiredStyle;
+                if (withPartFinishes && !readPartFinishes(in,style)) return {};
             }
             in>>std::ws;
             // Put units first so older releases can still read them and skip the audio comment.
@@ -173,10 +175,10 @@ Preferences loadPreferences(const std::filesystem::path& path) {
                 constexpr std::string_view paintTag="# apex_relay_paint=";
                 if (currentRoster && option.starts_with(paintTag)) {
                     std::istringstream finishes(option.substr(paintTag.size()));
-                    for (auto& car:std::span(result.body).first(savedCars)) {
+                    for (unsigned car=0;car<savedCars;++car) {
                         unsigned index{};
                         if (!(finishes>>index) || index>=paintFinishes.size()) return {};
-                        car.installed.paint=static_cast<unsigned char>(index);
+                        if (car<carCount) result.body[car].installed.paint=static_cast<unsigned char>(index);
                     }
                 }
             }

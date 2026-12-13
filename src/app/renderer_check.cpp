@@ -1,5 +1,6 @@
 #include "renderer_check.hpp"
 #include "graphics.hpp"
+#include "scene/city_environment.hpp"
 #include "scene/view_bounds.hpp"
 #include <frontier/detail/reflection_extent.hpp>
 
@@ -135,6 +136,9 @@ void verifyRenderer(rf::Platform& platform) {
     const auto high=relay::graphics(GraphicsPreset::High).renderer;
     auto scaledHigh=high;
     scaledHigh.renderScale=.75f;
+    auto nativeHigh=high;
+    nativeHigh.renderScale=1.f;
+    nativeHigh.upscaler=gfx::Upscaler::Off;
     const auto maximum=relay::graphics(GraphicsPreset::Max).renderer;
     if (maximum.viewDistance!=3200.f || scene_detail::buildingViewDistance(maximum.viewDistance,true)!=3600.f)
         throw std::runtime_error("Max must render the city to 3200 metres and the skyline to 3600 metres");
@@ -149,6 +153,7 @@ void verifyRenderer(rf::Platform& platform) {
         std::pair{"Minimal",minimal},
         std::pair{"Performance",relay::graphics(GraphicsPreset::Performance,tier).renderer},
         std::pair{"High",high},
+        std::pair{"High at 100%",nativeHigh},
         std::pair{"High at 75%",scaledHigh},
         std::pair{"Max",maximum}
     };
@@ -165,7 +170,8 @@ void verifyRenderer(rf::Platform& platform) {
         if (report.effective.viewDistance!=settings.viewDistance)
             throw std::runtime_error(std::string(label)+" view distance was clamped by the renderer");
         if (native) {
-            const bool temporal=settings.upscaler==gfx::Upscaler::Temporal && settings.renderScale<1.f;
+            const bool temporal=settings.antiAliasing==gfx::AntiAliasing::TAA ||
+                (settings.upscaler==gfx::Upscaler::Temporal && settings.renderScale<1.f);
             const auto expectedAA=temporal?gfx::AntiAliasing::TAA:
                 settings.antiAliasing==gfx::AntiAliasing::Off?gfx::AntiAliasing::Off:gfx::AntiAliasing::FXAA;
             if (report.effective.antiAliasing!=expectedAA || report.effective.bloom!=settings.bloom)
@@ -206,11 +212,10 @@ void verifyRenderer(rf::Platform& platform) {
         }
         if (renderer.settings().effective.antiAliasing==gfx::AntiAliasing::TAA) {
             const auto& stats=renderer.statistics();
-            const bool temporal=renderer.settings().effective.upscaler==gfx::Upscaler::Temporal;
+            const auto scaler=renderer.settings().effective.upscaler;
             const bool belowNative=stats.renderWidth<stats.outputWidth || stats.renderHeight<stats.outputHeight;
-            if (!stats.temporalHistoryValid ||
-                (temporal && stats.temporalUpscaling!=belowNative) ||
-                (!temporal && stats.spatialUpscaling!=(settings.renderScale<1.f)))
+            if (!stats.temporalHistoryValid || stats.temporalUpscaling!=(scaler==gfx::Upscaler::Temporal && belowNative) ||
+                stats.spatialUpscaling!=(scaler==gfx::Upscaler::Spatial && belowNative))
                 throw std::runtime_error("A graphics preset lost a reconstruction pass");
         }
         std::ostringstream file;
@@ -330,6 +335,67 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.destroyTexture(atlas);
         renderer.destroyMesh(sampleMesh);
         std::cout<<label<<" rendering, overlays and stationary textures and lighting passed\n";
+    }
+    {
+        auto skySettings=minimal;
+        skySettings.antiAliasing=gfx::AntiAliasing::Off;
+        skySettings.upscaler=gfx::Upscaler::Spatial;
+        skySettings.renderScale=1.f;
+        skySettings.bloom=gfx::Quality::Off;
+        skySettings.autoExposure=false;
+        skySettings.localExposure=0.f;
+        renderer.setSettings(skySettings);
+        const auto environmentAt=[&](float hour,float cloud=.09f) {
+            relay::WeatherFrame weather;
+            weather.hours=hour;
+            weather.cloud=cloud;
+            gfx::Environment sky;
+            relay::scene_detail::applyCityEnvironment(sky,weather,skySettings,{},false,gfx::Quality::Off,false);
+            return sky;
+        };
+        const auto skyImage=[&](const gfx::Environment& sky,rf::V3 direction) {
+            renderer.resetHistory(true);
+            renderer.begin({{0,2,0},direction,56.f,.08f},sky);
+            renderer.end();
+            return renderer.captureRgba();
+        };
+        const auto centroid=[&](gfx::Environment sky,rf::V3 direction,bool lunar) {
+            sky.stars.enabled=false;
+            const auto body=skyImage(sky,direction);
+            if (lunar) sky.moon.intensity=0.f;
+            else sky.sunIntensity=0.f;
+            const auto background=skyImage(sky,direction);
+            double weight=0.,x=0.;
+            for (std::size_t pixel=0;pixel<body.rgba.size()/4u;++pixel) {
+                const int brightness=int(body.rgba[pixel*4u])-int(background.rgba[pixel*4u])-48;
+                if (brightness<=0) continue;
+                weight+=brightness;
+                x+=double(pixel%std::size_t(body.width))*brightness;
+            }
+            if (weight<25.) throw std::runtime_error(lunar?"The clear-night Moon was invisible":"The daytime Sun was invisible");
+            return x/weight;
+        };
+        const auto earlySun=environmentAt(9.f),lateSun=environmentAt(11.f);
+        const auto solarView=rf::normalized(earlySun.sunDirection+lateSun.sunDirection);
+        const auto earlyMoon=environmentAt(23.f),lateMoon=environmentAt(1.f);
+        const auto lunarView=rf::normalized(earlyMoon.moon.direction+lateMoon.moon.direction);
+        const double solarMove=std::abs(centroid(earlySun,solarView,false)-centroid(lateSun,solarView,false));
+        const double lunarMove=std::abs(centroid(earlyMoon,lunarView,true)-centroid(lateMoon,lunarView,true));
+        if (solarMove<24. || lunarMove<24.) throw std::runtime_error("A celestial disc did not move with the game clock");
+        auto clear=environmentAt(0.f);
+        clear.moon.intensity=0.f;
+        const rf::V3 highSky{0,.74f,.67f};
+        const auto starlit=skyImage(clear,highSky);
+        clear.stars.enabled=false;
+        const auto withoutStars=skyImage(clear,highSky);
+        unsigned stars=0;
+        for (std::size_t i=0;i<starlit.rgba.size();i+=4u)
+            stars+=int(starlit.rgba[i+2u])-int(withoutStars.rgba[i+2u])>=5;
+        const auto cloud=environmentAt(0.f,.67f);
+        if (stars<12u || cloud.stars.enabled || cloud.moon.intensity>0.f)
+            throw std::runtime_error("Clear-night stars or overcast celestial occlusion failed");
+        std::cout<<"Clear-night sky verified with Moon moving "<<int(lunarMove)<<" pixels, Sun moving "
+            <<int(solarMove)<<" pixels, and "<<stars<<" visible star pixels in Minimal\n";
     }
     auto mappedShadows=minimal;
     mappedShadows.shadows=native?gfx::Quality::High:gfx::Quality::Medium;

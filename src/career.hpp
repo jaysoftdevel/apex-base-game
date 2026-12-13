@@ -92,6 +92,7 @@ private:
     uint64_t funds_=2200,debt_{};
     std::array<CareerRecord,performanceClassCount> records_{};
     CarClass active_=productionCar;
+    bool convertedConceptFleet_{};
     std::array<std::optional<OwnedCar>,carCount> cars_{};
 };
 }

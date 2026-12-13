@@ -145,7 +145,7 @@ bool Championship::read(std::istream& in) {
     Championship next;
     unsigned version{}, modelIndex{};
     std::string magic;
-    if (!(in>>magic>>version) || magic!="APEX_RELAY_SERIES" || version<1 || version>seriesFormatVersion)
+    if (!(in>>magic>>version) || magic!="APEX_RELAY_SERIES" || version<1 || version>maxReadableSeriesVersion)
         return false;
     const unsigned slots=version>=5?checkpointCarSlots(RaceCheckpoint(version-1)):retiredCarCount;
     unsigned difficultyIndex=unsigned(DriverSkill::Skilled);

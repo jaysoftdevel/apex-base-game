@@ -92,7 +92,7 @@ void Game::loadSession(bool manual) {
         Tune tune;
         if (!(in>>magic>>version>>mode>>careerMode>>seriesRace>>worldReturn>>lights>>difficulty>>model>>venue>>laps>>openWorld)
             || magic!="APEX_RELAY_SESSION" || version<unsigned(RaceCheckpoint::LegacyRoster) ||
-            version>unsigned(currentRaceCheckpoint) || mode>unsigned(SessionKind::CityReturn) ||
+            version>unsigned(maxReadableRaceCheckpoint) || mode>unsigned(SessionKind::CityReturn) ||
             difficulty>=driverSkillCount || model>=checkpointCarSlots(RaceCheckpoint(version)) ||
             venue>=venueCount || laps<1 || laps>20 ||
             !readTune(in,tune,version>=superchargerCheckpointVersion?TuneFormat::Supercharger:TuneFormat::Nitrous))
@@ -158,9 +158,10 @@ void Game::loadSession(bool manual) {
         }
         std::optional<DrivingCondition> returnCondition;
         if (in>>magic && magic=="PLAYER_CONDITION" && kind==SessionKind::CityReturn) {
-            returnCondition=DrivingCondition::read(in,carSpec(savedCar),savedTune);
+            const auto source=checkpointVehicleSpec(savedCar);
+            returnCondition=DrivingCondition::read(in,source,savedTune);
             if (savedCar!=car) {
-                returnCondition->fuel*=carSpec(car).tank/carSpec(savedCar).tank;
+                returnCondition->fuel*=carSpec(car).tank/source.tank;
                 returnCondition->nitrous=std::min(returnCondition->nitrous,setupFor(carSpec(car),tune).nitrousCapacity);
                 auto& wear=returnCondition->wear;
                 wear.detached=0;
