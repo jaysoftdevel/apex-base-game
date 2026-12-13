@@ -3,6 +3,30 @@ set(RELAY_PACK_ROOT "${CMAKE_BINARY_DIR}/packs/$<CONFIG>")
 set(RELAY_PACK_TOOL "${CMAKE_CURRENT_SOURCE_DIR}/tools/package_runtime.py")
 set(RELAY_ASSET_CHECK "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_assets.py")
 
+function(relay_compile_facades materials)
+    if(CMAKE_CROSSCOMPILING)
+        return()
+    endif()
+    # Loose assets and world packs consume the same native BC7/BC5 output.
+    file(GLOB facade_inputs CONFIGURE_DEPENDS "${materials}/facade-hd-*.png" "${materials}/facade-urban-*.png")
+    set(cache "${CMAKE_BINARY_DIR}/compiled-facades/$<CONFIG>")
+    set(outputs)
+    foreach(facade IN LISTS facade_inputs)
+        get_filename_component(name "${facade}" NAME_WE)
+        list(APPEND outputs "${cache}/${name}.mip")
+    endforeach()
+    if(NOT outputs)
+        return()
+    endif()
+    add_custom_command(OUTPUT ${outputs}
+        COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" cook-facades
+            --cooker "$<TARGET_FILE:jsd-cook-materials>" --out "${cache}"
+        DEPENDS jsd-cook-materials ${facade_inputs} "${RELAY_PACK_TOOL}" "${RELAY_ASSET_CHECK}"
+        VERBATIM)
+    add_custom_target(relay-facades DEPENDS ${outputs})
+    set_target_properties(relay-facades PROPERTIES RELAY_CACHE_DIRECTORY "${cache}" RELAY_COMPILED_OUTPUTS "${outputs}")
+endfunction()
+
 function(relay_pack component assets)
     if(component STREQUAL "vehicle")
         set(filename "relay-vehicles.pak")
@@ -19,6 +43,12 @@ function(relay_pack component assets)
     if(component STREQUAL "world")
         set(cooker_command --cooker "$<TARGET_FILE:jsd-cook-materials>")
         set(cooker_dependency jsd-cook-materials)
+        if(TARGET relay-facades)
+            get_target_property(facade_cache relay-facades RELAY_CACHE_DIRECTORY)
+            get_target_property(facade_outputs relay-facades RELAY_COMPILED_OUTPUTS)
+            list(APPEND cooker_command --compiled-facades "${facade_cache}")
+            list(APPEND cooker_dependency relay-facades ${facade_outputs})
+        endif()
     endif()
     set(output "${RELAY_PACK_ROOT}/${filename}")
     add_custom_command(OUTPUT "${output}"

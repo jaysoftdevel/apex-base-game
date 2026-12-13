@@ -74,17 +74,17 @@ std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const S
                   100.f*b.front/std::max(1.f,b.downforce()),0.f,100.f}}};
     }
     case UpgradePart::Nitrous:
-        return {{{"BOTTLE CAPACITY"," KG",selected.nitrousCapacity,installed.nitrousCapacity,0.f,2.30f,2},
+        return {{{"BOTTLE CAPACITY"," KG",selected.nitrousCapacity,installed.nitrousCapacity,0.f,3.80f,2},
                  {"FULL-BOOST TIME"," S",selected.nitrousCapacity/nitrousFlowKgPerSecond,
-                  installed.nitrousCapacity/nitrousFlowKgPerSecond,0.f,12.f,1},
+                  installed.nitrousCapacity/nitrousFlowKgPerSecond,0.f,18.f,1},
                  {"MAX EXTRA TORQUE","%",selected.nitrousCapacity>0.f?100.f*nitrousTorqueBonus:0.f,
-                  installed.nitrousCapacity>0.f?100.f*nitrousTorqueBonus:0.f,0.f,25.f}}};
+                  installed.nitrousCapacity>0.f?100.f*nitrousTorqueBonus:0.f,0.f,35.f}}};
     case UpgradePart::Supercharger:
-        return {{{"ADDED BOOST"," BAR",selected.superchargerBoostBar,installed.superchargerBoostBar,0.f,.45f,2},
+        return {{{"ADDED BOOST"," BAR",selected.superchargerBoostBar,installed.superchargerBoostBar,0.f,.65f,2},
                  {"PEAK POWER"," PS",tunedPowerKw(spec,selected)/.73549875f,tunedPowerKw(spec,installed)/.73549875f,
                   spec.powerKw/.73549875f*.70f,spec.powerKw/.73549875f*1.72f},
                  {"PEAK ADDED TORQUE","%",selected.superchargerBoostBar*superchargerTorquePerBar*100.f,
-                  installed.superchargerBoostBar*superchargerTorquePerBar*100.f,0.f,25.f}}};
+                  installed.superchargerBoostBar*superchargerTorquePerBar*100.f,0.f,38.f}}};
     case UpgradePart::Count: return {};
     }
     return {};
@@ -92,7 +92,7 @@ std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const S
 }
 
 TuningDisplay Interface::tuningInput(const MenuState& menu,const WorkshopProgress& progress,const UiInput& input,
-                                    TuningState& state,bool rotating) {
+                                    TuningState& state,bool rotating,unsigned level,const WorkshopAccess& access) {
     const int back=int(upgradePartCount);
     const int parts=carSpec(menu.model).electric?int(UpgradePart::Nitrous):back;
     if (state.part>=parts && state.part<back) state.part=back;
@@ -146,7 +146,7 @@ TuningDisplay Interface::tuningInput(const MenuState& menu,const WorkshopProgres
     result.tier=hoveredKit>=0?rows.stages[hoveredKit]:result.part==state.part?state.tier:installed;
     result.applyHovered=!rotating && pointsAt(input,applyX,applyY,applyWidth,applyHeight);
     if ((input.accept || (input.click && result.applyHovered)) && result.tier!=installed &&
-        progress.canApply(menu.model,part,result.tier)) {
+        access.permits(level) && access.stocks(result.tier) && progress.canApply(menu.model,part,result.tier,level)) {
         state.tier=result.tier;
         result.action={result.part,1,int(result.tier)};
     }
@@ -167,9 +167,9 @@ void Interface::partCard(Rect r,std::string_view name,std::string_view status,
 }
 
 void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,const TuningDisplay& view,
-                       const UiInput& input) {
+                       const UiInput& input,unsigned level,const WorkshopAccess& access,const BodyStyle& look) {
     const auto& spec=carSpec(menu.model);
-    header(menu.driveInGarage?"FOUNDRY GARAGE / PERFORMANCE":"GARAGE / PERFORMANCE","Performance upgrades");
+    header(access.name.empty()?"GARAGE":access.name,"Performance upgrades");
     const int parts=spec.electric?int(UpgradePart::Nitrous):int(upgradePartCount);
     const auto upgradeName=[&](unsigned index) {
         if (spec.electric && index==unsigned(UpgradePart::Engine)) return std::string_view("Motors");
@@ -179,7 +179,9 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     panel({42,118,321,527},ink,lime);
     const auto nameSize=std::min(21.f,21.f*291.f/std::max(1.f,measure(spec.name,21.f,Display)));
     label(spec.name,58,130,nameSize,white,Display);
-    label(upper(performanceNames[unsigned(performanceClass(menu.model,menu.tune))])+" CLASS",58,158,11,lime,Mono);
+    const auto rating=careerCarRating(menu.model,menu.tune,look);
+    label("CLASS "+std::to_string(rating.raceClass)+" / SCORE "+std::to_string(rating.score)+
+        " / CAP "+std::to_string(rating.classLimit),58,158,11,lime,Mono);
     std::vector<Button> branches;
     for (int i=0;i<parts;++i)
         branches.push_back({std::string(upgradeName(unsigned(i))),upper(upgradeTiers[unsigned(menu.tune.parts[i])])});
@@ -187,9 +189,10 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     int focus=std::min(view.part,parts);
     buttons(branches,{branchX,branchY,branchWidth,branchHeight},branchStep,{},focus);
     renderer_.rect(branchX,559.f,branchWidth,1.f,rule);
-    label(menu.careerMode?"AVAILABLE CASH":"TOTAL SHOP SPEND",branchX,578.f,11,muted,Mono);
+    label(menu.careerMode?"LEVEL "+std::to_string(level)+"  /  CASH":"TOTAL SHOP SPEND",branchX,578.f,11,muted,Mono);
     right(dollars(menu.careerMode?menu.careerFunds:menu.shopSpend),branchX+branchWidth,568.f,21,white,Mono);
-    if (!menu.status.empty()) label(menu.status,branchX,607.f,13,lime);
+    if (menu.careerMode) label(upper(access.grade)+" SHOP  /  "+upper(upgradeTiers[unsigned(access.highest)])+" KITS",branchX,604.f,10,muted,Mono);
+    if (!menu.status.empty()) label(menu.status,branchX,623.f,11,lime);
     footer("UP / DOWN  PART    LEFT / RIGHT  KIT    ENTER  FIT    SCROLL  ZOOM    RIGHT DRAG  PAN    ESC  BACK");
     if (view.part==int(upgradePartCount)) return;
 
@@ -204,9 +207,12 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     for (int i=0;i<rows.count;++i) {
         const auto tier=rows.stages[i];
         const bool selected=view.tier==tier,fitted=tier==installed;
-        const bool owned=progress.has(part,tier),ready=progress.canApply(menu.model,part,tier);
+        const bool owned=progress.has(part,tier),stock=access.stocks(tier),
+            ready=access.permits(level) && stock && progress.canApply(menu.model,part,tier,level);
+        const unsigned required=workshopUnlockLevel(part,tier);
         const auto stage=upper(upgradeTiers[unsigned(tier)]);
-        const std::string status=stage+(fitted?" / FITTED":owned?" / OWNED":ready?"":" / LOCKED");
+        const std::string status=stage+(fitted?" / FITTED":!stock?" / ELSEWHERE":owned?" / OWNED":
+            level<required?" / LV "+std::to_string(required):ready?"":" / LOCKED");
         const auto name=part==UpgradePart::Nitrous && tier==UpgradeTier::Factory?"No bottle fitted":kitLabel(menu.model,part,tier).name;
         partCard({cardX(unsigned(i)),cardY(unsigned(i)),kitWidth,kitHeight},name,status,
             owned?"":dollars(workshopPrice(menu.model,part,tier)),lime,selected,fitted,ready);
@@ -228,10 +234,9 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     auto candidate=menu.tune;
     candidate.parts[unsigned(part)]=view.tier;
     const auto next=setupFor(spec,candidate);
-    const auto fittedClass=performanceClass(menu.model,menu.tune);
-    const auto previewClass=performanceClass(menu.model,candidate);
-    if (fittedClass!=previewClass)
-        right("AFTER FITTING  "+upper(performanceNames[unsigned(previewClass)]),1220,114,10,lime,Mono);
+    const auto preview=careerCarRating(menu.model,candidate,look);
+    if (view.tier!=installed)
+        right("AFTER FITTING  CLASS "+std::to_string(preview.raceClass)+"  /  SCORE "+std::to_string(preview.score),1220,104,10,lime,Mono);
     const auto metrics=upgradeMetrics(spec,part,next,baseline);
     for (unsigned i=0;i<metrics.size();++i) {
         auto m=metrics[i];
@@ -269,11 +274,16 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     const auto needed=progress.prerequisite(menu.model,part,view.tier);
     const unsigned cost=progress.has(part,view.tier)?0u:workshopPrice(menu.model,part,view.tier);
     const bool affordable=!menu.careerMode || menu.careerFunds>=cost;
-    const bool unlocked=progress.canApply(menu.model,part,view.tier);
+    const unsigned required=workshopUnlockLevel(part,view.tier);
+    const bool stocked=access.stocks(view.tier);
+    const bool unlocked=access.permits(level) && stocked && progress.canApply(menu.model,part,view.tier,level);
     const bool allowed=view.tier!=installed && unlocked && affordable;
     renderer_.roundedRect(applyX,applyY,applyWidth,applyHeight,6.f,
         allowed?(view.applyHovered?Color{.86f,1.f,.46f,1}:lime):slate);
     const std::string button=view.tier==installed?"Currently installed":
+        !stocked?"Visit a higher-grade workshop":
+        !access.permits(level)?"Shop opens at level "+std::to_string(access.enterLevel):
+        !progress.has(part,view.tier) && level<required?"Unlocks at level "+std::to_string(required):
         !unlocked?"Requires "+std::string(upgradeTiers[unsigned(needed)]):
         !affordable?"Need "+dollars(cost-menu.careerFunds)+" more":
         cost?"Buy & fit  "+dollars(cost):"Fit owned part";

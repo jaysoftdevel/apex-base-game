@@ -35,6 +35,10 @@ constexpr VenueChallenge challenges[4][driverSkillCount]{
 bool checkRange(float value,float low,float high) {
     return std::isfinite(value) && value>=low && value<=high;
 }
+unsigned prizeShare(Venue venue,DriverSkill skill,unsigned multiplier,unsigned place) {
+    constexpr std::array payouts{100u,76u,62u,51u,45u,39u,35u,31u};
+    return place<payouts.size()?(venueChallenge(venue,skill).purse*multiplier*payouts[place]/1000u)*10u:0u;
+}
 }
 void readWear(std::istream& in,Damage& damage,unsigned format) {
     unsigned hood{},wing{};
@@ -109,14 +113,27 @@ bool raceAllows(Venue venue,PerformanceClass group) {
     return unsigned(venue)<venueCount && unsigned(group)<performanceClassCount &&
         (trackInfo(venue).classes&(1u<<unsigned(group)))!=0u;
 }
+bool raceAllows(Venue venue,unsigned carClass) {
+    if (unsigned(venue)>=venueCount || carClass<1u || carClass>maximumRaceClass) return false;
+    const auto& event=trackInfo(venue);
+    return carClass>=event.minimumClass && carClass<=event.maximumClass;
+}
+unsigned raceRequiredLevel(Venue venue) {
+    const auto& event=trackInfo(venue);
+    const unsigned base=std::max(3u,event.minimumClass)-2u;
+    const unsigned endurance=event.type==EventType::Endurance?3u:0u;
+    return std::min(careerMaximumLevel,base+endurance);
+}
+bool raceUnlocked(Venue venue,unsigned carClass,unsigned driverLevel) {
+    return raceAllows(venue,carClass) && driverLevel>=raceRequiredLevel(venue);
+}
 std::string raceClasses(Venue venue) {
-    std::string result;
-    for (unsigned group=0;group<performanceClassCount;++group) {
-        if (!raceAllows(venue,PerformanceClass(group))) continue;
-        if (!result.empty()) result+=" / ";
-        result+=performanceNames[group];
-    }
-    return result;
+    const auto& event=trackInfo(venue);
+    if (event.minimumClass==event.maximumClass) return "Class "+std::to_string(event.minimumClass);
+    return "Classes "+std::to_string(event.minimumClass)+"-"+std::to_string(event.maximumClass);
+}
+std::string raceEntryRequirement(Venue venue) {
+    return "Level "+std::to_string(raceRequiredLevel(venue))+"+ / "+raceClasses(venue);
 }
 Tune divisionTune(PerformanceClass division) {
     const auto tier=static_cast<UpgradeTier>(division);
@@ -132,10 +149,12 @@ unsigned eventLaps(Venue venue,PerformanceClass group) {
         std::min(2u,unsigned(trackInfo(venue).laps));
 }
 unsigned eventPrize(Venue venue,RaceRules rules,unsigned place) {
-    constexpr std::array payouts{100u,76u,62u,51u,45u,39u,35u,31u};
     constexpr std::array tiers{1u,4u,13u,36u};
-    if (place>=payouts.size()) return 0;
-    return (venueChallenge(venue,rules.skill).purse*tiers[unsigned(rules.performance)]*payouts[place]/1000u)*10u;
+    return prizeShare(venue,rules.skill,tiers[unsigned(rules.performance)],place);
+}
+unsigned careerEventPrize(Venue venue,RaceRules rules,unsigned carClass,unsigned place) {
+    const unsigned rank=std::clamp(carClass,1u,maximumRaceClass)-1u;
+    return prizeShare(venue,rules.skill,1u+rank*rank/12u,place);
 }
 bool OwnedCar::disabled() const { return wear.body>=.995f || wear.engine>=.98f || fuel<=.001f; }
 void OwnedCar::record(const Vehicle& vehicle) {
@@ -164,6 +183,7 @@ void OwnedCar::service(CarClass model,Service kind) {
     nitrous=setupFor(carSpec(model),tune).nitrousCapacity;
 }
 unsigned carPrice(CarClass model) {
+    if (model==careerStarterCar) return 3900u;
     constexpr std::array<unsigned,legacyCarCount> prices{
         43500,151000,57000,172000,3650000,48500,46500,49000,12500,3900,98000,
         8900,5600,32000,89000,118000,52000,19500,105000,138000,84000};
@@ -180,11 +200,12 @@ std::vector<CarClass> dealerStock(DealerTier tier) {
     std::sort(stock.begin(),stock.end(),[](auto first,auto second) { return carPrice(first)<carPrice(second); });
     return stock;
 }
-Career::Career() {
+Career::Career(CareerCharacter character) : character_(character) {
+    if (unsigned(character_)>=careerCharacterCount) throw std::invalid_argument("Invalid career character");
     auto& starter=cars_[unsigned(active_)].emplace();
-    starter.wear={.22f,.13f,.16f,.034f,{.28f,.26f,.24f,.25f}};
-    starter.fuel=22.f;
-    starter.kilometres=118570;
+    starter.wear={.31f,.18f,.12f,.026f,{.28f,.26f,.24f,.25f}};
+    starter.fuel=carSpec(active_).tank*.48f;
+    starter.kilometres=184620;
 }
 std::vector<CarClass> Career::garage() const {
     std::vector<CarClass> models;
@@ -273,8 +294,8 @@ bool Career::licensed(PerformanceClass group) const {
     }
 }
 RacePayout Career::finish(Venue venue,RaceRules rules,unsigned place) {
-    if (!licensed(rules.performance)) return {};
-    const unsigned prize=eventPrize(venue,rules,place);
+    const auto rating=careerCarRating(active_,car().tune);
+    const unsigned prize=careerEventPrize(venue,rules,rating.raceClass,place);
     if (!prize) return {};
     auto& earned=records_[unsigned(rules.performance)];
     earned.finishes=std::min(999999u,earned.finishes+1);
@@ -282,11 +303,16 @@ RacePayout Career::finish(Venue venue,RaceRules rules,unsigned place) {
     const auto payment=unsigned(std::min<uint64_t>(debt_,prize/2));
     debt_-=payment;
     funds_=std::min(moneyLimit,funds_+prize-payment);
-    return {prize,payment};
+    const unsigned before=level();
+    const unsigned award=84u+(rating.raceClass-1u)*6u+unsigned(rules.skill)*12u+8u*(7u-place);
+    const unsigned awarded=std::min(award,careerExperienceForLevel(careerMaximumLevel)-experience_);
+    experience_+=awarded;
+    return {prize,payment,awarded,before,level()};
 }
 void Career::write(std::ostream& out) const {
     const auto models=garage();
-    out<<"APEX_CAREER 8\n"<<funds_<<' '<<debt_<<' '<<unsigned(active_)<<' '<<models.size()<<'\n';
+    out<<"APEX_CAREER 9\n"<<funds_<<' '<<debt_<<' '<<unsigned(active_)<<' '<<models.size()<<' '
+       <<unsigned(character_)<<' '<<experience_<<'\n';
     for (const auto& record:records_) out<<record.finishes<<' '<<record.podiums<<' ';
     out<<'\n';
     for (const auto model:models) {
@@ -314,7 +340,7 @@ void Career::save(const std::filesystem::path& path) const {
             if (!previous) throw std::runtime_error("Could not read the previous career save");
             std::string header;
             std::getline(previous,header);
-            if (convertedConceptFleet_ || header!="APEX_CAREER 8") {
+            if (convertedConceptFleet_ || header!="APEX_CAREER 9") {
                 previous.seekg(0);
                 const std::string original{std::istreambuf_iterator<char>(previous),std::istreambuf_iterator<char>()};
                 jsd::project::atomicWrite(backup,original);
@@ -333,16 +359,30 @@ std::optional<Career> Career::load(const std::filesystem::path& path) {
 }
 Career Career::read(std::istream& in) {
     Career game;
+    game.cars_={};
     std::string magic;
     unsigned format{},active{},count{};
-    if (!(in>>magic>>format>>game.funds_>>game.debt_>>active>>count) || magic!="APEX_CAREER" || format<1 || format>8)
+    if (!(in>>magic>>format>>game.funds_>>game.debt_>>active>>count) || magic!="APEX_CAREER" || format<1 || format>9)
         throw std::runtime_error("Invalid career save");
     const auto slots=format<4?unsigned(retiredCarCount):format==4?1u:format==8?conceptFleetEnd:carCount;
     if (game.funds_>moneyLimit || game.debt_>moneyLimit || active>=slots || count==0 || count>slots)
         throw std::runtime_error("Invalid career inventory size");
+    if (format>=9) {
+        unsigned character{};
+        if (!(in>>character>>game.experience_) || character>=careerCharacterCount ||
+            game.experience_>careerExperienceForLevel(careerMaximumLevel))
+            throw std::runtime_error("Invalid career character or experience");
+        game.character_=CareerCharacter(character);
+    }
     for (auto& result:game.records_)
         if (!(in>>result.finishes>>result.podiums) || result.finishes>999999 || result.podiums>result.finishes)
             throw std::runtime_error("Invalid career race record");
+    if (format<9) {
+        uint64_t experience=0;
+        for (unsigned group=0;group<performanceClassCount;++group)
+            experience+=uint64_t(game.records_[group].finishes)*(106u+22u*group)+40u*game.records_[group].podiums;
+        game.experience_=unsigned(std::min<uint64_t>(experience,careerExperienceForLevel(careerMaximumLevel)));
+    }
     std::array<bool,std::max({retiredCarCount,carCount,conceptFleetEnd})> seen{};
     for (unsigned i=0;i<count;++i) {
         unsigned id{};
@@ -379,7 +419,7 @@ Career Career::read(std::istream& in) {
         }
         if (format>=8 && !readPartFinishes(in,car.body.installed))
             throw std::runtime_error("Invalid saved body part finishes");
-        car.body.retainPaint();
+        if (format<9) car.body.retainPaint();
         // Older profiles retain their balance and race licences. The new
         // chassis starts with its own mechanical condition and fitments.
         if (removed) {
@@ -390,6 +430,13 @@ Career Career::read(std::istream& in) {
     if (!seen[active])
         throw std::runtime_error("Invalid career save contents");
     game.active_=format>=5 && game.owns(CarClass(active))?CarClass(active):productionCar;
+    if (!game.owns(game.active_)) {
+        if (format>=9) throw std::runtime_error("Invalid saved career vehicle");
+        auto& fallback=game.cars_[unsigned(productionCar)].emplace();
+        fallback.wear={.22f,.13f,.16f,.034f,{.28f,.26f,.24f,.25f}};
+        fallback.fuel=22.f;
+        fallback.kilometres=118570u;
+    }
     return game;
 }
 }

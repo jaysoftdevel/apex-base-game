@@ -1,4 +1,6 @@
 #include "hud_detail.hpp"
+#include "map_symbols.hpp"
+#include "career_workshops.hpp"
 
 #include <algorithm>
 #include <array>
@@ -119,8 +121,8 @@ Choice Interface::debugWeatherMenu(const WorldWeather& weather,const UiInput& in
 
 Choice Interface::menu(Screen screen,const MenuState& m,const Championship& series,const Race* race,
                        const UiInput& input,int& focus,const EventLeaderboard* records,const RecordedRun* result,
-                       std::string_view recordsStatus) {
-    if (screen==Screen::Title) return titleMenu(m,input,focus);
+                       std::string_view recordsStatus,const BodyStyle& look,const GarageSite* site) {
+    if (screen==Screen::Title) return titleMenu(m,input,focus,look);
     const auto& spec=carSpec(m.model);
     std::vector<Button> rows;
     const bool modelSelector=screen==Screen::Garage && m.carModelSelection();
@@ -134,19 +136,21 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         list={63,199,458,42}; step=50;
         footer("UP / DOWN  SELECT     ENTER  START     ESC  BACK");
     } else if (screen==Screen::Garage) {
-        header(m.driveInGarage?"FOUNDRY GARAGE":"GARAGE","Vehicle setup");
+        header(site?site->label():std::string_view("Garage"),"Vehicle setup");
         panel({42,124,335,430},ink,lime);
         const auto size=std::min(20.f,20.f*303.f/std::max(1.f,measure(spec.name,20.f,Display)));
         label(spec.name,59,139,size,white,Display);
-        label(spec.drivetrain,59,168,12,muted,Mono);
-        right(upper(performanceNames[unsigned(performanceClass(m.model,m.tune))])+" CLASS",1221,142,12,lime,Mono);
+        const auto rating=careerCarRating(m.model,m.tune,look);
+        label(ratingLine(rating),59,168,12,lime,Mono);
+        const auto access=workshopAccess(site,m.careerMode);
         const auto setup=setupFor(spec,m.tune);
         const float kw=tunedPowerKw(spec,setup);
         const auto number=[](float value){return std::to_string(std::lround(value));};
         rows={{"Engine map",upper(power[m.tune.power]),true},
               {"Aero balance",upper(aero[m.tune.aero]),true},{"Efficiency",upper(economy[m.tune.efficiency]),true},
-              {"Performance upgrades",""},
-              {"Paint studio",""},
+              {"Performance upgrades",site && m.careerMode?upper(access.grade):std::string{}},
+              {m.careerMode?"Body workshop":"Paint studio",site && m.careerMode?"USE A BODY SHOP":"",
+                false,!m.careerMode || !site},
               {m.driveInGarage?"Return to driving":"Back",""}};
         if (modelSelector) {
             const auto current=std::ranges::find(playableCars,m.model);
@@ -157,6 +161,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;
         panel({949,124,288,rearWing?211.f:182.f},ink,lime);
         label("POWERTRAIN",968,140,12,lime,Mono);
+        right(spec.drivetrain,1217,141,11,muted,Mono);
         const auto horsepower=number(kw/.745699872f);
         label(horsepower,966,158,36,white,Display);
         label("BHP",973+measure(horsepower,36,Display),177,12,muted,Mono);
@@ -229,7 +234,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         panel({43,120,607,540},ink,lime);
         constexpr std::array<std::array<std::string_view,3>,22> keys{{
             {{"Throttle","W / UP","RIGHT TRIGGER"}},{{"Brake / reverse","S / DOWN","LEFT TRIGGER"}},
-            {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"Overdrive / NOS (hold)","SHIFT","LEFT-STICK CLICK"}},
+            {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"NOS (fitted and charged)","SHIFT","LEFT-STICK CLICK"}},
             {{"Gear down / up","Q / E","LB / RB"}},
             {{"Pull back / orbit camera","MIDDLE MOUSE / DRAG",""}},{{"Automatic / manual","SHIFT+T","Y"}},{{"Change camera","V","RIGHT STICK"}},
             {{"Look back (hold)","C",""}},
@@ -282,8 +287,12 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         header(m.careerMode?"CAREER RACING":m.tournamentRace?"CHAMPIONSHIP ROUND "+std::to_string(series.round):m.worldReturn?"CITY EVENT":solo?"TIME TRIAL":"RACE","Results");
         panel({43,124,368,solo?169.f:419.f},ink,lime);
         const auto order=race->order();
-        label(trackInfo(race->track.venue()).name,61,139,22,white,Display);
+        const auto venue=race->track.venue();
+        const auto name=trackInfo(venue).name;
+        const float titleSize=std::min(22.f,22.f*286.f/std::max(1.f,measure(name,22.f,Display)));
+        label(name,61,139,titleSize,white,Display);
         right("TIME",390,147,12,lime,Mono);
+        label(eventEntryLabel(venue,m.careerMode),61,164,11,lime,Mono);
         for (unsigned i=0;i<race->racers.size();++i) {
             const auto id=order[i];
             const auto& r=race->racers[id];
@@ -304,6 +313,9 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             label("RACE PAYOUT",881,141,13,lime,Mono);
             label(dollars(m.payout.prize-m.payout.withheld),880,164,30,white,Display);
             if (m.payout.withheld) label(dollars(m.payout.withheld)+" PAID TOWARD REPAIR CREDIT",881,224,12,muted,Mono);
+            if (m.payout.experience)
+                label("+"+std::to_string(m.payout.experience)+" XP   /   LEVEL "+std::to_string(m.payout.level),
+                    881,246,13,lime,Mono);
         } else if (m.tournamentRace) standings(series,860,124,361);
         const float recordsY=m.careerMode?289.f:m.tournamentRace?496.f:124.f;
         recordSummary({860,recordsY,361,141},records,result);

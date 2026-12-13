@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "geometry.hpp"
+#include "scene/career_intro.hpp"
 
 #include <iostream>
 
@@ -143,22 +144,37 @@ void Game::captureCareer(const std::filesystem::path& out) {
         renderer_.validateFrame();
         renderer_.screenshot(out/(std::string(name)+".ppm"));
     };
-    enterCareer();
-    capture("daybreak-20-career");
+    chooseCareerCharacter();
+    capture("career-roster");
+    act({int(CareerCharacter::MiraSantos)});
+    act({int(DriverSkill::Rookie)});
+    for (const auto& [time,label]:std::array<std::pair<float,std::string_view>,5>{{
+            {1.8f,"bedroom"},{12.5f,"bathroom"},{23.2f,"breakfast"},{26.4f,"notebook"},{29.8f,"garage"}}}) {
+        careerIntroSeconds_=time;
+        capture(label);
+    }
+    finishCareerIntro();
+    capture("gritline-16-safehouse");
+    act({SafehouseDrive});
+    careerHub();
+    capture("gritline-16-career");
+    act({5});
+    capture("career-progression");
+    goBack();
     act({1});
-    capture("daybreak-20-career-event");
+    capture("gritline-16-career-event");
     act({3});
     if (screen_!=Screen::Race || race_->racers.size()!=fieldSize)
-        throw std::runtime_error("The Daybreak 20 career race did not open with a full grid");
-    capture("daybreak-20-career-grid");
+        throw std::runtime_error("The Gritline 16 career race did not open with a full grid");
+    capture("gritline-16-career-grid");
     view_=CameraView::Cockpit;
     scene_.cameraCut();
-    capture("daybreak-20-cockpit");
+    capture("gritline-16-cockpit");
     const auto file=out/"career-verification.txt";
     career_.save(file);
     const auto loaded=Career::load(file);
     if (!loaded || loaded->funds()!=career_.funds() || loaded->car().wear.engine!=career_.car().wear.engine)
-        throw std::runtime_error("Daybreak 20 career save lost its balance or condition");
+        throw std::runtime_error("Gritline 16 career save lost its balance or condition");
 }
 
 } // namespace relay::app

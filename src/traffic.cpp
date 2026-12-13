@@ -543,6 +543,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
 
     const float signalBrake=rf::mix(4.2f,2.7f,wetRoadFactor(weather))*.75f;
     for (auto& car:cars_) {
+        car.lightFadeSeconds=std::min(.7f,car.lightFadeSeconds+dt);
         const auto& vehicle=car.vehicle;
         auto position=vehicle.state.position;
         position.y-=vehicle.spec().ride+vehicle.setup.rideOffset;

@@ -16,8 +16,20 @@ constexpr unsigned roundCount = 4;
 constexpr std::array<Venue,roundCount> seriesVenues{Venue::Westbank,Venue::River,Venue::Orchard,Venue::Lakeside};
 constexpr std::array<Venue,roundCount> eliteSeriesVenues{Venue::MeridianCircuit,Venue::CrownSprint,
     Venue::QuaysideCircuit,Venue::GlassportEndurance};
-inline const auto& championshipCourses(CarClass car,const Tune& tune) {
-    return performanceClass(car,tune)==PerformanceClass::Elite?eliteSeriesVenues:seriesVenues;
+inline auto championshipCourses(CarClass car,const Tune& tune) {
+    const unsigned rank=careerCarRating(car,tune).raceClass;
+    auto courses=rank>=12u?eliteSeriesVenues:seriesVenues;
+    for (auto& round:courses) {
+        if (raceAllows(round,rank)) continue;
+        for (unsigned index=0;index<venueCount;++index) {
+            const auto candidate=Venue(index);
+            if (raceAllows(candidate,rank) && std::ranges::find(courses,candidate)==courses.end()) {
+                round=candidate;
+                break;
+            }
+        }
+    }
+    return courses;
 }
 constexpr std::array<int,fieldSize> racePoints{25,18,15,12,10,8,6,4};
 using Order = std::array<unsigned,fieldSize>;

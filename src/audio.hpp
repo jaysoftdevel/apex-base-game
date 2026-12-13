@@ -8,6 +8,8 @@
 
 namespace relay {
 
+class CareerFoley;
+
 class RacingAudio {
 public:
     RacingAudio();
@@ -19,6 +21,8 @@ public:
     void setListener(V3 position,V3 right,V3 vehicleVelocity,bool cabin,bool trackCameraMotion,float dt);
     void resetListener();
     void openingAudio(float dt,V3 position,V3 right,std::span<const VehicleAudioPhysics> cars,float volume,bool outdoors);
+    void careerOpening(float seconds,float gain);
+    void stopCareerOpening();
     void updateVehicleAudio(float dt,Race& physics,float volume,bool honk=false,
         std::span<const RoadsideImpact> roadside={});
     void silence(float volume);
@@ -34,6 +38,7 @@ private:
     static void callback(void*,unsigned char*,int) noexcept;
     std::unique_ptr<VehicleAudio> mixer_;
     std::unique_ptr<MusicPlayer> music_;
+    std::unique_ptr<CareerFoley> careerFoley_;
     jsd::audio::StereoPeakLimiter outputLimiter_;
     std::atomic<float> master_{1.f};
     float heardMaster_{},masterStep_{};

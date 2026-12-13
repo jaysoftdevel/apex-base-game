@@ -80,8 +80,8 @@ void minimapFill(gfx::Renderer&,std::span<const V3> outline,float x,float y,floa
 Color mapRoad(StreetKind kind);
 Color streetColor(StreetKind kind);
 float streetWeight(const CityStreet& street,float scale);
-bool mapEventVisible(Venue venue,PerformanceClass carClass,bool matchingEventsOnly);
-bool mapWaypointVisible(const Waypoint& place,PerformanceClass carClass,bool matchingEventsOnly);
+bool mapWaypointVisible(const Waypoint&,unsigned carClass,unsigned driverLevel);
+std::string eventEntryLabel(Venue,bool careerMode);
 std::string_view mapWaypointName(const Waypoint& place);
 PlaceSign placeSign(const Waypoint& place);
 void placeIcon(gfx::Renderer&,PlaceIcon icon,float x,float y,float size,Color);

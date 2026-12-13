@@ -128,7 +128,13 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     const auto& ring=city.highway().sections().front();
     unsigned rearWings=0;
     std::array<unsigned,4> districtBuildings{},suburbanHomes{};
+    std::vector<unsigned> facadeSeeds;
+    facadeSeeds.reserve(worldArt.mapBuildings.size());
     for (const auto& building:scene_.cityArt().mapBuildings) {
+        if (!building.landmark) {
+            require(building.facadeSeed!=0u,"A generated building has no facade variation");
+            facadeSeeds.push_back(building.facadeSeed);
+        }
         require(building.sourceStreet && *building.sourceStreet<city.streets().size(),
             "A building has no valid frontage street");
         const auto& frontage=city.streets()[*building.sourceStreet];
@@ -173,6 +179,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             ++rearWings;
         }
     }
+    std::ranges::sort(facadeSeeds);
+    require(std::ranges::adjacent_find(facadeSeeds)==facadeSeeds.end(),"Generated buildings reuse a facade seed");
+    std::cout<<facadeSeeds.size()<<" distinct generated building facade seeds\n";
     require(std::ranges::all_of(suburbanHomes,[](unsigned count){return count>=80u;}),
         "A sector outside the Beltway is missing small houses");
     const auto outerHomes=suburbanHomes[0]+suburbanHomes[1]+suburbanHomes[2]+suburbanHomes[3];
@@ -224,10 +233,21 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         std::vector<unsigned> litRooms,darkRooms;
         for (const auto& batch:scene_.cityArt().batches) {
             const auto& material=batch.material;
-            if (batch.facadeAtlas && material.albedoTexture.value && material.emissiveTexture.value)
+            if (batch.layer==SceneryLayer::Skyline)
+                require(batch.windowEmission && material.emissiveTexture.value,
+                    "A skyline batch is missing its distance-faded window mask");
+            if (batch.ledDisplay || batch.lampDiffuser)
+                require(!batch.windowEmission,"A sign or lamp was marked for window light fading");
+            if (batch.facadeAtlas && material.albedoTexture.value && material.emissiveTexture.value) {
+                require(material.normalTexture.value && material.ormTexture.value,
+                    "A building facade is missing its normal or material map");
+                require(batch.windowEmission,"A building facade is missing window light fading");
                 facadeTextures.push_back(material.albedoTexture.value);
-            if (material.interiorDepthMetres>0.f && material.albedoTexture.value)
+            }
+            if (material.interiorDepthMetres>0.f && material.albedoTexture.value) {
+                require(batch.windowEmission==batch.fixture,"Only occupied interior windows should have faded light");
                 (batch.fixture?litRooms:darkRooms).push_back(material.albedoTexture.value);
+            }
         }
         const auto countTextures=[](std::vector<unsigned>& textures) {
             std::ranges::sort(textures);
@@ -237,7 +257,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         const auto occupied=countTextures(litRooms),unoccupied=countTextures(darkRooms);
         std::cout<<facades<<" building facade materials with "<<occupied<<" occupied and "<<unoccupied
             <<" dark room styles\n";
-        require(facades==24,"Glassport lost its facade material variety");
+        require(facades==48,"Glassport did not load all 48 facade material sets");
         require(occupied==12 && unoccupied==12,
             "Glassport room interiors are missing occupied or dark windows");
     }
@@ -508,6 +528,10 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     }
     race_->setWeather(weather);
     auto& boostCar=race_->racers.front().vehicle;
+    const float savedNitrous=boostCar.nitrousKg;
+    auto withoutKit=activeTune_;
+    withoutKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Factory;
+    boostCar.applyTune(withoutKit);
     const auto renderBoostView=[&](CameraView view=CameraView::Chase) {
         const auto camera=scene_.race(*race_,effects_,view,1.f,.10f,{});
         renderer_.end();
@@ -516,6 +540,13 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     scene_.cameraCut();
     const auto base=renderBoostView();
     require(!renderer_.statistics().speedEffectsApplied,"Nitrous post-processing ran at rest");
+    boostCar.overdrive=boostCar.nitrousFlow=1.f;
+    const auto stock=renderBoostView();
+    require(std::abs(stock.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
+        "A car without a nitrous kit got a boost camera or post-processing effect");
+    auto withKit=withoutKit;
+    withKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
+    boostCar.applyTune(withKit);
     boostCar.overdrive=1.f;
     renderBoostView();
     const auto powered=renderBoostView();
@@ -551,6 +582,15 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             "Nitrous did not zoom the first-person view");
         boostCar.nitrousFlow=0.f;
     }
+    scene_.cameraCut();
+    boostCar.nitrousFlow=1.f;
+    renderBoostView();
+    boostCar.applyTune(withoutKit);
+    const auto removed=renderBoostView();
+    require(std::abs(removed.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
+        "The camera retained boost effects after removing the nitrous kit");
+    boostCar.applyTune(activeTune_);
+    boostCar.nitrousKg=savedNitrous;
     scene_.cameraCut();
     unsigned mergeCaptures=0;
     for (const auto& ramp:city.highway().sections()) {
@@ -773,7 +813,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     render(1.f/60.f,mapCapture,false);
     renderer_.screenshot(out/"beltway-map.ppm");
     {
-        const auto division=performanceClass(activeModel_,activeTune_);
+        const auto division=careerCarRating(activeModel_,activeTune_).raceClass;
         const auto& places=layout_.waypoints();
         const auto allowed=std::ranges::find_if(places,[&](const Waypoint& place) {
             return place.event && raceAllows(*place.event,division);
@@ -790,15 +830,11 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         choose.ui.accept=true;
         mapFocus_=excludedIndex;
         render(1.f/60.f,choose,false);
-        require(navigation_.target() && navigation_.target()->event==excluded->event,
-            "All Events did not list an event outside the car's class");
-        render(1.f/60.f,key(vl::sdl::key::tab,true,true),false);
-        require(mapView_.matchingEventsOnly && mapFocus_!=excludedIndex && navigation_.target() &&
-            navigation_.target()->event==excluded->event,
-            "The class filter displayed an incompatible event or reset the existing route");
-        render(1.f/60.f,key(sdl::keyF,true,true),false);
+        require(mapFocus_!=excludedIndex && (!navigation_.target() || navigation_.target()->event!=excluded->event),
+            "The map exposed an incompatible race");
+        fastTravelToEvent(*excluded->event);
         require(mapOpen_ && rf::distance(race_->racers.front().vehicle.state.position,position)<.01f,
-            "Fast Travel still selected the filtered event");
+            "Fast Travel moved a car to a locked race");
         mapFocus_=int(allowed-places.begin());
         render(1.f/60.f,choose,false);
         require(navigation_.target() && navigation_.target()->event==allowed->event,
@@ -809,14 +845,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         setMap(true);
         mapFocus_=rampIndex;
         render(1.f/60.f,{},false);
-        require(mapView_.matchingEventsOnly && mapFocus_!=rampIndex && navigation_.target() && navigation_.target()->ramp,
+        require(mapFocus_!=rampIndex && navigation_.target() && navigation_.target()->ramp,
             "The map exposed a legacy ramp entry or lost its saved route");
-        Input allEvents;
-        allEvents.ui={.x=1049.f,.y=147.f,.click=true};
-        mapFocus_=rampIndex;
-        render(1.f/60.f,allEvents,false);
-        require(!mapView_.matchingEventsOnly && mapFocus_!=rampIndex && navigation_.target() && navigation_.target()->ramp,
-            "All Events did not restore the map filter or displayed a legacy ramp entry");
         render(1.f/60.f,key(sdl::keyDelete,true,true),false);
         require(!navigation_.target(),"A hidden ramp route could not be cleared");
         std::cout<<"Map class filter, raw waypoint IDs and hidden ramp routes verified\n";

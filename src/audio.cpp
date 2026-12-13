@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "career_foley.hpp"
 #include "sdl_game.hpp"
 
 #include <algorithm>
@@ -81,8 +82,9 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     target.gear=car.gear;
     const float spool=rf::clamp((car.rpm-spec.idle)/std::max(350.f,spec.torqueRpm-spec.idle));
     const float exhaustEnergy=std::sqrt(rf::clamp(target.load))*rf::clamp(car.throttle);
-    target.boost=spec.turbo?rf::clamp(exhaustEnergy*spool+.14f*car.overdrive):0.f;
-    target.boost=std::max(target.boost,.35f*car.nitrousFlow);
+    const float overdrive=car.hasNitrous()?car.overdrive:0.f;
+    target.boost=spec.turbo?rf::clamp(exhaustEnergy*spool+.14f*overdrive):0.f;
+    if (car.hasNitrous()) target.boost=std::max(target.boost,.35f*car.nitrousFlow);
     target.damage=car.damage.engine;
     target.superchargerPressureBar=car.superchargerPressureBar;
     target.superchargerCapacityBar=car.setup.superchargerBoostBar;
@@ -371,6 +373,22 @@ void RacingAudio::setMusic(MusicProgram program,float volume,bool muted) {
     if (music_) music_->select(program,volume,muted);
 }
 
+void RacingAudio::careerOpening(float seconds,float gain) {
+    if (!device_) return;
+    auto score=careerFoley_?nullptr:std::make_unique<CareerFoley>();
+    SDL_LockAudioDevice(device_);
+    if (score) careerFoley_=std::move(score);
+    careerFoley_->sync(seconds,gain,sampleRate_);
+    SDL_UnlockAudioDevice(device_);
+}
+
+void RacingAudio::stopCareerOpening() {
+    if (!device_ || !careerFoley_) return;
+    SDL_LockAudioDevice(device_);
+    careerFoley_->stop();
+    SDL_UnlockAudioDevice(device_);
+}
+
 RadioInfo RacingAudio::radioInfo() const { return music_?music_->radioInfo():RadioInfo{}; }
 RadioInfo RacingAudio::radioNowPlaying() const { return music_?music_->nowPlaying():RadioInfo{}; }
 RadioInfo RacingAudio::nextRadioTrack() { return music_?music_->nextTrack():RadioInfo{}; }
@@ -382,6 +400,7 @@ void RacingAudio::callback(void* context,unsigned char* bytes,int length) noexce
     if (audio.mixer_) audio.mixer_->mix(stereo);
     else std::ranges::fill(stereo,0.f);
     if (audio.music_) audio.music_->mix(stereo);
+    if (audio.careerFoley_) audio.careerFoley_->mix(stereo);
     const float master=audio.master_.load(std::memory_order_relaxed);
     for (std::size_t sample=0;sample+1u<stereo.size();sample+=2u) {
         audio.outputLimiter_.process(stereo[sample],stereo[sample+1u]);

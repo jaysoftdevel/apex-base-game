@@ -1,10 +1,17 @@
 #include "game.hpp"
+#include "career_workshops.hpp"
 #include <cstdio>
 #include <iostream>
 
 namespace relay::app {
 
 void Game::enterGarage(const GarageSite& site) {
+    const auto access=workshopAccess(&site,menu_.careerMode);
+    if (menu_.careerMode && !access.permits(career_.level())) {
+        fuelNotice_=std::string(access.name)+" opens at level "+std::to_string(access.enterLevel);
+        fuelNoticeTime_=3.8f;
+        return;
+    }
     activeWorkshop_=&site;
     const bool bodyShop=site.kind==Facility::BodyWorks;
     menu_.model=activeModel_;
@@ -36,12 +43,13 @@ void Game::selectDealerCar() {
     const auto& site=cityLayout().facility(showroom_);
     const auto launch=std::pair{site.stall(),site.outward};
     if (menu_.careerMode) {
-        if (!career_.purchase(model)) {
+        auto purchase=career_;
+        if (!purchase.purchase(model)) {
             menu_.status="Insufficient funds for this car.";
             return;
         }
+        startCareerWorld(launch,std::nullopt,std::move(purchase));
         careerPosition_=launch;
-        startCareerWorld(launch);
         saveCareer();
     } else {
         menu_.model=model;
@@ -57,6 +65,7 @@ void Game::leaveGarage() {
     auto& player=race_->racers.front().vehicle;
     activeTune_=menu_.tune;
     player.applyTune(activeTune_);
+    if (navigation_.target() && !routeAvailable(*navigation_.target())) navigation_.clear();
     player.bodyStyle=bodyPartsForCar().installed;
     player.place(race_->world(),garage.stall(),garage.outward);
     race_->racers.front().progress.relocate(race_->track,player.state.position);
@@ -149,6 +158,11 @@ void Game::enterCareer() {
         menu_.status="Career save could not be read. Back up career.txt before continuing.";
         return;
     }
+    if (pendingCareerCharacter_ || !careerSaveReady_) {
+        if (pendingCareerCharacter_) beginCareerIntro();
+        else chooseCareerCharacter();
+        return;
+    }
     sandboxSetup_={menu_.model,menu_.tune};
     menu_.careerMode=true;
     careerSaveReady_=true;
@@ -174,22 +188,28 @@ void Game::careerHub(bool leave) {
     show(Screen::Career);
     saveSession(false);
 }
-void Game::startCareerWorld(std::optional<std::pair<V3,V3>> spawn,std::optional<Facility> destination) {
-    const auto& start=layout_.event(Venue::Westbank);
-    const auto [ground,heading]=spawn.value_or(careerPosition_.value_or(std::pair{start.position,start.forward}));
+void Game::startCareerWorld(std::optional<std::pair<V3,V3>> spawn,std::optional<Facility> destination,
+        std::optional<Career> pending) {
+    const auto& home=cityLayout().facility(Facility::Safehouse);
+    const auto launch=spawn.value_or(careerPosition_.value_or(std::pair{home.stall(),home.outward}));
+    const auto& profile=pending?*pending:career_;
+    auto next=prepareOpenWorldRace(profile.active(),profile.car().tune,launch);
+    next->keepPlayerCondition();
+    profile.car().install(next->racers.front().vehicle);
+    if (pending) career_=std::move(*pending);
     menu_.model=career_.active();
     menu_.tune=career_.car().tune;
-    race_=std::make_unique<Race>(layout_,menu_.model,menu_.tune,ground,heading);
-    prepareCity(ground,race_.get());
-    race_->keepPlayerCondition();
-    race_->addObstacles(scene_.cityArt().obstacles);
-    race_->addPromenade(scene_.cityArt().promenade);
-    career_.car().install(race_->racers.front().vehicle);
+    race_=std::move(next);
     menu_.tournamentRace=menu_.worldReturn=false;
-    beginDriving(layout_.district(ground),menu_.model,menu_.tune);
-    if (destination) navigation_.select(cityLayout(),ground,layout_.facilityWaypoint(*destination));
+    beginDriving(layout_.district(launch.first),menu_.model,menu_.tune);
+    if (destination) {
+        const auto waypoint=layout_.facilityWaypoint(*destination);
+        if (routeAvailable(waypoint)) navigation_.select(cityLayout(),launch.first,waypoint);
+    }
 }
 void Game::chooseCareerEvent(std::optional<Venue> venue) {
+    const auto carClass=careerCarRating(career_.active(),career_.car().tune).raceClass;
+    if (venue && !raceUnlocked(*venue,carClass,career_.level())) return;
     recordCareerCar();
     saveCareer();
     eventReturn_=venue?Screen::Race:Screen::Career;
@@ -197,12 +217,28 @@ void Game::chooseCareerEvent(std::optional<Venue> venue) {
     menu_.model=career_.active();
     menu_.tune=career_.car().tune;
     careerRules_={performanceClass(menu_.model,menu_.tune),menu_.difficulty};
+    if (!venue && !raceUnlocked(menu_.venue,carClass,career_.level())) cycleCareerEvent(1);
+    if (!raceUnlocked(menu_.venue,carClass,career_.level())) {
+        menu_.status="No unlocked races for class "+std::to_string(carClass)+" at level "+
+            std::to_string(career_.level())+".";
+        return;
+    }
     menu_.status.clear();
     show(Screen::CareerEvent);
 }
+void Game::cycleCareerEvent(int direction) {
+    const auto carClass=careerCarRating(career_.active(),career_.car().tune).raceClass;
+    auto next=unsigned(menu_.venue);
+    for (unsigned checked=0;checked<venueCount;++checked) {
+        next=cycle(next,direction<0?-1:1,venueCount);
+        if (raceUnlocked(Venue(next),carClass,career_.level())) {
+            menu_.venue=Venue(next);
+            return;
+        }
+    }
+}
 void Game::startCareerRace() {
-    if (career_.car().disabled() || !career_.licensed(careerRules_.performance) ||
-        !raceAllows(menu_.venue,careerRules_.performance)) return;
+    if (career_.car().disabled()) return;
     startRace(menu_.venue,career_.active(),career_.car().tune,false,false,true,careerRules_);
 }
 void Game::openRepair(bool towing,const GarageSite* site) {
@@ -218,15 +254,16 @@ void Game::openRepair(bool towing,const GarageSite* site) {
     show(Screen::Repair);
 }
 void Game::confirmTow() {
-    if (menu_.careerMode && !career_.tow()) {
-        menu_.status="You need "+dollars(towCharge)+" to tow a running car.";
-        return;
-    }
     const auto& site=*activeRepair_;
     const auto start=std::pair{site.stall(),site.outward};
     if (menu_.careerMode) {
+        auto tow=career_;
+        if (!tow.tow()) {
+            menu_.status="You need "+dollars(towCharge)+" to tow a running car.";
+            return;
+        }
+        startCareerWorld(start,std::nullopt,std::move(tow));
         careerPosition_=start;
-        startCareerWorld(start);
     } else {
         const auto& player=race_->racers.front().vehicle;
         const auto wear=player.damage;

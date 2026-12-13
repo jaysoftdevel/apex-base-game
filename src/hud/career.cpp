@@ -1,4 +1,4 @@
-#include "hud_detail.hpp"
+#include "map_symbols.hpp"
 
 #include <cmath>
 
@@ -7,7 +7,7 @@ namespace relay {
 using namespace hud_detail;
 
 Choice Interface::career(const Career& profile,std::string_view status,const UiInput& input,int& focus) {
-    header("CAREER","Your garage");
+    header(careerProfile(profile.character()).name,"Your garage");
     panel({43,118,490,511},ink,lime);
     label(carSpec(profile.active()).name,61,139,26,white,Display);
     const auto& car=profile.car();
@@ -18,26 +18,24 @@ Choice Interface::career(const Career& profile,std::string_view status,const UiI
         {"Race events",""},
         {profile.car().disabled()?"Tow to Harbor Auto Repair":"Route to Harbor Auto Repair",""},
         {"Main menu",""},
+        {"Current car",std::string(carSpec(profile.active()).name),true,profile.garage().size()>1u},
+        {"Progression tree","LEVEL "+std::to_string(profile.level())+" / 20"},
+        {"Start new career","ARCHIVES CURRENT"},
     };
-    if (profile.garage().size()>1u) rows.push_back({"Current car",std::string(carSpec(profile.active()).name),true});
     panel({874,119,356,194},ink,lime);
     label("BANK BALANCE",891,136,13,lime,Mono);
     label(dollars(profile.funds()),890,161,31,white,Display);
     if (profile.balanceDue()) label("REPAIR CREDIT   "+dollars(profile.balanceDue()),891,209,13,warning,Mono);
-    std::string licences;
-    for (unsigned i=0;i<performanceClassCount;++i) if (profile.licensed(PerformanceClass(i))) {
-        if (!licences.empty()) licences+=" / ";
-        licences+=performanceNames[i];
-    }
-    label("LICENCES",891,244,12,lime,Mono);
-    label(upper(licences),891,271,13,white,Mono);
-    label(upper(performanceNames[unsigned(performanceClass(profile.active(),car.tune))])+" CLASS",62,206,11,lime,Mono);
+    label("DRIVER EXPERIENCE",891,244,12,lime,Mono);
+    label(std::to_string(profile.experience())+" XP   /   LEVEL "+std::to_string(profile.level()),891,271,13,white,Mono);
+    const auto rating=careerCarRating(profile.active(),car.tune,car.body.installed);
+    label(ratingLine(rating)+"   /   MAX CLASS "+std::to_string(rating.classLimit),62,206,11,lime,Mono);
     if (!status.empty()) label(status,58,645,14,warning);
     footer("UP / DOWN  SELECT    ENTER  CONFIRM    ESC  BACK");
     return buttons(rows,{60,223,456,38},45.f,input,focus);
 }
 Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,const Career* profile,
-        unsigned index,unsigned count,std::string_view status,const UiInput& input,int& focus) {
+        unsigned index,unsigned count,std::string_view status,const UiInput& input,int& focus,const BodyStyle& look) {
     const auto& spec=carSpec(model);
     const unsigned tier=unsigned(site.tier());
     constexpr std::array labels{"Used cars","Mid-priced cars","Premium cars","Exotic cars"};
@@ -66,17 +64,19 @@ Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,
     panel({930,125,307,221},ink,accent);
     const auto nameSize=std::min(22.f,22.f*270.f/std::max(1.f,measure(spec.name,22.f,Display)));
     label(spec.name,947,142,nameSize,white,Display);
-    label(upper(performanceNames[unsigned(performanceClass(model,tune))])+" CLASS",948,175,12,accent,Mono);
+    const auto rating=careerCarRating(model,tune,look);
+    label(ratingLine(rating),948,175,12,accent,Mono);
     label(spec.drivetrain,949,199,11,muted,Mono);
     const auto power=std::to_string(std::lround(tunedPowerKw(spec,setupFor(spec,tune))/.745699872f));
     label(power+" BHP   /   "+std::to_string(std::lround(units::mass(spec.mass,units_)))+units::massSuffix(units_),
         949,232,13,white,Mono);
     label(owned?"OWNED":dollars(price),949,272,23,accent,Display);
+    label("MAX CLASS "+std::to_string(rating.classLimit),949,308,11,muted,Mono);
     footer("LEFT / RIGHT  BROWSE    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     return action;
 }
 Choice Interface::safehouse(CarClass model,const Tune& tune,bool careerMode,bool active,bool disabled,
-        unsigned index,unsigned count,std::string_view status,const UiInput& input,int& focus) {
+        unsigned index,unsigned count,std::string_view status,const UiInput& input,int& focus,const BodyStyle& look) {
     constexpr Color mint{.56f,.92f,.81f,1};
     const auto& spec=carSpec(model);
     header("PRIVATE GARAGE",GarageSite::safehouseName);
@@ -94,8 +94,10 @@ Choice Interface::safehouse(CarClass model,const Tune& tune,bool careerMode,bool
     panel({930,125,307,171},ink,mint);
     const float nameSize=std::min(23.f,23.f*270.f/std::max(1.f,measure(spec.name,23.f,Display)));
     label(spec.name,947,144,nameSize,white,Display);
-    label(upper(performanceNames[unsigned(performanceClass(model,tune))])+" CLASS",948,180,13,mint,Mono);
+    const auto rating=careerCarRating(model,tune,look);
+    label(ratingLine(rating),948,180,13,mint,Mono);
     label(spec.drivetrain,948,208,12,muted,Mono);
+    label("MAX CLASS "+std::to_string(rating.classLimit),948,232,11,muted,Mono);
     label(active?"CURRENT CAR":careerMode?"STORED":"AVAILABLE",948,258,12,mint,Mono);
     footer("LEFT / RIGHT  BROWSE    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     return action;
@@ -140,24 +142,23 @@ Choice Interface::careerEvent(const Career& profile,const Track& track,RaceRules
     label(upper(venue.kind),63,143,13,venue.accent,Mono);
     const auto& car=profile.car();
     label(carSpec(profile.active()).name,63,173,26,white,Display);
-    const bool licensed=profile.licensed(rules.performance);
-    const bool allowed=raceAllows(track.venue(),rules.performance);
-    const bool eligible=licensed && allowed && !car.disabled();
-    label(upper(performanceNames[unsigned(rules.performance)])+" CLASS   /   "+
+    const auto rating=careerCarRating(profile.active(),car.tune,car.body.installed);
+    const bool classAllowed=raceAllows(track.venue(),rating.raceClass);
+    const bool unlocked=raceUnlocked(track.venue(),rating.raceClass,profile.level());
+    const bool eligible=unlocked && !car.disabled();
+    label(ratingLine(rating)+"   /   "+
         std::to_string(eventLaps(track.venue(),rules.performance))+" LAP(S)   /   8 CARS",63,217,13,muted,Mono);
-    const auto target=unsigned(rules.performance);
+    label(eventEntryLabel(track.venue(),true)+"    /    YOUR LEVEL "+std::to_string(profile.level()),63,240,12,
+        unlocked?venue.accent:warning,Mono);
     std::string explanation;
     if (car.disabled()) explanation="Repair this car before entering an event.";
-    else if (!allowed) explanation="Eligible classes  "+raceClasses(track.venue());
-    else if (!licensed) {
-        if (rules.performance==PerformanceClass::Sport) explanation="Unlock with two Street finishes.";
-        if (rules.performance==PerformanceClass::Pro) explanation="Unlock with five Sport finishes, or three with a podium.";
-        if (rules.performance==PerformanceClass::Elite) explanation="Unlock with six Pro finishes, or four with a podium.";
-    } else explanation="First place pays "+dollars(eventPrize(track.venue(),rules,0))+".";
-    label(explanation,64,262,15,eligible?muted:warning);
+    else if (!classAllowed) explanation="Choose a car in the eligible class range.";
+    else if (!unlocked) explanation="Earn more driving experience to enter this event.";
+    else explanation="First place pays "+dollars(careerEventPrize(track.venue(),rules,rating.raceClass,0))+".";
+    label(explanation,64,272,15,eligible?muted:warning);
     const std::array<Button,5> rows{{
         {"Track",upper(venue.name),true},
-        {"Your car class",upper(performanceNames[target]),false,false},
+        {"Your car class",std::to_string(rating.raceClass)+" / "+std::to_string(maximumRaceClass),false,false},
         {"Opponent skill",upper(skillNames[unsigned(rules.skill)]),false,false},
         {"Enter race","",false,eligible},
         {"Back",""}

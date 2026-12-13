@@ -27,6 +27,7 @@ void SDL_SetWindowSize(SDL_Window*,int width,int height);
 int SDL_PushEvent(SDL_Event*);
 void SDL_PumpEvents();
 int SDL_PeepEvents(SDL_Event*,int,int,U32,U32);
+void SDL_FilterEvents(int (*)(void*,SDL_Event*),void*);
 int SDL_IsTextInputActive();
 }
 

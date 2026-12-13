@@ -15,13 +15,18 @@ FACADE_TEXTURES = tuple(f"facade-hd-{style}-{revision}.png"
 FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
     "blue-steel", "bronze-louvers", "jade-spandrel", "terracotta", "limestone", "glazed-ceramic",
     "cream-clapboard", "sage-shutters", "lime-arch", "zinc-clerestory", "warehouse", "precast-ribbon",
+    "smoked-mullion", "opal-glass", "copper-fins", "silver-ribbon", "midnight-glass", "porcelain-grid",
+    "red-sandstone", "basalt-ashlar", "cream-glazed-brick", "fluted-limestone", "yellow-stock", "blue-faience",
+    "cedar-shingle", "painted-batten", "ivory-roughcast", "brick-arch", "seafoam-siding", "slate-hung",
+    "ribbed-aluminum", "weathering-steel", "sawtooth-clerestory", "enamel-trim", "splitface-block", "insulated-panel",
 ))
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
                      "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt")
-VEHICLES = ("daybreak-20", *IMPORTED_VEHICLES)
+VEHICLES = ("daybreak-20", "gritline-16", *IMPORTED_VEHICLES)
 GENERATED_VEHICLE_MAPS = {
     "Black leather grain", "Seat cloth grain", "Soft dash grain", "Tire grain",
     "Clear lacquer roughness", "Moulded trim grain", "Tire sidewall finish", "Carbon twill grain",
+    "Gritline paint wear", "Gritline cabin cloth",
 }
 WINDOW_PARTS = {"windshield", "window_rear", "window_roof", "window_side_neg", "window_side_pos"}
 LAMP_COVERS = {
@@ -142,13 +147,13 @@ def check_vehicle_fleet(folder):
             if binary_kind != b"BIN\0" or stream.tell() + binary_length != size:
                 raise ValueError(f"Invalid vehicle GLB data in {path}")
             check_vehicle_maps(stream, path, doc, stream.tell(), binary_length)
-        imported=path.stem in IMPORTED_VEHICLES
+        detailed=path.stem in IMPORTED_VEHICLES or path.stem=="gritline-16"
         check_vehicle_opacity(path, doc)
         names={node.get("name","") for node in doc["nodes"]}
         for lod in range(3):
             prefix=f"LOD{lod}/"
             core={prefix+"body",*(prefix+f"wheel{i}" for i in range(4))}
-            if imported:
+            if detailed:
                 core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
                     "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
                     "signal_rear_neg", "signal_rear_pos"))

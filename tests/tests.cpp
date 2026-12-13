@@ -3,8 +3,12 @@
 #include "app/temporal_scale_budget.hpp"
 #include "race.hpp"
 #include "race_records.hpp"
+#include "car_rating.hpp"
+#include "career_workshops.hpp"
+#include "career_access.hpp"
 #include "scene/city_environment.hpp"
 #include "scene/city_shadows.hpp"
+#include "scene/view_bounds.hpp"
 #include "city_benchmark.hpp"
 #include "city_survey.hpp"
 #include "legacy_vehicle_limits.hpp"
@@ -79,6 +83,22 @@ void sceneryVisibility() {
     camera.direction=forward;
     camera.fovDegrees=60.f;
     camera.farPlane=500.f;
+    for (const float ratio:{4.f/3.f,16.f/9.f,32.f/9.f}) {
+        const scene_detail::ViewBounds view(camera,ratio);
+        const auto textureGuard=view.textureGuard(camera,ratio,1500.f);
+        const float side=std::min(std::atan(view.horizontal)+30.f*rf::pi/180.f,89.5f*rf::pi/180.f);
+        const auto at=[&](float angle,float distance) {
+            return rf::VisibilityBounds{camera.position+
+                V3{distance*std::sin(angle),0.f,distance*std::cos(angle)},{.01f,.01f,.01f}};
+        };
+        require(textureGuard.intersects(at(side-.009f,1499.f)) &&
+            textureGuard.intersects(at(-side+.009f,1499.f)) &&
+            !textureGuard.intersects(at(side+.009f,900.f)) &&
+            !textureGuard.intersects(at(0.f,1505.f)) &&
+            !textureGuard.intersects({{0.f,604.f,900.f},{1.f,1.f,1.f}}) &&
+            !view.frustum.intersects(at(0.f,1499.f)),
+            "City texture read-ahead failed its range or widened the rendered camera");
+    }
     constexpr float aspect=16.f/9.f;
     const auto lowSun=rf::normalized(V3{.96f,.28f,0});
     const auto highSun=rf::normalized(V3{.2f,.98f,0});
@@ -342,6 +362,9 @@ void waypointRouting() {
     require(markedIntersection && count>5 && route.marks().size()==count && route.revision()==revision,
         "lane markings did not survive a stop or cross an intersection");
     require(crossed && route.cue().turn && route.remaining()>120.f,"a cross-city route did not use a river crossing");
+    require(route.remaining()>route.cue().distance+25.f &&
+        std::abs(route.remaining()-(route.stations().back()-route.progress()))<.05f,
+        "Destination distance ended at the next intersection instead of following the full route");
     auto drive=route;
     for (std::size_t i=1;i+8<route.plannedPath().size();++i) {
         drive.update(city,route.plannedPath()[i]+V3{0,.41f,0});
@@ -615,8 +638,17 @@ void partTuning() {
         const auto car=static_cast<CarClass>(model);
         const bool fitted=shop.apply(car,used,nitrous,UpgradeTier::Performance);
         require(fitted==!spec.electric && (setupFor(spec,used).nitrousCapacity>0.f)==fitted &&
-            !shop.canApply(car,nitrous,UpgradeTier::Racing),
-            "Only combustion cars should offer the compatible nitrous kit");
+            !shop.canApply(car,nitrous,UpgradeTier::Racing,16u) &&
+            shop.canApply(car,nitrous,UpgradeTier::Racing,17u)==fitted,
+            "Nitrous fitment or its career level gate is incorrect");
+        if (fitted) {
+            Tune smallTank=used,largeTank=used;
+            smallTank.parts[unsigned(nitrous)]=UpgradeTier::Street;
+            largeTank.parts[unsigned(nitrous)]=UpgradeTier::Racing;
+            require(setupFor(spec,smallTank).nitrousCapacity<setupFor(spec,used).nitrousCapacity &&
+                setupFor(spec,used).nitrousCapacity<setupFor(spec,largeTank).nitrousCapacity,
+                "Nitrous tiers did not increase the available bottle capacity");
+        }
         installed.parts[unsigned(nitrous)]=used.parts[unsigned(nitrous)];
         const auto charger=UpgradePart::Supercharger;
         const bool charged=shop.apply(car,used,charger,UpgradeTier::Performance);
@@ -625,8 +657,17 @@ void partTuning() {
         require(charged==(!spec.electric && !stockCharger) &&
             (chargedSetup.superchargerBoostBar>0.f)==(charged || stockCharger) &&
             (tunedPowerKw(spec,chargedSetup)>tunedPowerKw(spec,stock))==charged &&
-            !shop.canApply(car,charger,UpgradeTier::Racing),
+            !shop.canApply(car,charger,UpgradeTier::Racing,19u) &&
+            shop.canApply(car,charger,UpgradeTier::Racing,20u)==charged,
             "The supercharger fitment did not change combustion engine output");
+        if (charged) {
+            Tune lowBoost=used,highBoost=used;
+            lowBoost.parts[unsigned(charger)]=UpgradeTier::Street;
+            highBoost.parts[unsigned(charger)]=UpgradeTier::Racing;
+            require(setupFor(spec,lowBoost).superchargerBoostBar<chargedSetup.superchargerBoostBar &&
+                chargedSetup.superchargerBoostBar<setupFor(spec,highBoost).superchargerBoostBar,
+                "Supercharger stages do not raise charge pressure");
+        }
         installed.parts[unsigned(charger)]=used.parts[unsigned(charger)];
         std::stringstream record;
         writeTune(record,installed);
@@ -662,6 +703,105 @@ void partTuning() {
     imported.includeInstalled(model,tuned);
     require(imported.has(brakes,UpgradeTier::Street) && imported.shows(model,brakes,UpgradeTier::Street),
         "A previously installed kit disappeared from an older profile");
+
+    WorkshopProgress careerParts;
+    Tune initial;
+    require(careerParts.apply(model,initial,brakes,UpgradeTier::Street,1u) &&
+        careerParts.apply(model,initial,UpgradePart::Tires,UpgradeTier::Street,1u) &&
+        !careerParts.canApply(model,brakes,UpgradeTier::Performance,5u) &&
+        careerParts.apply(model,initial,brakes,UpgradeTier::Performance,6u) &&
+        careerParts.canApply(model,brakes,UpgradeTier::Performance,1u),
+        "The career workshop did not restrict purchases while preserving owned upgrades");
+    initial.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Street;
+    initial.parts[unsigned(UpgradePart::Supercharger)]=UpgradeTier::Racing;
+    std::stringstream boosted;
+    writeTune(boosted,initial);
+    Tune savedBoost;
+    require(readTune(boosted,savedBoost) && savedBoost==initial,"A new boost tier was lost on save and reload");
+    std::array<bool,21> releases{};
+    for (unsigned part=0;part<upgradePartCount;++part) for (unsigned tier=1;tier<upgradeTiers.size();++tier) {
+        const auto level=workshopUnlockLevel(UpgradePart(part),UpgradeTier(tier));
+        require(level>0u && level<=20u,"A performance kit had an invalid career level");
+        releases[level]=true;
+    }
+    BodyProgress body;
+    for (const auto part:bodyKitParts) for (unsigned option=1;option<bodyOptionCount;++option) {
+        const auto kit=bodyKit(part,option);
+        const auto level=bodyUpgradeUnlockLevel(part,option);
+        require(kit.price>0u && !kit.name.empty() && level>0u && level<=20u &&
+            !body.canApply(part,option,level-1u) && body.apply(part,option,level) && body.has(part,option) &&
+            body.installed[part]==option,"A body kit did not unlock at its listed career level");
+        releases[level]=true;
+    }
+    for (unsigned finish=0;finish<paintFinishes.size();++finish) releases[paintUnlockLevel(finish)]=true;
+    require(std::ranges::all_of(std::span(releases).subspan(1),[](bool unlock){return unlock;}),
+        "The career upgrade tree has empty levels");
+}
+
+void careerCarRatings() {
+    std::array<bool,maximumRaceClass+1u> reachable{};
+    const auto starter=careerCarRating(careerStarterCar);
+    require(starter.raceClass==1u && starter.classLimit==4u,"The Gritline lost its entry class or tuning limit");
+    const auto nearBoundary=careerCarRating(CarClass::ArgentX10);
+    BodyStyle crossingFinish;
+    crossingFinish.paint=8u;
+    crossingFinish.options[unsigned(BodyPart::Rims)]=3u;
+    const auto ratedFinish=careerCarRating(CarClass::ArgentX10,{},crossingFinish);
+    require(ratedFinish.score/ratingPointsPerClass>nearBoundary.score/ratingPointsPerClass &&
+        ratedFinish.raceClass==nearBoundary.raceClass,"Cosmetics moved the car into a different race class");
+    for (const auto model:playableCars) {
+        const auto stock=careerCarRating(model);
+        require(stock.raceClass==stock.stockClass && stock.raceClass>=1u && stock.raceClass<=maximumRaceClass &&
+            stock.classLimit==std::min(maximumRaceClass,stock.stockClass+carClassUpgradeLimit),
+            "The factory class and chassis cap disagree");
+        reachable[stock.raceClass]=true;
+        Tune tune;
+        auto prior=stock;
+        for (unsigned stage=1;stage<upgradeTiers.size();++stage) {
+            const auto tier=UpgradeTier(stage);
+            for (unsigned index=0;index<upgradePartCount;++index) {
+                if (workshopKit(model,UpgradePart(index),tier).name.empty()) continue;
+                tune.parts[index]=tier;
+                const auto upgraded=careerCarRating(model,tune);
+                require(upgraded.score>prior.score && upgraded.raceClass>=prior.raceClass &&
+                    upgraded.raceClass<=stock.classLimit,"A fitted kit failed to raise score within the chassis limit");
+                reachable[upgraded.raceClass]=true;
+                prior=upgraded;
+            }
+        }
+        require(prior.raceClass==stock.classLimit,"Fully fitted hardware could not reach its chassis limit");
+        tune.power=2u;
+        tune.efficiency=2u;
+        tune.aero=0u;
+        BodyStyle style;
+        style.paint=5u;
+        style.options[unsigned(BodyPart::Rims)]=3u;
+        style.finishes[unsigned(BodyPart::Hood)]=4u;
+        const auto cosmetic=careerCarRating(model,tune,style);
+        require(careerCarRating(model,tune).score==prior.score && cosmetic.score==prior.score+12u &&
+            cosmetic.raceClass==prior.raceClass,"Workshop finish or a quick setup changed class eligibility");
+        std::stringstream saved;
+        writeTune(saved,tune);
+        Tune reloaded;
+        require(readTune(saved,reloaded) && careerCarRating(model,reloaded,style).score==cosmetic.score,
+            "A tune changed its score after being saved and loaded");
+    }
+    require(std::ranges::all_of(std::span(reachable).subspan(1),[](bool exists){return exists;}),
+        "At least one race class is unreachable with the playable fleet");
+}
+
+void sameClassGrid() {
+    Tune tune;
+    tune.parts[unsigned(UpgradePart::Tires)]=UpgradeTier::Performance;
+    tune.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Street;
+    const auto division=performanceClass(careerStarterCar,tune);
+    require(division==PerformanceClass::Street && careerCarRating(careerStarterCar,tune).raceClass==2u,
+        "The grid fixture must cross the new class limit without leaving its legacy division");
+    const Race race(Venue::Westbank,careerStarterCar,tune,1u,initialGrid(),false,RaceGrid::Full,
+        RaceRules{division,DriverSkill::Rookie});
+    for (const auto& entry:race.racers)
+        require(entry.vehicle.setup.tireTier==UpgradeTier::Performance && entry.vehicle.setup.nitrousCapacity>.1f,
+            "The field setup moved a rival outside the player's numbered class");
 }
 
 void cityNetwork() {
@@ -1700,6 +1840,23 @@ void stabilityAndDrift() {
 
         pad.wet=false;
         launch({0,0,23});
+        const Control boostRequest{.throttle=1.f,.overdrive=1.f};
+        for (int n=0;n<40;++n) tick(boostRequest);
+        require(!car.hasNitrous() && car.overdrive==0.f && car.nitrousFlow==0.f,
+            "A car without a nitrous kit engaged overdrive");
+
+        Tune driftTune;
+        driftTune.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Street;
+        car.applyTune(driftTune);
+        require(car.hasNitrous()!=car.spec().electric,"Nitrous fitment did not respect the drivetrain type");
+        car.nitrousKg=0.f;
+        car.overdrive=1.f;
+        tick(boostRequest);
+        require(car.overdrive==0.f && car.nitrousFlow==0.f,
+            "An empty bottle retained overdrive or started nitrous flow");
+        car.nitrousKg=car.setup.nitrousCapacity;
+
+        launch({0,0,23});
         unsigned controlledFrames=0;
         for (int n=0;n<360;++n) {
             const float beta=angle(car)*degrees;
@@ -1707,10 +1864,18 @@ void stabilityAndDrift() {
             tick({n<44?.37f:n<256?1.f:.06f,0.f,steer,n>=12 && n<44?.90f:0.f,false,n>43 && n<252?.90f:0.f});
             controlledFrames+=unsigned(n>=66 && n<248 && beta<-8.f && beta>-35.f && car.driftBlend>.24f);
         }
-        if (controlledFrames<=38 || std::abs(angle(car))>=.055f || car.overdrive>=.01f || car.speed<=18.f)
+        const unsigned minimumSlide=car.hasNitrous()?39u:1u;
+        if (controlledFrames<minimumSlide || std::abs(angle(car))>=.055f || car.overdrive>=.01f || car.speed<=18.f)
             throw std::runtime_error(std::string(car.spec().name)+" did not complete a controlled drift. " +
                 std::to_string(controlledFrames)+" controlled frames, final slip "+std::to_string(angle(car)*degrees)+
                 " degrees at "+std::to_string(car.speed)+" m/s");
+        if (car.hasNitrous()) {
+            require(car.nitrousKg<car.setup.nitrousCapacity,"A charged bottle never supplied nitrous under sustained load");
+            car.overdrive=car.nitrousFlow=1.f;
+            car.applyTune({});
+            require(!car.hasNitrous() && car.nitrousKg==0.f && car.overdrive==0.f && car.nitrousFlow==0.f,
+                "Removing the nitrous kit retained an active boost");
+        }
 
         launch({27,0,0});
         tick({.8f,0,0,0,true});
@@ -2450,12 +2615,14 @@ void playerReset() {
     require(!race.resetPlayer(),"reset allowed after retirement");
 }
 void careerEconomyAndGrids() {
-    Career career;
-    require(career.active()==productionCar && career.car().wear.engine>0.f &&
-        career.funds()==2200 && !career.licensed(PerformanceClass::Sport),"Career starter or licence changed");
+    Career career(CareerCharacter::TessaKovac);
+    require(career.active()==careerStarterCar && career.car().wear.engine>0.f &&
+        career.funds()==2000 && career.level()==1u && career.experience()==0u &&
+        !career.licensed(PerformanceClass::Sport),"Career starter, level or licence changed");
     const auto street=RaceRules{PerformanceClass::Street,DriverSkill::Rookie};
-    require(career.finish(Venue::River,street,8).prize==0,"career awarded a DNF");
-    career.finish(Venue::River,street,0);
+    require(career.finish(Venue::Westbank,street,8).prize==0 && career.experience()==0u,"career awarded a DNF");
+    const auto debut=career.finish(Venue::Westbank,street,0);
+    require(debut.experience>0 && debut.previousLevel==1u && debut.level==2u,"The first win did not advance career level");
     career.finish(Venue::Westbank,street,4);
     require(career.licensed(PerformanceClass::Sport),"Licence progression failed");
     require(career.spend(unsigned(career.funds())),"could not exercise an empty account");
@@ -2482,16 +2649,18 @@ void careerEconomyAndGrids() {
     require(old && old->car().wear.hoodLost && old->car().wear.scarCount==0,"Legacy career damage could not be loaded");
     career.car().wear.detached=crashPart(CrashPart::RightMirror)|crashPart(CrashPart::RearBumper);
     career.car().wear.addScar({{.7f,.2f,.35f},{-.15f,0,0},{0,0,1},.70f,.83f});
-    career.finish(Venue::River,street,0);
+    career.finish(Venue::Westbank,street,0);
     career.save(file);
     const auto loaded=Career::load(file);
     std::filesystem::remove(file);
-    require(loaded && loaded->active()==productionCar &&
+    require(loaded && loaded->active()==careerStarterCar && loaded->character()==CareerCharacter::TessaKovac &&
+        loaded->experience()==career.experience() && loaded->level()==career.level() &&
         loaded->funds()==career.funds() && loaded->balanceDue()==career.balanceDue() &&
-        loaded->car().body.installed.paint==3u && loaded->car().body.installed[BodyPart::Rims]==0u &&
-        loaded->car().body.installed.finish(BodyPart::Rims)==0u &&
+        loaded->car().body.installed.paint==3u && loaded->car().body.installed[BodyPart::Rims]==1u &&
+        loaded->car().body.installed.finish(BodyPart::Rims)==7u &&
+        loaded->car().body.has(BodyPart::Rims,1u) &&
         loaded->car().wear.engine==career.car().wear.engine,
-        "Career save lost the Daybreak 20 or failed to migrate its paint");
+        "Career save lost the character, level, starter car or body equipment");
     require(loaded->car().wear.missing(CrashPart::RightMirror) && loaded->car().wear.missing(CrashPart::RearBumper) &&
         loaded->car().wear.scarCount==1 && loaded->car().wear.scars[0].offset.x==-.15f &&
         loaded->car().wear.scars[0].abrasion==.83f,"Detailed paint and panel damage did not survive the save");
@@ -2502,6 +2671,51 @@ void careerEconomyAndGrids() {
 
     const auto& city=cityLayout();
     const OpenWorld cityWorld;
+    std::array<unsigned,3> garageGrades{};
+    for (const auto& site:city.garages()) {
+        if (site.kind!=Facility::Tuning && site.kind!=Facility::BodyWorks) continue;
+        const auto access=workshopAccess(&site,true);
+        ++garageGrades[unsigned(access.highest)-1u];
+        require(access.permits(access.enterLevel) && (access.enterLevel==1u || !access.permits(access.enterLevel-1u)) &&
+            access.stocks(access.highest) && workshopAccess(&site,false).stocks(UpgradeTier::Racing),
+            "A workshop must respect its career entry and equipment grade");
+    }
+    require(garageGrades==std::array{4u,4u,2u},"The career lacks its budget, standard or specialist garages");
+    for (unsigned rank=1;rank<=20u;++rank) {
+        unsigned available=0;
+        for (unsigned index=0;index<venueCount;++index) {
+            const auto event=Venue(index);
+            const auto required=raceRequiredLevel(event);
+            const bool eligible=raceAllows(event,rank);
+            require(required>=1u && required<=careerMaximumLevel &&
+                raceUnlocked(event,rank,required)==eligible && !raceUnlocked(event,rank,required-1u),
+                "A race unlock ignored its car range or required driver rank");
+            available+=raceUnlocked(event,rank,careerMaximumLevel);
+        }
+        require(available>=4u,"A numbered car class has too few eligible events");
+    }
+    for (const auto& place:cityWorld.waypoints()) {
+        const auto* site=waypointWorkshop(place);
+        if (!site) continue;
+        const auto access=workshopAccess(site,true);
+        require(waypointUnlocked(place,1u,access.enterLevel) &&
+            !waypointUnlocked(place,1u,access.enterLevel-1u),"A garage marker unlocked at the wrong driver level");
+    }
+    Career veteran(CareerCharacter::OwenMalik);
+    for (unsigned win=0;win<128u;++win) veteran.finish(Venue::Westbank,street,0u);
+    require(veteran.level()==20u && veteran.experience()==careerExperienceForLevel(20u) &&
+        veteran.finish(Venue::Westbank,street,0u).experience==0u,"Career experience exceeded level twenty");
+    for (unsigned rank=2;rank<=careerMaximumLevel;++rank) {
+        const auto threshold=careerExperienceForLevel(rank);
+        require(careerLevelForExperience(threshold-1u)==rank-1u && careerLevelForExperience(threshold)==rank,
+            "A career level boundary has an incorrect threshold");
+    }
+    const auto& home=city.facility(Facility::Safehouse);
+    Navigation homeRoute;
+    homeRoute.select(city,cityWorld.event(Venue::River).position,cityWorld.facilityWaypoint(Facility::Safehouse));
+    require(!city.insideBeltway(home.door) && city.landUse(home.door)!=LandUse::City &&
+        city.streets()[home.approach.street].outskirts && homeRoute.path().size()>1u,
+        "The rural safehouse is not accessible from outside the Beltway");
     for (Facility facility:{Facility::Repair,Facility::MotorExchange,Facility::SelectMotors}) {
         const auto& building=city.facility(facility);
         const auto start=building.stall();
@@ -2776,6 +2990,7 @@ void expandedCity() {
         const auto* approach=section.mainline() || section.connector()?nullptr:&streets[section.street];
         const auto* terminal=approach?&city.junctions()[approach->junctions[1]]:nullptr;
         std::array<unsigned,2> samples{};
+        float gradeVariation=0.f;
         const auto grade=[](const HighwayStation& a,const HighwayStation& b) {
             return (b.center.y-a.center.y)/(b.distance-a.distance);
         };
@@ -2790,7 +3005,9 @@ void expandedCity() {
                 const auto& middle=i>1u?a:section.stations.back();
                 const float runIn=middle.distance-before.distance;
                 const float runOut=b.distance-a.distance;
-                require(std::abs(slope-grade(before,middle))*2.f/(runIn+runOut)<(section.mainline()?.0028f:.0045f),
+                const float change=std::abs(slope-grade(before,middle));
+                gradeVariation+=change;
+                require(change*2.f/(runIn+runOut)<(section.mainline()?.00118f:.00317f),
                     "A highway deck has an abrupt vertical crest or dip");
             }
             const auto at=section.at((a.distance+b.distance)*.5f);
@@ -2811,6 +3028,8 @@ void expandedCity() {
                 }
             }
         }
+        if (section.mainline())
+            require(gradeVariation<section.length()*.00030f,"The motorway has repeated grade changes");
         return samples;
     };
     const auto clearance=verifyClearance(ring);
@@ -2864,6 +3083,10 @@ void expandedCity() {
         require(rf::flatDistance(a,b)+.01f>=radiusA+radiusB,"Two motorway pier footings overlap");
     }
     unsigned longTrusses=0;
+    require(rf::flatDistance(ring.atRouteDistance(ring.length()+6.f).center,ring.at(6.f).center)<.01f &&
+        rf::flatDistance(ring.atRouteDistance(ring.length()-6.f).center,
+            ring.atRouteDistance(ring.length()+6.f).center)>10.f,
+        "A bridge spanning the Beltway seam lost its geometry after the end of the lap");
     for (const auto& bridge:bridgePlan.spans) {
         const auto& road=sections[bridge.section];
         const float span=bridge.end-bridge.start;
@@ -2875,7 +3098,7 @@ void expandedCity() {
         require(bridge.trussHeight>=6.35f && bridge.trussStart>=bridge.start && bridge.trussEnd<=bridge.end &&
             bridge.trussEnd-bridge.trussStart>=span*.80f,"A motorway through truss has insufficient deck clearance");
         for (float distance=bridge.trussStart;distance<bridge.trussEnd;distance+=4.f) {
-            const auto at=road.at(distance);
+            const auto at=road.atRouteDistance(distance);
             for (float side:{-1.f,1.f}) require(highway.hasBarrier(bridge.section,at.distance,side) &&
                 std::abs(road.edge(at,side))-.65f>=road.laneHalfWidth(),
                 "A motorway truss obstructs a merge or driving lane");
@@ -2939,9 +3162,17 @@ void expandedCity() {
                                 std::abs(end->center.y-terminus.center.y)<1.5f;
                         continue;
                     }
-                    const auto foot=road.at(24.f);
-                    for (float side:{-1.f,1.f})
-                        atRampFoot|=rf::distance(end->center,foot.at(road.edge(foot,side)))<.24f;
+                    const auto& foot=road.stations.front();
+                    for (float side:{-1.f,1.f}) {
+                        if (rf::distance(end->center,foot.at(road.edge(foot,side)))>=.24f) continue;
+                        atRampFoot=true;
+                        require(end->footingDrop>.15f,"A ramp wall has no footing through the ground blend");
+                        for (const auto& face:wall.cap(end==&wall.joints.front()))
+                            for (const auto& corner:face.corners)
+                                require(rf::dot(corner-foot.center,foot.right)*side>=
+                                    road.laneHalfWidth()+Highway::rampClearance,
+                                    "A ramp wall cap obstructs the lane or its safety clearance");
+                    }
                 }
                 require(atRampFoot || atHighwayEnd,"An exposed highway wall has an unintended open end");
                 wallEnds+=atRampFoot;
@@ -3223,6 +3454,19 @@ void expandedCity() {
                 std::abs(first.y-city.elevation(first.x,first.z))<.05f &&
                 rf::dot(approach.heading(approach.length,true),rf::cross(ramp.stations.front().right,V3{0,1,0}))>.9999f,
                 "A ramp does not continue its own junction arm");
+            require(approach.length>junction.radius+junction.sidewalk,
+                "A ramp side wall begins within its feeder street intersection");
+            for (float side:{-1.f,1.f}) {
+                require(highway.hasBarrier(i,0.f,side),"Ramp side protection starts after the paved mouth");
+                for (float distance=0.f;distance<=24.f && distance<ramp.length();distance+=2.f) {
+                    const auto at=ramp.at(distance);
+                    const auto p=at.at(ramp.edge(at,side)+side*.14f);
+                    const auto paving=city.paving(p.x,p.z);
+                    require(p.y-paving.elevation>=Highway::streetClearance || paving.verge>=-.02f ||
+                        paving.street==&approach || paving.junction==&terminal,
+                        "Ramp side protection obstructs a neighboring street or sidewalk");
+                }
+            }
             if (ramp.mergeHighway!=0u) {
                 auto start=ramp.entrance?approach.at(ramp.approach*.77f):ramp.at(ramp.length()*.50f).center;
                 if (ramp.entrance) start.y=city.elevation(start.x,start.z);
@@ -3264,6 +3508,29 @@ void expandedCity() {
             trimmedJoin|=exposed>.02f && exposed<full-.02f;
         }
         require(trimmedJoin,"A ramp failed to taper into its destination deck");
+    }
+    for (unsigned index=0;index<sections.size();++index) {
+        const auto& road=sections[index];
+        for (unsigned n=1;n<road.stations.size();++n) {
+            const auto& a=road.stations[n-1u];
+            const auto& b=road.stations[n];
+            for (float side:{-1.f,1.f}) {
+                const auto edge=highway.exposedEdge(index,n-1u,a.at(road.edge(a,side)),b.at(road.edge(b,side)));
+                float previous=0.f;
+                const auto verifySpan=[&](float start,float end,bool protectedSide) {
+                    if ((end-start)*(b.distance-a.distance)<.020f) return;
+                    const float middle=rf::mix(a.distance,b.distance,(start+end)*.5f);
+                    require(highway.hasBarrier(index,middle,side)==protectedSide,
+                        "A highway side is unprotected or a wall blocks a welded ramp opening");
+                };
+                for (const auto& [start,end]:edge) {
+                    verifySpan(previous,start,false);
+                    verifySpan(start,end,true);
+                    previous=end;
+                }
+                verifySpan(previous,1.f,false);
+            }
+        }
     }
     require(std::ranges::all_of(surfaceAccess,[](const auto& counts) {
         return std::ranges::all_of(counts,[](unsigned count){return count>=2u;});
@@ -3341,11 +3608,19 @@ void expandedCity() {
         <<obliqueJunctions<<'/'<<plannedJunctions<<" oblique new intersections, "
         <<entries<<" surface entries and "<<exits<<" exits with speed-change lanes, "
         <<openings.size()<<" median openings verified\n";
-    std::array<unsigned,4> regionalEvents{};
-    for (unsigned id=4;id<venueCount;++id) {
+    std::array<unsigned,4> regionalEvents{}, newOuterEvents{};
+    std::array<unsigned,20> classCoverage{};
+    for (unsigned id=0;id<venueCount;++id) {
         const auto venue=Venue(id);
         const auto& track=world.track(venue);
         const auto& info=trackInfo(venue);
+        require(info.minimumClass>=1u && info.maximumClass<=classCoverage.size() &&
+            info.minimumClass<=info.maximumClass &&
+            (info.minimumClass>1u || info.maximumClass<classCoverage.size()),
+            "An event has no numbered class restriction");
+        for (auto number=info.minimumClass;number<=info.maximumClass;++number)
+            ++classCoverage[number-1u];
+        if (id<4u) continue;
         ++raceTypes[unsigned(info.type)];
         require(world.nearbyEvent(world.event(venue).position)==venue,"An added race shares an unusable entry marker");
         require(info.classes && info.classes!=0xfu,"An event was left without a class restriction");
@@ -3355,6 +3630,13 @@ void expandedCity() {
             const unsigned district=std::abs(position.x)>std::abs(position.z)?
                 unsigned(position.x>0.f):2u+unsigned(position.z>0.f);
             ++regionalEvents[district];
+            if (venue>=Venue::CrownPasturesCircuit) {
+                ++newOuterEvents[district];
+                const auto& pin=world.waypoints()[world.waypoints().size()-(venueCount-id)];
+                require(!city.insideBeltway(position) && pin.event==venue &&
+                    rf::flatDistance(pin.position,position)<OpenWorld::eventRadius,
+                    "A new race start is inside the Beltway or displaced a saved map waypoint");
+            }
             require(std::ranges::any_of(world.waypoints(),[venue](const Waypoint& pin) { return pin.event==venue; }) &&
                 track.length()>1100.f && track.halfWidth()>=5.6f,
                 "A regional event has no navigable entry marker or its course is too narrow");
@@ -3378,9 +3660,11 @@ void expandedCity() {
             require(progress.finish>0 && progress.completion(track,1)==1.f,"Point-to-point timing did not recognize the finish");
         }
     }
-    require(raceTypes==std::array<unsigned,4>{6u,6u,2u,4u} &&
-        std::ranges::all_of(regionalEvents,[](unsigned count) { return count>=2u; }),
-        "Suburban events must cover all four districts with sprints, circuits, and endurance races");
+    require(raceTypes==std::array<unsigned,4>{8u,10u,2u,6u} &&
+        std::ranges::all_of(regionalEvents,[](unsigned count) { return count>=4u; }) &&
+        newOuterEvents==std::array<unsigned,4>{2u,2u,2u,2u} &&
+        std::ranges::all_of(classCoverage,[](unsigned count) { return count>0u; }),
+        "Race routes must cover every district, event format and numbered class");
     require(std::abs(world.track(Venue::QuarterMile).length()-402.336f)<.06f &&
         std::abs(world.track(Venue::HalfMile).length()-804.672f)<.06f,"Dragway distance calibration changed");
     const unsigned classCount=performanceClassCount;
@@ -3394,7 +3678,7 @@ void expandedCity() {
         require(performanceClass(CarClass::Boss302,maps)==performanceClass(CarClass::Boss302,tune),
             "A setup adjustment changed the installed performance class");
         for (const auto venue:championshipCourses(CarClass::Boss302,tune))
-            require(raceAllows(venue,division),"A championship round rejects the entered class");
+            require(raceAllows(venue,careerCarRating(CarClass::Boss302,tune).raceClass),"A championship round rejects the entered class");
     }
     Career profile;
     std::vector<CarClass> stock;
@@ -3408,8 +3692,8 @@ void expandedCity() {
     std::sort(expected.begin(),expected.end());
     require(std::ranges::equal(stock,expected),"A dealership omitted a playable model or listed a retired car");
     const auto balance=profile.funds();
-    require(profile.purchase(productionCar) && !profile.purchase(CarClass::Boss302) &&
-        profile.garage()==std::vector{productionCar} && profile.funds()==balance,
+    require(profile.purchase(careerStarterCar) && !profile.purchase(CarClass::Boss302) &&
+        profile.garage()==std::vector{careerStarterCar} && profile.funds()==balance,
         "The showroom charged for the starter car or offered a retired model");
     const auto price=carPrice(CarClass::QuarryRs);
     for (unsigned race=0;race<8u && profile.funds()<price;++race)
@@ -3420,7 +3704,7 @@ void expandedCity() {
     std::stringstream twoCars;
     profile.write(twoCars);
     const auto reloaded=Career::read(twoCars);
-    require(reloaded.active()==CarClass::QuarryRs && reloaded.garage()==std::vector{productionCar,CarClass::QuarryRs} &&
+    require(reloaded.active()==CarClass::QuarryRs && reloaded.garage()==std::vector{CarClass::QuarryRs,careerStarterCar} &&
         reloaded.funds()==profile.funds(), "Career save lost the imported vehicle or its purchase price");
 
 }
@@ -3565,6 +3849,8 @@ int main() {
         racingLineGuidance();
         tuningAndImpact();
         partTuning();
+        careerCarRatings();
+        sameClassGrid();
         paintShopAndLegacyRoster();
         aerodynamicGrip();
         speedSensitiveSteering();

@@ -215,7 +215,7 @@ void Scene::streamCity(float dt) {
     cityStreamDelay_=dt>1.f/45.f?.055f:0.f;
     const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(1):
         std::span<const V3>(&cityStreamAhead_,1);
-    cityBuild_->advance(cityStreamEye_,ahead);
+    cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr);
 }
 
 void Scene::cameraCut() {
@@ -230,6 +230,7 @@ void Scene::resetCameraTracking() {
     focusDistance_=0.f;
     cameraClearance_=1.f;
     roadReadAhead_={};
+    cityStreamGuard_.reset();
     renderer_.resetHistory(false);
 }
 

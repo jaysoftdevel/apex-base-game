@@ -19,6 +19,7 @@ namespace relay::app {
 
 namespace {
 constexpr char title[]="Apex Relay";
+constexpr auto optionalShaderBudget=std::chrono::milliseconds(2500);
 }
 
 int runApexRelay(int argc,char** argv) {
@@ -211,7 +212,20 @@ int runApexRelay(int argc,char** argv) {
         if (loadingScreen) loadingScreen->update("Loading interface",.74f);
         Interface ui(renderer,install/"assets");
         if (loadingScreen) {
-            renderer.warmupDeferredShaders([&](const auto& step) { shaderProgress(step,.77f,.15f); });
+            if (!loadingScreen->skipRequested()) {
+                struct YieldOptionalShaders {};
+                const auto deadline=Clock::now()+optionalShaderBudget;
+                try {
+                    renderer.warmupDeferredShaders([&](const auto& step) {
+                        shaderProgress(step,.77f,.15f);
+                        if (step.completed<step.planned &&
+                            (loadingScreen->skipRequested() || Clock::now()>=deadline))
+                            throw YieldOptionalShaders{};
+                    });
+                } catch (const YieldOptionalShaders&) {
+                    // The renderer can compile the remaining optional programs when needed.
+                }
+            }
             loadingScreen->update("Loading game data",.94f);
         }
         Game game(platform,renderer,audio,ui,data,std::move(prefs));

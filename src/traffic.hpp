@@ -15,6 +15,7 @@ struct TrafficCar {
     Vehicle vehicle;
     unsigned id;
     int turnSignal{};
+    float lightFadeSeconds{};
     float impactCooldown{},scrapeCooldown{};
     void respondToImpact(float severity);
     void requestHorn(bool impact=true);

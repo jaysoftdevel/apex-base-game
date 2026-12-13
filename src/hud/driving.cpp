@@ -1,4 +1,6 @@
 #include "map_symbols.hpp"
+#include "career_access.hpp"
+#include "career_workshops.hpp"
 
 #include <array>
 #include <cmath>
@@ -56,14 +58,15 @@ void weatherIcon(gfx::Renderer& renderer,Weather kind,bool day,float x,float y,C
 
 } // namespace
 
-void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView view,bool frontView,bool tournament,unsigned round,PerformanceClass carClass,std::string_view message,
+void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView view,bool frontView,bool tournament,unsigned round,unsigned carClass,std::string_view message,
                         const Navigation* navigation,std::span<const MapBuilding> buildings,const Career* career,float dt,
-                        const EventLeaderboard* records,float interpolation,bool matchingEventsOnly) {
+                        const EventLeaderboard* records,float interpolation) {
     const auto& player=race.racers[0];
     const auto& v=player.vehicle;
     const auto& progress=player.progress;
     const auto* open=race.openWorld();
     const auto& track=trackInfo(race.venue());
+    const unsigned driverLevel=career?career->level():careerMaximumLevel;
     constexpr Color backing{.024f,.039f,.051f,.91f}, tier{.047f,.074f,.090f,.83f};
     constexpr Color line{.49f,.65f,.73f,.56f};
     const auto capsule=[&](float x,float y,float w,float h,float r,Color tint) {
@@ -86,15 +89,16 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             renderer_.rect(0,718.f-float(i)*2.f,1280,2.f,flash);
         }
     }
-    const bool guidance=navigation && navigation->target();
+    const bool guidance=navigation && navigation->target() && waypointUnlocked(*navigation->target(),carClass,driverLevel);
     const GarageSite* facility=nullptr;
     auto garage=GarageAccess::Away;
     if (race.freeDrive()) for (const auto& site:cityLayout().garages()) {
+        if (career && !workshopAccess(&site,true).permits(driverLevel)) continue;
         garage=garageAccess(v,site);
         if (garage!=GarageAccess::Away) { facility=&site; break; }
     }
     const auto nearbyVenue=open?open->nearbyEvent(v.state.position).value_or(Venue::Count):Venue::Count;
-    const bool availableEvent=nearbyVenue!=Venue::Count;
+    const bool availableEvent=raceUnlocked(nearbyVenue,carClass,driverLevel);
     const auto* fuelSite=race.freeDrive()?cityLayout().nearbyFuel(v.state.position):nullptr;
     const bool prompt=facility || fuelSite || bool(availableEvent);
     const float promptY=guidance?101.f:27.f;
@@ -128,33 +132,19 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             const bool turning=turn && std::abs(angle)>.24f;
             const std::string_view instruction=turnAround?"TURN AROUND":turning?(angle>0.f?"TURN RIGHT":"TURN LEFT"):"CONTINUE";
             label(instruction,x+69.f,y+39.f,12,routeColor,Mono);
-            if (!turnAround) {
-                const float distance=turning?cue.distance:navigation->remaining();
-                this->right(routeDistance(distance,units_),x+321.f,y+39.f,13,white,Mono);
-            }
+            this->right("TO DEST.  "+routeDistance(navigation->remaining(),units_),x+321.f,y+39.f,12,white,Mono);
         }
     }
     if (race.freeDrive()) {
-        dashboard({29,23,276,70},track.accent);
-        label(career?"CAREER   /   "+dollars(career->funds()):open?"OPEN WORLD":"PRACTICE",42,30,12,track.accent,Mono);
-        label(track.name,42,48,24,white,Display);
-        if (open) {
-            const auto& start=open->event(race.venue());
-            const float distance=rf::flatDistance(v.state.position,start.position);
-            dashboard({1002,23,249,72},track.accent);
-            label("RACE START",1014,30,12,track.accent,Mono);
-            right(routeDistance(distance,units_),1239,30,12,white,Mono);
-            label(track.name,1014,52,17,white,Display);
-            if (availableEvent && !facility && !fuelSite) {
-                const auto& event=trackInfo(nearbyVenue);
-                const bool ready=rf::flatDistance({},v.state.velocity)<=OpenWorld::entrySpeed;
-                const bool eligible=raceAllows(nearbyVenue,carClass);
-                dashboard({463,promptY,352,78},event.accent);
-                label(event.name,476,promptY+6.f,21,white,Display);
-                label(upper(event.kind)+"  /  "+upper(raceClasses(nearbyVenue)),477,promptY+35.f,10,muted,Mono);
-                label(!eligible?"CAR CLASS INELIGIBLE":ready?(career?"ENTER / A  VIEW EVENT":"ENTER / A  START RACE"):
-                    "SLOW DOWN TO ENTER",477,promptY+52.f,12,eligible?event.accent:warning,Mono);
-            }
+        if (availableEvent && !facility && !fuelSite) {
+            const auto& event=trackInfo(nearbyVenue);
+            const bool ready=rf::flatDistance({},v.state.velocity)<=OpenWorld::entrySpeed;
+            dashboard({463,promptY,352,78},event.accent);
+            const float size=std::min(21.f,21.f*322.f/std::max(1.f,measure(event.name,21.f,Display)));
+            label(event.name,476,promptY+6.f,size,white,Display);
+            label(eventEntryLabel(nearbyVenue,career!=nullptr),477,promptY+35.f,10,muted,Mono);
+            label(ready?(career?"ENTER / A  VIEW EVENT":"ENTER / A  START RACE"):
+                "SLOW DOWN TO ENTER",477,promptY+52.f,12,ready?event.accent:warning,Mono);
         }
     } else {
         const auto entries=unsigned(race.racers.size());
@@ -199,7 +189,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
                 row("BEHIND",rivals.behind,247.f);
             }
         }
-        dashboard({1002,23,249,progress.done()?136.f:161.f},track.accent);
+        dashboard({1002,23,249,progress.done()?143.f:164.f},track.accent);
         right(upper(track.name),1236,28,12,track.accent,Mono);
         const auto elapsed=timeText(progress.finish>0.f?progress.finish:race.elapsed());
         mono(elapsed,1238-measure(elapsed,27,Mono),45,27,white);
@@ -222,6 +212,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             right(std::to_string(std::lround(units::speed(guide.targetSpeed,units_)))+
                 units::speedSuffix(units_),1237,151,15,color,Mono);
         }
+        label(eventEntryLabel(race.venue(),career!=nullptr),1016,progress.done()?153.f:174.f,9.3f,muted,Mono);
     }
     const bool electric=v.spec().electric;
     if (fuelSite && !facility) {
@@ -246,10 +237,18 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     }
     if (garage!=GarageAccess::Away) {
         dashboard({475,promptY,330,73},lime);
-        label(facility->label(),489,promptY+7.f,21,white,Display);
+        const auto name=facility->label();
+        const float size=std::min(21.f,21.f*300.f/std::max(1.f,measure(name,21.f,Display)));
+        label(name,489,promptY+7.f,size,white,Display);
+        const bool workshop=facility->kind==Facility::Tuning || facility->kind==Facility::BodyWorks;
+        const auto access=workshopAccess(facility,career!=nullptr);
         const auto enter=facility->kind==Facility::Safehouse?"ENTER / A  OPEN PRIVATE GARAGE":
-            facility->dealer()?"ENTER / A  BROWSE CARS":"ENTER / A  CONFIRM";
-        label(garage==GarageAccess::Ready?enter:"STOP IN THE MARKED BAY",490,promptY+41.f,13,lime,Mono);
+            facility->dealer()?"ENTER / A  BROWSE CARS":workshop?"ENTER / A  OPEN WORKSHOP":"ENTER / A  CONFIRM";
+        if (career && workshop)
+            label(upper(access.grade)+"   /   "+upper(upgradeTiers[unsigned(access.highest)])+" KITS",
+                490,promptY+31.f,9.5f,muted,Mono);
+        label(garage==GarageAccess::Ready?enter:"STOP IN THE MARKED BAY",
+            490,promptY+(career && workshop?48.f:41.f),12,lime,Mono);
     }
     const auto& weather=race.weather();
     const int minutes=weather.minuteOfDay();
@@ -435,7 +434,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             minimapDeck(renderer_,projected,mx,my,mr-3.8f,color);
         });
     const auto courseVenue=open?(availableEvent?nearbyVenue:open->district(v.state.position)):race.track.venue();
-    if (!open || mapEventVisible(courseVenue,carClass,matchingEventsOnly)) {
+    if (!open || raceUnlocked(courseVenue,carClass,driverLevel)) {
         const auto& course=open?open->track(courseVenue):race.track;
         const auto& coursePoints=course.points();
         auto courseTint=trackInfo(courseVenue).accent;
@@ -448,8 +447,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             draw(plot(coursePoints[j].position),plot(coursePoints[i].position),courseTint,open?1.85f:2.65f);
         }
     }
-    const auto target=race.freeDrive() && navigation?navigation->target():std::optional<Waypoint>{};
-    if (target && (!target->event || mapEventVisible(*target->event,carClass,matchingEventsOnly))) {
+    const auto target=race.freeDrive() && guidance?navigation->target():std::optional<Waypoint>{};
+    if (target) {
         const auto path=navigation->path();
         const auto routeLine=[&](Color color,float width) {
             for (std::size_t i=1;i<path.size();++i) draw(plot(path[i-1]),plot(path[i]),color,width);
@@ -462,7 +461,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     occupied.reserve(mapWorld.waypoints().size()+1u);
     const auto inCircle=[=](V3 p,float inset) { return std::hypot(p.x-mx,p.z-my)<mr-inset; };
     const auto pin=[&](const Waypoint& place,bool active) {
-        if (!mapWaypointVisible(place,carClass,matchingEventsOnly)) return;
+        if (race.freeDrive() && !mapWaypointVisible(place,carClass,driverLevel)) return;
         const auto point=plot(place.position);
         if (!inCircle(point,8.5f)) return;
         constexpr std::array offsets{V3{},V3{0,0,-15},V3{13,0,8},V3{-13,0,8},V3{0,0,17},
@@ -618,7 +617,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
 
     constexpr float telemetry=821.f,telemetryWidth=164.f;
     dashboard({telemetry,586.f,telemetryWidth,102.f},track.accent);
-    if (v.setup.nitrousCapacity>0.f) {
+    if (v.hasNitrous()) {
         const float fill=rf::clamp(v.nitrousKg/v.setup.nitrousCapacity);
         const Color active=v.nitrousFlow>.03f?routeColor:fill<.15f?warning:Color{.50f,.73f,.91f,1};
         dashboard({telemetry,491.f,telemetryWidth,47.f},active);
@@ -646,8 +645,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         alert="Aquaplaning"; alertColor=routeColor;
     } else if (angle>=8 && v.driftBlend>.20f) alert="Drift  "+std::to_string(angle)+" deg";
     else if (v.stability>.31f) { alert="Stability control"; alertColor=warning; }
-    else if (v.nitrousFlow>.03f) { alert="NOS active"; alertColor=routeColor; }
-    else if (v.overdrive>.17f) alert="Overdrive";
+    else if (v.hasNitrous() && v.nitrousKg>0.f && v.nitrousFlow>.03f) { alert="NOS active"; alertColor=routeColor; }
+    else if (v.hasNitrous() && v.nitrousKg>0.f && v.overdrive>.17f) alert="Overdrive";
     if (!alert.empty()) {
         dashboard({telemetry,545.f,telemetryWidth,32.f},alertColor);
         label(alert,telemetry+(telemetryWidth-measure(alert,12.5f,Display))*.5f,553.f,12.5f,alertColor,Display);

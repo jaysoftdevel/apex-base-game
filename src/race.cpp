@@ -1,4 +1,5 @@
 #include "race.hpp"
+#include "car_rating.hpp"
 #include "legacy_vehicle_limits.hpp"
 
 #include <jsd/project.hpp>
@@ -88,17 +89,21 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
             driver.power=rf::mix(.69f,.86f,rank)*std::array{.83f,1.f,1.14f}[skill];
         }
     }
+    Tune npcTune;
+    if (entries>1) {
+        const auto bracket=rules?divisionTune(rules->performance):Tune{};
+        const bool sameDivision=!rules || performanceClass(model,bracket)==performanceClass(model,tune);
+        const bool sameClass=careerCarRating(model,bracket).raceClass==careerCarRating(model,tune).raceClass;
+        if (sameDivision && sameClass) npcTune=bracket;
+        else npcTune.parts=tune.parts;
+    }
     racers.reserve(entries);
+    const auto& spec=carSpec(model);
+    const float distance=track.length()*float(laps_);
+    const float energy=freeDrive_?spec.tank*.45f:spec.electric?std::min(spec.tank*.90f,9.f+distance*.00062f):
+        4.32f+distance*.00078f;
     for (unsigned i=0;i<entries;++i) {
         const auto position=entries==1?0u:unsigned(std::find(grid.begin(),grid.end(),i)-grid.begin());
-        const auto& spec=carSpec(model);
-        const float distance=track.length()*float(laps_);
-        const float energy=freeDrive_?spec.tank*.45f:spec.electric?std::min(spec.tank*.90f,9.f+distance*.00062f):
-            4.32f+distance*.00078f;
-        Tune matching;
-        matching.parts=tune.parts;
-        const Tune bracket=rules?divisionTune(rules->performance):Tune{};
-        const Tune npcTune=!rules || performanceClass(model,bracket)==performanceClass(model,tune)?bracket:matching;
         racers.push_back({Vehicle(world_,model,i==0?tune:npcTune,i?field_[i].color:spec.color,energy),{}, {}});
         auto& racer=racers.back();
         const float s=freeDrive_?-14.f:drag?-4.5f:-8.f-8.f*float(position/2);

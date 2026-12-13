@@ -14,6 +14,8 @@
 
 namespace relay {
 
+enum class CareerCharacter : unsigned char;
+
 // Keep existing indices stable for saved camera preferences.
 enum class CameraView { Chase, Close, Hood, Cockpit, Bumper, FarChase, Count };
 
@@ -35,7 +37,8 @@ public:
                        std::optional<WorkshopRoom> workshop={},bool headlights=false,const Damage* wear=nullptr,
                        const GarageSite* site=nullptr);
     gfx::Camera race(const Race&,RaceEffects&,CameraView view,float alpha,float dt,const OrbitInput& orbit={},
-                     const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr);
+                     const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr,
+                     std::optional<CareerCharacter> character=std::nullopt);
     VehicleArt& vehicleArt(CarClass);
     void preparePreviewRoom(WorkshopRoom);
     void previewGarage(const gfx::Camera&,V3 target,float time,float dt,CarClass=productionCar,
@@ -62,7 +65,7 @@ private:
     enum class Shot { Garage, Chase, Close, Hood, Orbit, Cockpit };
     void resetCameraTracking();
     void primeCityView(const gfx::Camera&);
-    void prefetchRoadAhead(V3 car,V3 velocity,float dt,const Navigation*);
+    void forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation*);
     void applyLens(gfx::Camera&,Shot,float dt,float subjectDistance=0.f);
     CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
@@ -70,6 +73,15 @@ private:
     void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&);
     void drawPlayerIndicators(const VehicleArt&,unsigned lod,const Mat4&,float distance,const VehicleLook&);
     void drawNpcBeam(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,const Damage&,unsigned carIndex);
+    struct NpcRearLights {
+        const VehicleArt* art{};
+        const Damage* damage{};
+        Mat4 pose{};
+        unsigned lod{}, index{};
+        float distance=1.e6f, brake{}, visibility{};
+    };
+    void addNpcRearGlow(const NpcRearLights&,V3 eye,float night,float reach);
+    void drawNpcRearReflection(const NpcRearLights&,float night,float wetness,float capacityFade);
     void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
     void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
     void drawRoute(const Race&,const gfx::Camera&);
@@ -86,6 +98,7 @@ private:
     std::unique_ptr<CityBuild> cityBuild_;
     WorldArt* city_{};
     V3 cityStreamEye_{},cityStreamAhead_{};
+    std::optional<rf::CullingFrustum> cityStreamGuard_;
     float cityStreamDelay_{};
     bool cityViewNeedsPrime_{};
     std::array<std::unique_ptr<WorldArt>,unsigned(WorkshopRoom::Count)> workshopRooms_;
@@ -114,16 +127,31 @@ private:
     struct WorldTextureDemand {
         int edge{};
         float distance{};
-        int coreEdge{}, residentEdge{};
+        int prefetchEdge{};
+        float prefetchDistance{};
+        int residentEdge{};
         uint64_t inspectedFrame{};
+        int lastPreviewEdge{};
+        uint64_t lastPreviewFrame{};
     };
     uint64_t worldTextureFrame_{};
     std::vector<WorldTextureDemand> worldTextureDemands_;
     std::vector<gfx::TextureId> pendingWorldTextures_;
+    struct CityTextureScan {
+        struct Cursor {
+            std::vector<unsigned> pending;
+            std::size_t nextRoot{};
+            unsigned nextBatch{}, endBatch{};
+        };
+        std::array<Cursor,3> bands;
+        const WorldArt* world{};
+        V3 position{}, direction{};
+    } cityTextureScan_;
     struct RoadReadAhead {
+        static constexpr std::size_t sampleCount=8;
         struct MeshRequest { unsigned batch; float arrival; };
-        std::array<V3,6> points{};
-        std::array<MeshRequest,40> meshes{};
+        std::array<V3,sampleCount> points{};
+        std::array<MeshRequest,48> meshes{};
         V3 heading{};
         float speed{}, delay{};
         uint64_t routeRevision{};

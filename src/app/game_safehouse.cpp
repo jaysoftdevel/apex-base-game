@@ -37,12 +37,11 @@ void Game::departSafehouse(bool useSelectedCar) {
         audio_.resetListener();
     } else {
         const auto launch=std::pair{activeWorkshop_->stall(),activeWorkshop_->outward};
-        menu_.driveInGarage=false;
-        activeWorkshop_=nullptr;
         if (menu_.careerMode) {
-            career_.select(model);
+            auto selected=career_;
+            selected.select(model);
+            startCareerWorld(launch,std::nullopt,std::move(selected));
             careerPosition_=launch;
-            startCareerWorld(launch);
             saveCareer();
         } else {
             menu_.model=model;
@@ -51,6 +50,8 @@ void Game::departSafehouse(bool useSelectedCar) {
             startOpenWorld();
             savePrefs();
         }
+        menu_.driveInGarage=false;
+        activeWorkshop_=nullptr;
     }
     saveSession(false);
 }

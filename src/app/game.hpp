@@ -12,6 +12,8 @@
 #include <jsd/timing.hpp>
 #include <random>
 
+namespace relay::career_intro { class Film; }
+
 namespace relay::app {
 
 using Clock=std::chrono::steady_clock;
@@ -50,6 +52,7 @@ public:
 private:
     void show(Screen next);
     void setMap(bool open);
+    bool routeAvailable(const Waypoint&) const;
     void fastTravelToEvent(Venue);
     void act(Choice);
     void goBack();
@@ -79,6 +82,8 @@ private:
     void startRace(Venue,CarClass,Tune,bool tournament,bool freeDrive=false,bool worldEvent=false,
         std::optional<RaceRules> rules=std::nullopt);
     void startOpenWorld(std::optional<Venue> after=std::nullopt);
+    std::pair<V3,V3> openWorldSpawn(std::optional<Venue> after) const;
+    std::unique_ptr<Race> prepareOpenWorldRace(CarClass,Tune,const std::pair<V3,V3>& spawn);
     void saveOpenPosition();
     void beginDriving(Venue,CarClass,Tune);
     void enterGarage(const GarageSite&);
@@ -90,12 +95,18 @@ private:
     void selectDealerCar();
     CarClass showroomCar() const { return showroomCars_.at(showroomSelection_); }
     void enterCareer();
+    void chooseCareerCharacter();
+    void beginCareerIntro();
+    void finishCareerIntro();
+    void archiveCareer() const;
     enum class StartMode { Career, City, Championship };
     void chooseDifficulty(StartMode);
     StartMode startMode_=StartMode::Career;
     void careerHub(bool leave=false);
-    void startCareerWorld(std::optional<std::pair<V3,V3>> spawn=std::nullopt, std::optional<Facility> destination=std::nullopt);
+    void startCareerWorld(std::optional<std::pair<V3,V3>> spawn=std::nullopt,
+        std::optional<Facility> destination=std::nullopt,std::optional<Career> pending=std::nullopt);
     void chooseCareerEvent(std::optional<Venue> venue=std::nullopt);
+    void cycleCareerEvent(int direction);
     void startCareerRace();
     void recordCareerCar();
     void refuel(const FuelSite&);
@@ -123,8 +134,10 @@ private:
     void loadSession(bool manual);
     void savePrefs() const;
     void saveSeries();
-    void prepareCity(std::optional<V3> start={},const Race* race=nullptr);
+    void prepareCity(std::optional<V3> start={},const Race* race=nullptr,float radius=130.f);
+    void startCityPreload(V3 origin);
     void preloadMenuCity();
+    void cancelLoading();
     rf::Platform& platform_;
     gfx::Renderer& renderer_;
     const std::filesystem::path persistence_;
@@ -144,6 +157,9 @@ private:
     std::array<WorkshopProgress,carCount> workshop_{};
     std::array<BodyProgress,carCount> body_{};
     Career career_;
+    std::optional<CareerCharacter> pendingCareerCharacter_;
+    std::unique_ptr<career_intro::Film> careerIntro_;
+    float careerIntroSeconds_{};
     Facility showroom_=Facility::MotorExchange;
     std::vector<CarClass> showroomCars_;
     unsigned showroomSelection_{};
@@ -155,7 +171,7 @@ private:
     RaceRules careerRules_{PerformanceClass::Street,DriverSkill::Skilled};
     std::optional<RaceRules> activeRules_;
     Screen eventReturn_=Screen::Career,repairReturn_=Screen::Race,paintReturn_=Screen::Garage;
-    unsigned paintSelection_{};
+    unsigned paintSelection_{},bodyCategory_{};
     const GarageSite* activeWorkshop_{};
     const GarageSite* activeRepair_{};
     std::optional<std::pair<V3,V3>> careerPosition_;

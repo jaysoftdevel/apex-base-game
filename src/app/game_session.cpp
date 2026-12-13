@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include "legacy_vehicle_limits.hpp"
 
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -11,7 +12,26 @@
 
 namespace relay::app {
 
+namespace {
+void recoverFormerSafehouse(Race& race,const OpenWorld& world) {
+    auto& player=race.racers.front();
+    auto& car=player.vehicle;
+    constexpr V3 formerDoor{-681.042f,.7243f,444.061f};
+    constexpr V3 outward{.936329f,0.f,.351124f}, right{.351124f,0.f,-.936329f};
+    const auto offset=car.state.position-formerDoor;
+    const float across=rf::dot(offset,right),along=rf::dot(offset,outward);
+    if (std::abs(across)>8.8f || along>=0.f || along<=-18.f || std::abs(offset.y)>2.5f) return;
+    const bool parked=std::abs(across)<3.15f && along<=-4.6f && along>=-10.2f;
+    const auto& home=cityLayout().facility(Facility::Safehouse);
+    const auto arrival=parked?std::pair{home.stall(),home.outward}:
+        world.recoveryPoint(car.state.position,rf::transformVector(car.pose(1.f),{0,0,1}));
+    car.place(race.world(),arrival.first,arrival.second);
+    player.progress.relocate(race.track,car.state.position);
+}
+}
+
 void Game::refreshSaveActions() {
+    menu_.hasCareer=careerSaveReady_;
     if (persistence_.empty()) return;
     std::error_code error;
     menu_.hasManualSave=std::filesystem::is_regular_file(persistence_/"savegame.txt",error);
@@ -146,6 +166,7 @@ void Game::loadSession(bool manual) {
                 next=std::make_unique<Race>(course,car,tune,laps,grid,kind==SessionKind::City,RaceGrid::Full,ai);
             }
             next->readCheckpoint(in,static_cast<RaceCheckpoint>(version),true);
+            if (openWorld) recoverFormerSafehouse(*next,layout_);
             prepareCity(next->racers.front().vehicle.state.position,next.get());
             next->addObstacles(scene_.cityArt().obstacles);
             next->addPromenade(scene_.cityArt().promenade);
@@ -172,6 +193,13 @@ void Game::loadSession(bool manual) {
         }
         if (magic!="END_SESSION" || in>>magic)
             throw std::runtime_error("Incomplete session file");
+        auto driveVenue=course;
+        if (kind==SessionKind::CityReturn) {
+            const auto spawn=openWorldSpawn(course);
+            driveVenue=layout_.district(spawn.first);
+            next=prepareOpenWorldRace(car,tune,spawn);
+            if (returnCondition) returnCondition->apply(next->racers.front().vehicle);
+        }
         if (careerMode && !menu_.careerMode) sandboxSetup_={menu_.model,menu_.tune};
         if (profile) {
             career_=std::move(*profile);
@@ -192,18 +220,23 @@ void Game::loadSession(bool manual) {
         lightsOn_=lights;
         navigation_.clear();
         race_=std::move(next);
-        if (race_) {
+        if (kind==SessionKind::CityReturn) {
+            openCondition_[unsigned(car)]=returnCondition;
+            menu_.tournamentRace=menu_.worldReturn=false;
+            beginDriving(driveVenue,car,tune);
+        } else if (race_) {
             activeRules_=rules;
             activeEvent_=event;
             if (careerMode && rules) careerRules_=*rules;
-            const auto style=race_->racers.front().vehicle.bodyStyle;
+            const auto style=careerMode && career_.active()==car?career_.car().body.installed:
+                race_->racers.front().vehicle.bodyStyle;
             beginDriving(course,car,tune);
             race_->racers.front().vehicle.bodyStyle=style;
-            if (target>=0) navigation_.select(cityLayout(),race_->racers.front().vehicle.state.position,
-                layout_.waypoints()[unsigned(target)]);
-        } else if (kind==SessionKind::CityReturn) {
-            openCondition_[unsigned(car)]=returnCondition;
-            startOpenWorld(course);
+            if (target>=0) {
+                const auto& destination=layout_.waypoints()[unsigned(target)];
+                if (routeAvailable(destination))
+                    navigation_.select(cityLayout(),race_->racers.front().vehicle.state.position,destination);
+            }
         } else if (kind==SessionKind::Career) {
             careerHub();
         } else {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "race.hpp"
+#include "career_workshops.hpp"
 
 #include "scene.hpp"
 #include "race_records.hpp"
@@ -10,8 +11,10 @@
 
 namespace relay {
 struct BenchmarkReadout;
+enum class CareerCharacter : unsigned char;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics, GraphicsTest,
     Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
+    CareerRoster, CareerIntro, CareerProgress,
 #ifndef NDEBUG
     DebugWeather
 #endif
@@ -25,7 +28,7 @@ enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, Title
     TitleLoad, TitleCareer, TitleBenchmark, TitleExit };
 enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsFps, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
-enum PaintRow { PaintSelect, PaintApply, PaintBack };
+enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
 #ifndef NDEBUG
 constexpr int PauseWorldConditions=10;
@@ -38,7 +41,7 @@ struct MenuState {
     bool fullscreen=true, vsync=true, showFps=true, tournamentRace{}, worldReturn{}, audioAvailable=true;
     bool driveInGarage{};
     bool careerMode{},developmentGarage{};
-    bool canContinue{},hasManualSave{};
+    bool canContinue{},hasManualSave{},hasCareer{};
     bool radioOn=true,radioAvailable=true,radioMuted{};
     DriverSkill difficulty=DriverSkill::Skilled;
     RacePayout payout{};
@@ -87,7 +90,7 @@ struct MapView {
     V3 center{};
     float zoom=1.f;
     int listOffset{};
-    bool ready{},matchingEventsOnly{};
+    bool ready{};
 };
 
 class Interface {
@@ -95,24 +98,31 @@ public:
     Interface(gfx::Renderer&,const std::filesystem::path& assets);
     ~Interface();
     Choice menu(Screen,const MenuState&,const Championship&,const Race*,const UiInput&,int& focus,
-        const EventLeaderboard* records=nullptr,const RecordedRun* result=nullptr,std::string_view recordsStatus={});
-    static TuningDisplay tuningInput(const MenuState&,const WorkshopProgress&,const UiInput&,TuningState&,bool rotating);
-    void tuning(const MenuState&,const WorkshopProgress&,const TuningDisplay&,const UiInput&);
+        const EventLeaderboard* records=nullptr,const RecordedRun* result=nullptr,std::string_view recordsStatus={},
+        const BodyStyle& look={},const GarageSite* site=nullptr);
+    static TuningDisplay tuningInput(const MenuState&,const WorkshopProgress&,const UiInput&,TuningState&,bool rotating,
+        unsigned level=20,const WorkshopAccess& access={});
+    void tuning(const MenuState&,const WorkshopProgress&,const TuningDisplay&,const UiInput&,unsigned level=20,
+        const WorkshopAccess& access={},const BodyStyle& look={});
     Choice graphicsMenu(const MenuState&,const UiInput&,int& focus);
 #ifndef NDEBUG
     Choice debugWeatherMenu(const WorldWeather&,const UiInput&,int& focus);
 #endif
     Choice dealer(const GarageSite&,CarClass,const Tune&,const Career*,unsigned index,unsigned count,
-                  std::string_view status,const UiInput&,int& focus);
+                  std::string_view status,const UiInput&,int& focus,const BodyStyle& look={});
     Choice safehouse(CarClass,const Tune&,bool career,bool active,bool disabled,unsigned index,unsigned count,
-                     std::string_view status,const UiInput&,int& focus);
+                     std::string_view status,const UiInput&,int& focus,const BodyStyle& look={});
     void graphicsTest(std::string_view condition,float progress);
     void openingTitles(float seconds,float reveal,float fade,bool showSkip);
     void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);
+    Choice careerRoster(const UiInput&,int& focus);
+    void careerIntroCaption(CareerCharacter,float seconds);
     Choice career(const Career&,std::string_view status,const UiInput&,int& focus);
+    Choice careerProgress(const Career&,const UiInput&,int& focus);
     Choice repairs(CarClass,const OwnedCar&,const Career*,bool towing,std::string_view location,std::string_view status,
         const UiInput&,int& focus);
-    Choice paintShop(const MenuState&,unsigned installed,unsigned preview,const UiInput&,int& focus);
+    Choice paintShop(const MenuState&,const BodyProgress&,unsigned category,unsigned preview,const UiInput&,int& focus,
+        unsigned level,const WorkshopAccess& access={});
     Choice careerEvent(const Career&,const Track&,RaceRules,std::string_view status,const UiInput&,int& focus);
     void fps(double framesPerSecond,bool racing);
     void screenshotToast(float opacity);
@@ -120,10 +130,10 @@ public:
     void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,const WeatherFrame&);
     void setUnits(UnitSystem units) { units_=units; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
-                      const UiInput&,int& focus,MapView&,const WorldArt&,PerformanceClass carClass);
-    void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,PerformanceClass carClass,std::string_view message={},
+                      const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr);
+    void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,unsigned carClass,std::string_view message={},
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
-                 float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f,bool matchingEventsOnly=false);
+                 float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);
 private:
     enum Face { Regular, Display, Mono };
     struct Glyph {
@@ -149,7 +159,7 @@ private:
     void header(std::string_view eyebrow,std::string_view heading);
     void standings(const Championship&,float x,float y,float width);
     void recordSummary(Rect,const EventLeaderboard*,const RecordedRun* result=nullptr);
-    Choice titleMenu(const MenuState&,const UiInput&,int& focus);
+    Choice titleMenu(const MenuState&,const UiInput&,int& focus,const BodyStyle& look);
     void footer(std::string_view);
     gfx::Renderer& renderer_;
     std::array<Font,3> fonts_{};

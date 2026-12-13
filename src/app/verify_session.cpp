@@ -1,9 +1,12 @@
 #include "game.hpp"
+#include "loading_screen.hpp"
 #include "performance_trace.hpp"
+#include "scene/career_intro.hpp"
 #include "scene/view_bounds.hpp"
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <jsd/assets.hpp>
 #include <jsd/project.hpp>
 #include <sstream>
 #include <vector>
@@ -19,6 +22,12 @@ void Game::verifySession() {
     require(menu_.model==selected,"The default model was not the Daybreak 20");
     constexpr auto chargerIndex=unsigned(UpgradePart::Supercharger);
     Controls mouse(platform_);
+    const auto loadKey=[&](int scancode) {
+        SDL_Event key{};
+        key.key.type=vl::sdl::keyDown;
+        key.key.keysym.scancode=scancode;
+        require(SDL_PushEvent(&key)==1,"Could not submit a loading screen key");
+    };
     SDL_Event wheel{};
     wheel.wheel.type=vl::sdl::mouseWheel;
     wheel.wheel.y=2;
@@ -133,23 +142,99 @@ void Game::verifySession() {
     goBack();
     act({TitleOpenWorld});
     require(screen_==Screen::Difficulty,"Open World did not show difficulty selection");
+    {
+        LoadingScreen loading(platform_);
+        loadKey(vl::sdl::key::esc);
+        loadKey(vl::sdl::key::enter);
+        loading.begin("Starting Apex Relay");
+        const auto queued=mouse.poll(canOrbit(),false,false);
+        require(loading.skipRequested() && queued.ui.accept && !queued.ui.back,
+            "Startup did not remember Escape without consuming the opening skip key");
+        loadingScreen_=&loading;
+        loadKey(vl::sdl::key::esc);
+        Input start;
+        start.ui.accept=true;
+        require(frame(1./60.,start) && screen_==Screen::Title && !race_ &&
+            !menu_.canContinue && menu_.status=="Loading cancelled",
+            "Escape did not leave the loading screen and restore the main menu");
+        require(!mouse.poll(canOrbit(),false,false).ui.back,"Loading Escape leaked into the menu");
+        loadingScreen_=nullptr;
+    }
+    act({TitleOpenWorld});
     act({int(DriverSkill::Expert)});
     require(screen_==Screen::Race && race_->openWorld() && race_->racers.front().vehicle.model==selected,
         "Open World did not start with the Daybreak 20");
+    {
+        Input capture;
+        capture.screenshot=true;
+        render(1.f/60.f,capture,false);
+        const auto files=std::filesystem::directory_iterator(persistence_/"screenshots");
+        require(files!=std::filesystem::directory_iterator{},"Free-drive HUD screenshot was missing");
+        const auto clean=jsd::loadImage(files->path());
+        const auto withHud=renderer_.captureRgba();
+        require(clean.width==withHud.width && clean.height==withHud.height,"Free-drive HUD capture changed size");
+        const auto clearCorner=[&](int left,int right) {
+            const int x0=left*clean.width/1280,x1=right*clean.width/1280;
+            const int y0=29*clean.height/720,y1=90*clean.height/720;
+            unsigned affected=0;
+            for (int y=y0;y<y1;++y) for (int x=x0;x<x1;++x) {
+                const auto pixel=(std::size_t(y)*clean.width+x)*4u;
+                for (unsigned channel=0;channel<3;++channel) {
+                    if (std::abs(int(clean.rgba[pixel+channel])-int(withHud.rgba[pixel+channel]))<=12) continue;
+                    ++affected;
+                    break;
+                }
+            }
+            return affected*50u<=unsigned((x1-x0)*(y1-y0));
+        };
+        require(clearCorner(38,297) && clearCorner(1011,1243),"Free-drive HUD covers the cleared top corners");
+        screenshotToastTime_=0.f;
+        std::cout<<"Free-drive HUD corners are clear\n";
+    }
     {
         const auto& home=cityLayout().facility(Facility::Safehouse);
         const auto& street=cityLayout().streets()[home.approach.street];
         auto& current=race_->racers.front().vehicle;
         const auto original=current.state.position;
         const auto originalHeading=rf::transformVector(current.pose(1.f),{0,0,1});
-        require(std::ranges::any_of(layout_.waypoints(),[&](const Waypoint& pin) {
+        const auto& places=layout_.waypoints();
+        require(std::ranges::any_of(places,[&](const Waypoint& pin) {
             return pin.facility==Facility::Safehouse && rf::distance(pin.position,home.stall())<.05f;
         }),"The safehouse does not have a map destination");
+        const auto savedMapView=mapView_;
+        const auto routedHome=[&] {
+            return navigation_.target() && navigation_.target()->facility==Facility::Safehouse &&
+                rf::distance(navigation_.target()->position,home.stall())<.05f;
+        };
+        setMap(true);
+        Input mapEnter;
+        mapEnter.ui.accept=true;
+        render(1.f/60.f,mapEnter,false);
+        require(routedHome(),"The map did not focus and route to the safehouse by default");
+        mapEnter.ui.navigate=1;
+        render(1.f/60.f,mapEnter,false);
+        require(mapFocus_==0 && navigation_.target() && navigation_.target()->facility==places.front().facility,
+            "The destination after the safehouse did not keep its original waypoint ID and order");
+        setMap(false);
+        setMap(true);
+        require(mapFocus_==0,"Reopening the map lost the selected destination");
+        Input scroll;
+        scroll.ui={.x=955.f,.y=213.f,.mapZoom=-8,.zoomAtCursor=true};
+        render(1.f/60.f,scroll,false);
+        require(mapView_.listOffset>0,"The safehouse map fixture did not scroll the unlocked destinations");
+        Input clickHome;
+        clickHome.ui={.x=955.f,.y=182.f,.click=true};
+        render(1.f/60.f,clickHome,false);
+        require(routedHome() && mapView_.listOffset>0,
+            "The first map row stopped routing to the safehouse while the list was filtered and scrolled");
+        setMap(false);
+        navigation_.clear();
+        mapView_=savedMapView;
         const auto ray=[&](float x) {
             return race_->world().rayCast(home.at(x,home.apron)+V3{0,.82f,0},
                 home.at(x,-10.f)+V3{0,.82f,0},{current.body,false});
         };
-        require(!ray(0.f) && ray(GarageSite::doorHalfWidth+.8f),
+        require(!ray(0.f) && ray(home.entranceHalfWidth()+.55f),
             "The safehouse entrance does not match its collision geometry");
         const auto parkingApproach=home.at(0.f,home.apron+1.9f);
         current.place(race_->world(),{parkingApproach.x,cityLayout().streetElevation(street,home.approach.along,
@@ -190,6 +275,36 @@ void Game::verifySession() {
         restored.place(race_->world(),{original.x,cityLayout().elevation(original.x,original.z),original.z},originalHeading);
         race_->racers.front().progress.relocate(race_->track,restored.state.position);
         std::cout<<"Private garage driving access, showroom and stored car swap verified\n";
+    }
+    {
+        auto& car=race_->racers.front().vehicle;
+        const float savedNitrous=car.nitrousKg;
+        auto withoutKit=activeTune_;
+        withoutKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Factory;
+        const auto hoodFov=[&] {
+            const auto view=scene_.race(*race_,effects_,CameraView::Hood,1.f,.10f,{});
+            renderer_.end();
+            return view.fovDegrees;
+        };
+        scene_.cameraCut();
+        car.applyTune(withoutKit);
+        const float ordinary=hoodFov();
+        car.overdrive=car.nitrousFlow=1.f;
+        require(std::abs(hoodFov()-ordinary)<.001f && !renderer_.statistics().speedEffectsApplied,
+            "An unequipped car rendered nitrous zoom or effects");
+        auto withKit=withoutKit;
+        withKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
+        car.applyTune(withKit);
+        car.nitrousFlow=1.f;
+        require(hoodFov()+3.f<ordinary && renderer_.statistics().speedEffectsApplied,
+            "An equipped car missed the nitrous zoom or effects");
+        car.applyTune(withoutKit);
+        require(std::abs(hoodFov()-ordinary)<.001f && !renderer_.statistics().speedEffectsApplied,
+            "Removing nitrous left old zoom or effects active");
+        car.applyTune(activeTune_);
+        car.nitrousKg=savedNitrous;
+        scene_.cameraCut();
+        std::cout<<"NOS camera fitment, active zoom and equipment removal verified\n";
     }
     {
         const auto& art=scene_.cityArt();
@@ -327,6 +442,17 @@ void Game::verifySession() {
     require(menu_.hasManualSave,"Save Game did not create its slot");
     act({9});
     require(screen_==Screen::Title && menu_.canContinue,"Pause did not save and return to the title");
+    {
+        LoadingScreen loading(platform_);
+        loadingScreen_=&loading;
+        loadKey(vl::sdl::key::esc);
+        Input resume;
+        resume.ui.accept=true;
+        require(frame(1./60.,resume) && screen_==Screen::Title && !race_ && menu_.canContinue &&
+            menu_.hasManualSave && menu_.status=="Loading cancelled",
+            "Cancelling Continue changed the saved session");
+        loadingScreen_=nullptr;
+    }
     act({0});
     require(screen_==Screen::Race && race_->openWorld() && menu_.difficulty==DriverSkill::Expert &&
         race_->racers.front().vehicle.model==selected &&
@@ -343,12 +469,12 @@ void Game::verifySession() {
 
     Input enter;
     enter.ui.accept=true;
-    const auto& restricted=layout_.event(Venue::ExchangeCircuit);
+    const auto& restricted=layout_.event(Venue::MeridianCircuit);
     race_->racers.front().vehicle.place(race_->world(),restricted.position,restricted.forward);
     tick(1.f/60.f,enter);
-    require(race_->openWorld() && menu_.status.starts_with("Eligible classes "),
+    require(screen_==Screen::Race && race_->openWorld(),
         "An upgraded car entered an event outside its class");
-    const auto& start=layout_.event(Venue::MeridianCircuit);
+    const auto& start=layout_.event(Venue::Westbank);
     race_->racers.front().vehicle.place(race_->world(),start.position,start.forward);
     tick(1.f/60.f,enter);
     require(!race_->openWorld() && race_->racers.size()==fieldSize && menu_.worldReturn,
@@ -389,18 +515,83 @@ void Game::verifySession() {
     goBack();
     goBack();
     act({TitleCareer});
-    require(screen_==Screen::Difficulty,"Career did not require a difficulty");
+    require(screen_==Screen::CareerRoster && !careerSaveReady_,"A new career skipped its character selection");
+    constexpr auto character=CareerCharacter::NadiaChen;
+    act({int(character)});
+    require(screen_==Screen::Difficulty && !careerSaveReady_,"Selecting a character created a career before confirmation");
+    const auto normalGrade=renderer_.settings().requested;
     act({int(DriverSkill::Rookie)});
+    require(screen_==Screen::CareerIntro && !careerSaveReady_,"A new career skipped the animated introduction");
+    for (const float beat:{1.8f,12.5f,23.2f,26.4f,29.8f}) {
+        careerIntroSeconds_=beat;
+        render(1.f/60.f,{},false);
+        renderer_.check();
+        renderer_.validateFrame();
+    }
+    Input skipIntro;
+    skipIntro.ui.accept=true;
+    require(frame(1./60.,skipIntro) && screen_==Screen::Safehouse && career_.character()==character &&
+        career_.active()==careerStarterCar && career_.level()==1u && career_.garage().size()==1u && career_.funds()==2000u,
+        "The introduction failed to start the chosen driver in the rural garage with the Gritline 16");
+    const auto restoredGrade=renderer_.settings().requested;
+    require(restoredGrade.toneMapper==normalGrade.toneMapper && restoredGrade.depthOfField==normalGrade.depthOfField &&
+        restoredGrade.motionBlur==normalGrade.motionBlur && restoredGrade.exposureCompensation==normalGrade.exposureCompensation,
+        "The cinematic grade leaked into normal gameplay");
+    const auto morning=weather_.sample();
+    require(std::abs(morning.hours-(6.f+34.f/60.f))<.001f && morning.seconds==0.,
+        "The new career clock did not continue from the garage scene");
+    act({SafehouseDrive});
+    {
+        const auto initial=career_;
+        const auto& sites=cityLayout().garages();
+        const auto atBranch=[&](WorkshopBranch branch) -> const GarageSite& {
+            const auto found=std::ranges::find_if(sites,[&](const GarageSite& garage) {
+                return garage.workshopBranch()==branch;
+            });
+            require(found!=sites.end(),"Career workshop fixture missing");
+            return *found;
+        };
+        enterGarage(atBranch(WorkshopBranch::Glasshouse));
+        require(screen_==Screen::Race && !menu_.driveInGarage,"Level 1 entered a specialist site");
+        enterGarage(atBranch(WorkshopBranch::VineFarm));
+        require(screen_==Screen::Garage && menu_.driveInGarage,"A starter could not enter an independent garage");
+        act({GarageTuning});
+        const auto brakes=unsigned(UpgradePart::Brakes);
+        const unsigned cost=workshopPrice(careerStarterCar,UpgradePart::Brakes,UpgradeTier::Street);
+        act({int(brakes),1,int(UpgradeTier::Racing)});
+        require(career_.funds()==2000u && menu_.tune.parts[brakes]==UpgradeTier::Factory,
+            "An independent shop fitted specialist hardware");
+        act({int(brakes),1,int(UpgradeTier::Street)});
+        require(career_.funds()==2000u-cost && menu_.tune.parts[brakes]==UpgradeTier::Street &&
+            careerCarRating(careerStarterCar,menu_.tune).score>careerCarRating(careerStarterCar).score,
+            "Fitting an affordable kit did not charge cash and raise the score");
+        goBack();
+        goBack();
+        chooseCareerEvent(Venue::GlassportEndurance);
+        require(screen_==Screen::Race && !routeAvailable(layout_.facilityWaypoint(atBranch(WorkshopBranch::Glasshouse))) &&
+            routeAvailable(layout_.facilityWaypoint(atBranch(WorkshopBranch::VineFarm))),
+            "The career exposed a locked race or a specialist garage at level 1");
+        chooseCareerEvent();
+        require(screen_==Screen::CareerEvent,"The starter has no unlocked events");
+        for (unsigned index=0;index<venueCount;++index) {
+            act({0,1});
+            require(raceUnlocked(menu_.venue,careerCarRating(career_.active(),career_.car().tune).raceClass,career_.level()),
+                "Career event browsing stopped on a locked race");
+        }
+        goBack();
+        career_=initial;
+        std::cout<<"Career workshop grade, cash, score and numbered race gates verified\n";
+    }
     {
         const auto& home=cityLayout().facility(Facility::Safehouse);
         const auto initialCareer=career_;
         const auto secondCar=playableCars[1];
         for (unsigned win=0;win<512 && career_.funds()<carPrice(secondCar);++win)
-            career_.finish(Venue::MeridianCircuit,{PerformanceClass::Street,DriverSkill::Rookie},0);
+            career_.finish(Venue::Westbank,{PerformanceClass::Street,DriverSkill::Rookie},0);
         require(career_.purchase(secondCar),"Could not prepare a second career safehouse car");
         career_.car().tune.power=1u;
         career_.car().body.installed.paint=2u;
-        career_.select(selected);
+        career_.select(careerStarterCar);
         startCareerWorld(std::pair{home.stall(),home.outward});
         race_->racers.front().vehicle.damage.body=.26f;
         tick(0.f,enter);
@@ -411,8 +602,9 @@ void Game::verifySession() {
         const auto persisted=Career::load(persistence_/"career.txt");
         require(screen_==Screen::Race && activeModel_==secondCar && activeTune_.power==1u &&
             race_->racers.front().vehicle.bodyStyle.paint==2u && home.parked(race_->racers.front().vehicle.state.position) &&
-            persisted && persisted->active()==secondCar && persisted->owned(selected) &&
-            std::abs(persisted->owned(selected)->wear.body-.26f)<1e-5f,
+            persisted && persisted->active()==secondCar && persisted->owned(careerStarterCar) &&
+            persisted->character()==character && persisted->experience()==career_.experience() &&
+            std::abs(persisted->owned(careerStarterCar)->wear.body-.26f)<1e-5f,
             "The safehouse did not persist the parked car or restore the cars' saved configurations");
         career_=initialCareer;
         careerHub();

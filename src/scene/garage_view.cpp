@@ -13,23 +13,24 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
     const auto& effective=renderer_.settings().effective;
     if (effective.depthOfField==gfx::Quality::Off) return;
     const auto index=unsigned(shot);
-    const float subject=std::array{8.2f,6.85f,5.55f,24.f,6.15f,21.f}[index];
+    const float subject=std::array{8.2f,6.85f,5.55f,34.f,6.15f,32.f}[index];
     gfx::CameraOptics lens;
     lens.sensorHeightMetres=shot==Shot::Garage?.042f:.036f;
     lens.focalLengthMetres=lens.sensorHeightMetres/(2.f*std::tan(camera.fovDegrees*rf::pi/360.f));
-    const float fNumber=std::array{3.4f,9.6f,10.4f,13.f,5.5f,18.f}[index];
+    const float fNumber=std::array{3.8f,11.0f,10.5f,16.0f,5.2f,18.0f}[index];
     lens.fNumber=rf::clamp(fNumber*.55f/effective.aperture,1.35f,22.f);
     lens.shutterSeconds=std::max(1.f/8000.f,effective.motionBlurStrength/60.f);
+    const float closeFocus=std::max(camera.nearPlane*2.f,lens.focalLengthMetres+.01f);
     if (effective.autoFocus) {
-        const float target=subjectDistance>.20f?std::max(camera.nearPlane*2.f,subjectDistance):subject;
+        const float target=std::max(closeFocus,subjectDistance>.20f?subjectDistance:subject);
         if (focusDistance_<=0.f) focusDistance_=target;
-        else if (std::abs(focusDistance_-target)>std::max(.016f,target*.003f)) {
-            const float difference=std::abs(1.f/focusDistance_-1.f/target);
-            const float rate=effective.focusAdaptation*(1.f+1.2f*rf::clamp(difference*3.4f));
-            const float weight=1.f-std::exp(-std::clamp(dt,0.f,.20f)*rate);
-            focusDistance_=1.f/rf::mix(1.f/focusDistance_,1.f/target,weight);
-        }
-        lens.focusDistanceMetres=focusDistance_;
+        const float currentPower=1.f/std::max(closeFocus,focusDistance_),targetPower=1.f/target;
+        const float difference=std::abs(currentPower-targetPower)/std::max(currentPower,targetPower);
+        const float pull=effective.focusAdaptation*(1.f+.70f*difference);
+        focusDistance_=1.f/rf::mix(currentPower,targetPower,rf::dampingWeight(pull,std::clamp(dt,0.f,.20f)));
+        lens.focusDistanceMetres=std::max(closeFocus,focusDistance_);
+    } else {
+        lens.focusDistanceMetres=std::max(closeFocus,effective.focusDistance);
     }
     camera.optics=lens;
 }
@@ -96,6 +97,24 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
         }
     }
     if (title || centered) (title?titleFraming_:garageFraming_).apply(input,eye,target);
+    if (site && site->workshopBranch()!=WorkshopBranch::Count) {
+        // Keep the entire view ray inside the walls while preserving the pan target.
+        // Shorter two-bay shops permit less pull-back than the large tuning halls.
+        const auto bounds=workshopCameraBounds(*site);
+        target.y=std::clamp(target.y,bounds.minimum.y+.08f,bounds.maximum.y-.10f);
+        eye.y=std::max(eye.y,bounds.minimum.y);
+        const auto travel=eye-target;
+        const auto limit=[](float delta,float origin,float lo,float hi) {
+            if (delta>.001f) return (hi-origin)/delta;
+            if (delta<-.001f) return (lo-origin)/delta;
+            return 1.f;
+        };
+        const float fraction=std::min({1.f,
+            limit(travel.x,target.x,bounds.minimum.x,bounds.maximum.x),
+            limit(travel.y,target.y,bounds.minimum.y,bounds.maximum.y),
+            limit(travel.z,target.z,bounds.minimum.z,bounds.maximum.z)});
+        eye=target+travel*fraction;
+    }
     eye.y=std::max(eye.y,garageCameraMinimum);
     gfx::Camera camera{eye,rf::normalized(target-eye),showroom?41.5f:centered?38.5f:title?35.3f:33.8f,.055f,std::nullopt};
     applyLens(camera,Shot::Garage,dt,rf::dot(pivot-eye,camera.direction));
@@ -153,6 +172,7 @@ void Scene::previewGarage(const gfx::Camera& shot,V3 target,float time,float dt,
     environment.atmosphere.time=time;
     environment.deltaSeconds=dt;
     environment.bloomScale=.66f;
+    environment.motionBlurScale=0.f;
     VehicleLook look{carSpec(model).color};
     look.headlight=headlights;
     drawGarageVehicle(*room,camera,environment,{0,.80f,0},model,look,0.f);

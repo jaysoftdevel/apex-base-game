@@ -21,6 +21,7 @@ void Game::show(Screen next) {
 
 void Game::openPaintShop(Screen returnTo) {
     paintReturn_=returnTo;
+    bodyCategory_=0;
     paintSelection_=bodyPartsForCar().installed.paint;
     menu_.status.clear();
     show(Screen::PaintShop);
@@ -54,6 +55,9 @@ void Game::goBack() {
         break;
     case Screen::Safehouse: departSafehouse(false); break;
     case Screen::Career: careerHub(true); break;
+    case Screen::CareerRoster: pendingCareerCharacter_.reset(); show(Screen::Title); break;
+    case Screen::CareerIntro: finishCareerIntro(); break;
+    case Screen::CareerProgress: show(Screen::Career); break;
     case Screen::CareerEvent: show(eventReturn_); break;
     case Screen::Repair: show(repairReturn_); break;
     case Screen::Dealer: show(Screen::Race); break;
@@ -63,7 +67,11 @@ void Game::goBack() {
         else if (menu_.worldReturn) startOpenWorld(activeVenue_);
         else show(Screen::Title);
         break;
-    case Screen::Difficulty: case Screen::Tournament: show(Screen::Title); break;
+    case Screen::Difficulty:
+        if (startMode_==StartMode::Career && pendingCareerCharacter_) chooseCareerCharacter();
+        else show(Screen::Title);
+        break;
+    case Screen::Tournament: show(Screen::Title); break;
     }
 }
 void Game::act(Choice choice) {
@@ -82,7 +90,10 @@ void Game::act(Choice choice) {
         if (row==TitleSettings) { subReturn_=Screen::Title; show(Screen::Settings); }
         if (row==TitleControls) { subReturn_=Screen::Title; show(Screen::Controls); }
         if (row==TitleLoad) loadSession(true);
-        if (row==TitleCareer) chooseDifficulty(StartMode::Career);
+        if (row==TitleCareer) {
+            if (careerSaveReady_) chooseDifficulty(StartMode::Career);
+            else chooseCareerCharacter();
+        }
         if (row==TitleBenchmark) startBenchmarkSuite();
         if (row==TitleExit) quit_=true;
         break;
@@ -98,6 +109,14 @@ void Game::act(Choice choice) {
             break;
         }
         break;
+    case Screen::CareerRoster:
+        if (unsigned(row)<careerCharacterCount) {
+            pendingCareerCharacter_=CareerCharacter(row);
+            chooseDifficulty(StartMode::Career);
+        }
+        break;
+    case Screen::CareerIntro: break;
+    case Screen::CareerProgress: show(Screen::Career); break;
     case Screen::Career:
         if (row==0) startCareerWorld();
         if (row==1) chooseCareerEvent();
@@ -114,12 +133,18 @@ void Game::act(Choice choice) {
                 career_.select(owned[next]);
                 menu_.model=career_.active();
                 menu_.tune=career_.car().tune;
+                menu_.status.clear();
                 saveCareer();
             }
         }
+        if (row==5) show(Screen::CareerProgress);
+        if (row==6) {
+            careerHub(true);
+            chooseCareerCharacter();
+        }
         break;
     case Screen::CareerEvent:
-        if (row==0) menu_.venue=Venue(cycle(unsigned(menu_.venue),choice.direction,venueCount));
+        if (row==0) cycleCareerEvent(choice.direction);
 
         if (row==3) startCareerRace();
         if (row==4) goBack();
@@ -171,24 +196,50 @@ void Game::act(Choice choice) {
             tuning_={0,menu_.tune.parts.front()};
             menu_.status.clear();
             show(Screen::Tuning);
-        } else if (row==GaragePaint) openPaintShop(Screen::Garage);
+        } else if (row==GaragePaint && !menu_.careerMode) openPaintShop(Screen::Garage);
         else if (row==GarageBack) goBack();
         else savePrefs();
         break;
-    case Screen::PaintShop:
-        if (row==PaintSelect) paintSelection_=cycle(paintSelection_,choice.direction,unsigned(paintFinishes.size()));
+    case Screen::PaintShop: {
+        auto& body=bodyPartsForCar();
+        if (row==PaintCategory && menu_.careerMode) {
+            bodyCategory_=cycle(bodyCategory_,choice.direction,1u+unsigned(bodyKitParts.size()));
+            paintSelection_=bodyCategory_?body.installed[bodyKitParts[bodyCategory_-1u]]:body.installed.paint;
+            menu_.status.clear();
+            break;
+        }
+        const bool paint=bodyCategory_==0u || !menu_.careerMode;
+        const auto part=paint?BodyPart::Count:bodyKitParts[bodyCategory_-1u];
+        if (row==PaintSelect) {
+            paintSelection_=cycle(paintSelection_,choice.direction,paint?unsigned(paintFinishes.size()):bodyOptionCount);
+            menu_.status.clear();
+        }
         else if (row==PaintBack) goBack();
         else if (row==PaintApply) {
-            auto& style=bodyPartsForCar().installed;
-            if (paintSelection_==style.paint) break;
-            const auto price=paintFinishes[paintSelection_].price;
+            auto& style=body.installed;
+            if (paintSelection_==(paint?style.paint:style[part])) break;
+            const auto level=menu_.careerMode?career_.level():20u;
+            const auto kit=paint?BodyKit{paintFinishes[paintSelection_].name,{},paintUnlockLevel(paintSelection_),
+                paintFinishes[paintSelection_].price}:bodyKit(part,paintSelection_);
+            const auto access=workshopAccess(activeWorkshop_,menu_.careerMode);
+            const auto stage=paint?paintWorkshopStage(kit.level):UpgradeTier(paintSelection_);
+            if (!access.permits(level) || !access.stocks(stage)) {
+                menu_.status="Visit a higher-grade body workshop for this kit.";
+                break;
+            }
+            if (paint?level<kit.level:!body.canApply(part,paintSelection_,level)) {
+                menu_.status="Unlocks at level "+std::to_string(kit.level)+".";
+                break;
+            }
+            const auto price=!paint && body.has(part,paintSelection_)?0u:kit.price;
             if (menu_.careerMode && !career_.spend(price)) {
                 menu_.status="You need "+dollars(price)+" for this finish.";
                 break;
             }
-            style.paint=static_cast<unsigned char>(paintSelection_);
+            if (paint) style.paint=static_cast<unsigned char>(paintSelection_);
+            else body.apply(part,paintSelection_,level);
             if (menu_.driveInGarage && race_) race_->racers.front().vehicle.bodyStyle=style;
-            menu_.status=price?"Paint applied for "+dollars(price):"Factory finish restored";
+            menu_.status=price?"Fitted for "+dollars(price):paintSelection_?"Fitted from inventory":"Factory finish restored";
             if (menu_.careerMode) saveCareer();
             else {
                 menu_.shopSpend+=price;
@@ -196,18 +247,31 @@ void Game::act(Choice choice) {
             }
         }
         break;
+    }
     case Screen::Tuning:
         if (row==int(upgradePartCount)) goBack();
-        else if (row<int(upgradePartCount) && choice.tab>=0 && choice.tab<int(upgradeTiers.size())) {
+        else if (row>=0 && row<int(upgradePartCount) && choice.tab>=0 && choice.tab<int(upgradeTiers.size())) {
             const auto part=static_cast<UpgradePart>(row);
             const auto tier=static_cast<UpgradeTier>(choice.tab);
             auto& progress=performanceParts();
+            const auto level=menu_.careerMode?career_.level():20u;
+            const auto access=workshopAccess(activeWorkshop_,menu_.careerMode);
+            if (!access.permits(level) || !access.stocks(tier)) {
+                menu_.status="Visit a higher-grade performance workshop for this kit.";
+                break;
+            }
+            if (!progress.canApply(menu_.model,part,tier,level)) {
+                const auto release=workshopUnlockLevel(part,tier);
+                menu_.status=level<release?"Unlocks at level "+std::to_string(release)+".":
+                    "This kit is unavailable for the current fitment.";
+                break;
+            }
             const unsigned price=progress.has(part,tier)?0u:workshopPrice(menu_.model,part,tier);
             if (menu_.careerMode && career_.funds()<price) {
                 menu_.status="You need "+dollars(price)+" for this upgrade.";
                 break;
             }
-            if (progress.apply(menu_.model,menu_.tune,part,tier)) {
+            if (progress.apply(menu_.model,menu_.tune,part,tier,level)) {
                 menu_.status=price?"Purchased for "+dollars(price):"Fitted from inventory";
                 if (menu_.careerMode) {
                     career_.spend(price);

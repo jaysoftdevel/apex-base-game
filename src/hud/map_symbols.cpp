@@ -1,4 +1,5 @@
 #include "map_symbols.hpp"
+#include "career_access.hpp"
 
 namespace relay::hud_detail {
 
@@ -122,11 +123,12 @@ float streetWeight(const CityStreet& street,float scale) {
     return std::max(local?.82f:1.24f,2.f*street.halfWidth*scale);
 }
 
-bool mapEventVisible(Venue venue,PerformanceClass carClass,bool matchingEventsOnly) {
-    return !matchingEventsOnly || raceAllows(venue,carClass);
+bool mapWaypointVisible(const Waypoint& place,unsigned carClass,unsigned driverLevel) {
+    return !place.ramp && waypointUnlocked(place,carClass,driverLevel);
 }
-bool mapWaypointVisible(const Waypoint& place,PerformanceClass carClass,bool matchingEventsOnly) {
-    return !place.ramp && (!place.event || mapEventVisible(*place.event,carClass,matchingEventsOnly));
+std::string eventEntryLabel(Venue venue,bool careerMode) {
+    return careerMode?"DRIVER "+upper(raceEntryRequirement(venue)):
+        "ANY DRIVER LEVEL  /  "+upper(raceClasses(venue));
 }
 std::string_view mapWaypointName(const Waypoint& place) {
     if (place.ramp) return "Saved waypoint";
@@ -146,7 +148,7 @@ PlaceSign placeSign(const Waypoint& place) {
     case Facility::Tuning: return {PlaceIcon::Tuning,{1.f,.74f,.43f,1},"Performance upgrades",
         "Shop for engine, drivetrain, brakes, tires, suspension and aero upgrades."};
     case Facility::BodyWorks: return {PlaceIcon::Body,{.77f,.63f,1.f,1},"Body upgrades",
-        "Customize wheel finish, window tint and underbody lights."};
+        "Paint, wheel finishes, window tint, hoods and bumper treatments."};
     case Facility::Repair: return {PlaceIcon::Wrench,{1.f,.51f,.53f,1},"Repair shop",
         "Restore bodywork and mechanical condition. Accepts towed cars."};
     case Facility::MotorExchange: return {PlaceIcon::Key,{.55f,.80f,.85f,1},"Used cars",

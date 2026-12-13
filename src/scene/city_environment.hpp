@@ -92,7 +92,8 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.aerial={scattering?std::min(.25f,fogScale*(dryExtinction+weatherExtinction)):0.f,
         1.f,verticalScale,blend(clearAir,cloudTint,std::max(overcast,.86f*seaMist)),
         rf::mix(.77f,.52f,day)*(1.f-.26f*twilight-.12f*rain)};
-    environment.bloomScale=rf::mix(.63f,.87f,day)*(1.f-.19f*poorVisibility);
+    const float atmosphericGlow=std::max(.78f*seaMist,.64f*rain);
+    environment.bloomScale=rf::mix(.71f,.82f,day)*(1.f-.39f*atmosphericGlow);
 
     environment.atmosphere.time=float(weather.seconds);
     environment.atmosphere.enabled=atmosphere;

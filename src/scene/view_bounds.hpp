@@ -6,8 +6,11 @@
 #include <frontier/settings.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 namespace relay::scene_detail {
+
+inline constexpr float cityTextureReach=1500.f;
 
 struct ViewBounds {
     V3 origin, forward, right, up;
@@ -24,6 +27,14 @@ struct ViewBounds {
     bool sees(V3 point,V3 box,float range,float padding=0.f) const {
         const rf::VisibilityBounds bounds{point,box+V3{padding,padding,padding}};
         return bounds.distanceSquared(origin)<=range*range && frustum.intersects(bounds);
+    }
+
+    rf::CullingFrustum textureGuard(const gfx::Camera& camera,float aspect,float reach) const {
+        constexpr float guard=30.f*rf::pi/180.f;
+        const float side=std::min(std::atan(horizontal)+guard,89.5f*rf::pi/180.f);
+        auto projection=rf::perspective(camera.fovDegrees*rf::pi/180.f,aspect,camera.nearPlane,reach);
+        projection.m[0]=1.f/std::tan(side);
+        return rf::CullingFrustum(projection*rf::lookAt(origin,origin+forward));
     }
 };
 

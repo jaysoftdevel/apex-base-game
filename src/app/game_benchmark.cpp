@@ -17,10 +17,9 @@ constexpr unsigned benchmarkWarmup=9, benchmarkFrames=19;
 void Game::beginBenchmark() {
     const auto& route=layout_.track(Venue::River);
     const auto bridge=route.project(cityLayout().junctions()[foundryWestJunction].position).s;
-    prepareCity(route.at(bridge-30.f).position);
-    scene_.warmCity(route.at(bridge-30.f).position,300.f);
+    prepareCity(route.at(bridge-30.f).position,nullptr,300.f);
     benchmark_=std::make_unique<CityBenchmark>(scene_.cityArt());
-    scene_.prepareDrivingVehicles(benchmark_->race());
+    prepareCity(std::nullopt,&benchmark_->race());
     benchmarkTelemetry_.emplace(platform_);
     platform_.dimensions();
     benchmarkSize_={platform_.width,platform_.height};

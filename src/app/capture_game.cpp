@@ -525,7 +525,7 @@ void Game::capture(const std::filesystem::path& out) {
         Input raiseKit;
         raiseKit.ui={.x=1208.f,.y=151.f,.moved=true,.click=true};
         frame(1.f/60.f,raiseKit);
-        if (tuning_.tier!=UpgradeTier::Performance ||
+        if (tuning_.tier!=UpgradeTier::Street ||
             menu_.tune.parts[unsigned(UpgradePart::Nitrous)]!=UpgradeTier::Factory)
             throw std::runtime_error("The nitrous arrow did not preview the next available kit");
         captureFrame("garage-nitrous-kit");
@@ -897,7 +897,14 @@ void Game::capture(const std::filesystem::path& out) {
     show(Screen::Tournament);
     captureFrame("tournament");
     for (auto v:seriesVenues) {
-        startRace(v,productionCar,{},false);
+        Tune tune;
+        for (unsigned index=0;index<performanceClassCount;++index) {
+            tune=divisionTune(PerformanceClass(index));
+            if (raceAllows(v,careerCarRating(productionCar,tune).raceClass)) break;
+        }
+        startRace(v,productionCar,tune,false);
+        if (!race_ || race_->track.venue()!=v)
+            throw std::runtime_error("Capture car is ineligible for "+std::string(trackInfo(v).name));
         for (int i=0;i<704;++i) {
             race_->tick(1.f/120.f,{},true);
             if (i%2==0) effects_.update(*race_,race_->takeImpacts(),1.f/60.f);

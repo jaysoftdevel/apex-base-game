@@ -31,6 +31,20 @@ bool within(float value,float lower,float upper) {
 bool saneVector(V3 value,float limit) {
     return within(value.x,-limit,limit) && within(value.y,-limit,limit) && within(value.z,-limit,limit);
 }
+float highwayRestoreLift(const Vehicle& car,const jsd::BodyState& saved) {
+    // The survey can raise an existing deck by up to 1.25 m. Allow a small
+    // suspension margin without mistaking the street below for the deck.
+    constexpr float maxLift=1.45f;
+    const auto deck=cityLayout().highway().contact(saved.position,maxLift);
+    if (!deck || std::abs(rf::dot(saved.velocity,deck->normal))>1.5f) return 0.f;
+    const auto& spec=car.spec();
+    if (deck->height-(saved.position.y-spec.halfHeight)<=.15f) return 0.f;
+    const auto orientation=rf::compose({},rf::normalize(saved.rotation));
+    if (rf::transformVector(orientation,{0,1,0}).y<.94f) return 0.f;
+    const float ride=std::max(spec.halfHeight,spec.ride+car.setup.rideOffset);
+    const float lift=deck->height+ride+.025f-saved.position.y;
+    return lift<=maxLift?lift:0.f;
+}
 }
 void Race::writeCheckpoint(std::ostream& out) const {
     out<<racers.size()<<' '<<countdown_<<' '<<elapsed_<<' '<<afterPlayer_<<' '<<waterRecoveries_<<'\n';
@@ -155,6 +169,9 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
             v.damage.hoodLost=v.damage.wingLost=false;
             v.damage.scarCount=0;
         }
+        const float lift=highwayRestoreLift(v,state);
+        state.position.y+=lift;
+        p.previous.y+=lift;
         p.projection=track.project(state.position);
         v.restoreMotion(world_,state);
     }

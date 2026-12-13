@@ -115,6 +115,7 @@ add_executable(apex-relay
     src/main.cpp
     src/scene.cpp
     src/audio.cpp
+    src/career_foley.cpp
     src/music.cpp
     src/hud.cpp
     src/app/capture_game.cpp
@@ -129,6 +130,7 @@ add_executable(apex-relay
     src/app/game_frame.cpp
     src/app/game_loading.cpp
     src/app/game_menu.cpp
+    src/app/game_new_career.cpp
     src/app/game_options.cpp
     src/app/game_safehouse.cpp
     src/app/game_session.cpp
@@ -144,6 +146,8 @@ add_executable(apex-relay
     src/app/verify_city.cpp
     src/app/verify_session.cpp
     src/hud/career.cpp
+    src/hud/career_roster.cpp
+    src/hud/career_progress.cpp
     src/hud/driving.cpp
     src/hud/graphics_menus.cpp
     src/hud/map_symbols.cpp
@@ -155,6 +159,9 @@ add_executable(apex-relay
     src/hud/workshop.cpp
     src/hud/world_map.cpp
     src/scene/city_lighting.cpp
+    src/scene/career_intro.cpp
+    src/scene/career_intro_actor.cpp
+    src/scene/career_intro_set.cpp
     src/scene/city_visibility.cpp
     src/scene/driving_view.cpp
     src/scene/garage_view.cpp
@@ -202,23 +209,8 @@ set(retired_assets startup/relay-opening.film startup/relay-race-opening.film ra
     audio/v8-high.wav)
 list(TRANSFORM retired_assets PREPEND "$<TARGET_FILE_DIR:apex-relay>/assets/")
 set(relay_stage_facades)
-if(NOT CMAKE_CROSSCOMPILING)
-    # Native development launches use loose assets. Run the same BC7/BC5 cooker
-    # used by release packs once per changed source set, outside the drive loop.
-    set(facade_source "${CMAKE_CURRENT_SOURCE_DIR}/game-assets/assets/glassport/materials")
-    file(GLOB facade_inputs CONFIGURE_DEPENDS "${facade_source}/facade-hd-*.png" "${facade_source}/facade-urban-*.png")
-    set(facade_cache "${CMAKE_CURRENT_BINARY_DIR}/compiled-facades/$<CONFIG>")
-    set(facade_mips)
-    foreach(facade IN LISTS facade_inputs)
-        get_filename_component(name "${facade}" NAME_WE)
-        list(APPEND facade_mips "${facade_cache}/${name}.mip")
-    endforeach()
-    add_custom_command(OUTPUT ${facade_mips}
-        COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" cook-facades
-            --cooker "$<TARGET_FILE:jsd-cook-materials>" --out "${facade_cache}"
-        DEPENDS jsd-cook-materials ${facade_inputs} "${RELAY_PACK_TOOL}" "${RELAY_ASSET_CHECK}"
-        VERBATIM)
-    add_custom_target(relay-facades DEPENDS ${facade_mips})
+if(TARGET relay-facades)
+    get_target_property(facade_mips relay-facades RELAY_COMPILED_OUTPUTS)
     set(relay_stage_facades COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${facade_mips}
         "$<TARGET_FILE_DIR:apex-relay>/assets/glassport/materials")
 endif()

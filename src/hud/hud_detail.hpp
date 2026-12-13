@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hud.hpp"
+#include "car_rating.hpp"
 
 #include <string>
 
@@ -20,6 +21,10 @@ std::string fuelText(float litres,UnitSystem system);
 std::string upper(std::string_view text);
 std::string gearLabel(int gear);
 std::string driverName(unsigned id);
+
+inline std::string ratingLine(const CareerCarRating& rating) {
+    return "CLASS "+std::to_string(rating.raceClass)+"   /   SCORE "+std::to_string(rating.score);
+}
 
 inline bool pointsAt(const UiInput& input,float x,float y,float w,float h) {
     return input.x>=x && input.x<x+w && input.y>=y && input.y<y+h;

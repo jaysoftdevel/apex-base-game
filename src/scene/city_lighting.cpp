@@ -33,6 +33,8 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     environment.contactShadows=false;
     const auto& graphics=renderer_.settings().effective;
     camera.farPlane=std::max(camera.farPlane,buildingViewDistance(graphics.viewDistance,options_.materialDetail>=3));
+    const ViewBounds view(camera,aspect_);
+    cityStreamGuard_=view.textureGuard(camera,aspect_,cityTextureReach);
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
         options_.clouds,options_.haze);
     const bool capturesReflectionViews=!renderer_.capabilities().nativeDirect3D12;
@@ -40,7 +42,6 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     if ((capturesReflectionViews || graphics.shadows!=gfx::Quality::Off) && graphics.reflections>=gfx::Quality::Medium &&
         streetReflections(options_,graphics)==StreetReflections::Hybrid &&
         cityLayout().waterDistance(camera.position.x,camera.position.z)<78.f) {
-        const ViewBounds view(camera,aspect_);
         // The extra margin preserves the reflection through wave displacement and camera jitter.
         planarWater=std::ranges::any_of(world.planarWaterBatches,[&](unsigned index) {
             const auto& water=world.batches[index];
@@ -56,9 +57,11 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
         shadowDistance,shadowReceiverLead,planarWater,race,alpha,std::clamp(dt,0.f,.1f)};
     environment.deltaSeconds=std::min(.1f,dt);
     environment.speedEffects=speedEffects;
-    const float speedExposure=rf::mix(.32f,1.72f,smooth(7.f,81.f,roadSpeed));
+    const float speedExposure=rf::mix(.20f,1.17f,smooth(3.f,73.f,roadSpeed));
+    const float cameraExposure=rf::mix(1.f,.24f,smooth(0.f,.85f,inspect));
+    const float boostExposure=1.f-.35f*rf::clamp(speedEffects.radialBlur);
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
-        speedExposure*rf::mix(1.f,.28f,inspect):0.f;
+        speedExposure*cameraExposure*boostExposure:0.f;
     renderer_.begin(camera,environment);
     primeCityView(camera);
     drawWorld(world,camera,environment.atmosphere.time,car,&outdoor);
@@ -175,6 +178,59 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
     spill.contactShadowReach=0.f;
     spill.fogScattering=0.f;
     renderer_.light(spill);
+}
+
+void Scene::addNpcRearGlow(const NpcRearLights& rear,V3 eye,float night,float reach) {
+    // Let the lens mesh carry the near view. Integrating a small emissive core
+    // in the particle pass keeps the lamps legible after the body LOD is culled.
+    const float relative=rear.distance/185.f;
+    const float fade=smooth(7.f,52.f,rear.distance)*(1.f-smooth(reach*.74f,reach,rear.distance));
+    const float emission=night*rear.visibility*fade/(1.f+relative*relative);
+    if (emission<.003f) return;
+    const auto& art=*rear.art;
+    const auto& damage=*rear.damage;
+    for (unsigned side=0;side<2;++side) {
+        const float output=art.lampOutput(damage,side,false,rear.lod);
+        if (output<=0.f) continue;
+        const auto& lens=art.lamp(VehicleLampKind::Tail,side,rear.lod);
+        const auto surface=rf::transformPoint(rear.pose,art.deformedPoint(damage,lens.position));
+        const auto normal=rf::transformVector(rear.pose,lens.normal);
+        const float facing=smooth(.08f,.51f,rf::dot(normal,rf::normalized(eye-surface)));
+        const float strength=emission*output*facing;
+        if (strength<.003f) continue;
+        // The small offset places the core outside the lens depth on both render backends.
+        const auto point=surface+normal*.072f;
+        const float intensity=2.75f+3.90f*rear.brake;
+        const float size=std::clamp(rf::length(lens.span)*.75f,.058f,.145f);
+        lightSprites_.push_back({point,{}, {intensity,intensity*.057f,intensity*.026f,strength},
+            size,0.f,0.f,.038f,0.f,gfx::ParticleStyle::Light,{}});
+    }
+}
+
+void Scene::drawNpcRearReflection(const NpcRearLights& rear,float night,float wetness,float capacityFade) {
+    const float flux=(8.0f+24.f*rear.brake)*night*wetness*rear.visibility*capacityFade;
+    if (flux<.15f) return;
+    const auto& art=*rear.art;
+    const auto& damage=*rear.damage;
+    for (unsigned side=0;side<2;++side) {
+        const float output=art.lampOutput(damage,side,false,rear.lod);
+        if (output*flux<.15f) continue;
+        const auto& lens=art.lamp(VehicleLampKind::Tail,side,rear.lod);
+        const auto surface=art.deformedPoint(damage,lens.position);
+        const auto position=rf::transformPoint(rear.pose,surface+lens.normal*.035f);
+        const auto direction=rf::transformVector(rear.pose,{lens.normal.x*.22f,-.37f,-1.f});
+        // Use the wet roadway's own roughness and normal for the reflection. The
+        // light follows the lens over crests without placing geometry on a bridge.
+        auto spill=gfx::spotLightLumens(position,direction,flux*output,
+            rf::mix(10.f,16.f,rear.brake),.31f,.88f,{1.f,.062f,.025f,1.f});
+        spill.shadowId=vehicleLightBase+std::uint64_t(rear.index)*12u+4u+side;
+        spill.sourceRadiusMetres=lens.radius();
+        spill.sourceSpan=rf::transformVector(rear.pose,lens.span);
+        spill.sourceCrossSpan=rf::transformVector(rear.pose,lens.crossSpan);
+        spill.contactShadowReach=0.f;
+        spill.fogScattering=0.f;
+        renderer_.light(spill);
+    }
 }
 
 void Scene::drawCityWeather(const WeatherFrame& weather,V3 car,V3 ahead) {

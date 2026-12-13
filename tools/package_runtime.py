@@ -85,6 +85,10 @@ def require_cooked_facades(compiled):
             raise RuntimeError(f"The texture cooker did not produce the chain for {texture}")
 
 
+def run_material_cooker(cooker, inputs, compiled):
+    subprocess.run([str(cooker.resolve()), str(inputs), str(compiled), "--compact-facades"], check=True)
+
+
 def cook_facades(cooker, out):
     source = GAME_ASSETS / "glassport/materials"
     out.mkdir(parents=True, exist_ok=True)
@@ -94,25 +98,25 @@ def cook_facades(cooker, out):
         inputs.mkdir()
         for texture in sorted((*source.glob("facade-hd-*.png"), *source.glob("facade-urban-*.png"))):
             copy_material_input(texture, inputs / texture.name)
-        subprocess.run([str(cooker.resolve()), str(inputs), str(compiled)], check=True)
+        run_material_cooker(cooker, inputs, compiled)
         require_cooked_facades(compiled)
         for texture in compiled.iterdir():
             texture.replace(out / texture.name)
 
 
-def world_payload(cooker, work):
+def world_payload(cooker, work, compiled_facades=None):
     check_world(GAME_ASSETS)
     source = GAME_ASSETS / "glassport/materials"
     compiled = work / "materials"
-    material_input = source
-    if any((source / name).is_file() for name in LEGACY_FACADES):
-        material_input = work / "active-materials"
-        material_input.mkdir()
-        for file in source.glob("*.png"):
-            if file.name not in LEGACY_FACADES:
-                copy_material_input(file, material_input / file.name)
-    subprocess.run([str(cooker.resolve()), str(material_input), str(compiled)], check=True)
-    require_cooked_facades(compiled)
+    material_input = work / "active-materials"
+    material_input.mkdir()
+    cached = set(FACADE_TEXTURES) if compiled_facades else set()
+    for file in source.glob("*.png"):
+        if file.name not in LEGACY_FACADES and file.name not in cached:
+            copy_material_input(file, material_input / file.name)
+    run_material_cooker(cooker, material_input, compiled)
+    facade_chains = compiled_facades or compiled
+    require_cooked_facades(facade_chains)
     files = {}
     raw_materials = set()
     for relative, file in assets_in(GAME_ASSETS / "glassport"):
@@ -124,7 +128,8 @@ def world_payload(cooker, work):
                 continue
             if file.name in LEGACY_FACADES:
                 continue
-            baked = compiled / file.with_suffix(".mip").name
+            chains = facade_chains if file.name in cached else compiled
+            baked = chains / file.with_suffix(".mip").name
             if file.suffix == ".png" and baked.is_file():
                 cooked_name = Path(name).with_suffix(".mip").as_posix()
                 files[cooked_name] = baked
@@ -136,7 +141,7 @@ def world_payload(cooker, work):
     return files, raw_materials
 
 
-def pack_component(component, out, cooker=None):
+def pack_component(component, out, cooker=None, compiled_facades=None):
     out = out.absolute()
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="relay-pack-", dir=out.parent) as temp:
@@ -145,7 +150,7 @@ def pack_component(component, out, cooker=None):
         if component == "world":
             if cooker is None:
                 raise ValueError("The world pack needs the JSD material cooker.")
-            files, raw_materials = world_payload(cooker, work)
+            files, raw_materials = world_payload(cooker, work, compiled_facades)
         elif component == "vehicle":
             check_vehicles(VEHICLE_ASSETS)
             files = {name: path for name, path in assets_in(VEHICLE_ASSETS)
@@ -298,7 +303,7 @@ def stage(game, sdl, engine, packs, out, platform="", runtimes=()):
             f"Apex Relay {version}\n\n"
             f"Keep the three .pak files in this folder and run {command}.\n"
             f"Run {command} --gpu-info to check the selected graphics driver and acceleration.\n"
-            "Hold C to look back. Hold Shift under throttle for overdrive and installed nitrous.\n"
+            "Hold C to look back. Hold Shift under throttle to use a fitted, charged nitrous kit.\n"
             "Press T to toggle the radio while driving and + to skip a track.\n"
             "Music credits and licenses are in the music folder.\n"
             "Select an Open World event on the map, then use Fast Travel, F, or controller X.\n"
@@ -345,6 +350,7 @@ def main():
     component.add_argument("component", choices=PACKS)
     component.add_argument("--out", type=Path, required=True)
     component.add_argument("--cooker", type=Path)
+    component.add_argument("--compiled-facades", type=Path)
     player = commands.add_parser("stage")
     archive = commands.add_parser("release")
     for command in (player, archive):
@@ -359,7 +365,7 @@ def main():
     elif args.operation == "cook-facades":
         cook_facades(args.cooker, args.out)
     elif args.operation == "pack":
-        pack_component(args.component, args.out, args.cooker)
+        pack_component(args.component, args.out, args.cooker, args.compiled_facades)
     elif args.operation == "stage":
         stage(args.game, args.sdl, args.engine, args.packs, args.out)
     else:

@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.109 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.111 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -16,7 +16,7 @@ Source builds copy the current assets into the game directory. For a pack-only p
 
 Windows 10 and 11 x64 use native Direct3D 12 with feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. Windows 10 requires build 18363.1350 or later. Builds 19041 and 19042 require revision 789 or later. The Windows offline installer includes the Agility SDK runtime. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
 
-Hold **Shift** under throttle to engage overdrive and consume nitrous when a kit is fitted. Nitrous adds up to 34% torque. Chase and Close move toward the car while widening the lens, making the car slightly larger as the background stretches. Hood and Cockpit narrow the view smoothly. Radial blur is strongest toward the edges, with a short blur toward the middle and a soft vignette. The renderer keeps the car and cockpit sharp as the streaks fade with the boost.
+Hold **Shift** under throttle with a fitted, charged nitrous kit to engage overdrive. Nitrous adds up to 34% torque. Chase and Close move toward the car while widening the lens, making the car slightly larger as the background stretches. Hood and Cockpit narrow the view smoothly. Radial blur is strongest toward the edges, with a short blur toward the middle and a soft vignette. The renderer keeps the car and cockpit sharp as the streaks fade with the boost.
 
 Glassport uses right-hand traffic. The beltway and the north–south and east–west motorways each have three through lanes in both directions. Both cross-city routes connect to both directions of the beltway at each end. Two-lane turning links carry traffic between each pair of connecting carriageways. Local ramps connect the Beltway, M1 and M2 to surface streets, including six added accesses on the two cross-city motorways. Local exits begin with a gentle turn off the motorway. The Beltway uses 550-metre speed-change sections with 120-metre tapers. M1 and M2 use 140-metre speed-change sections with 72-metre tapers. Exit lanes lead into their off-ramps and end at the split. Acceleration lanes begin at their on-ramp connections. Short dotted lines tie the markings together and numbered signs guide drivers to the exits. The minimap draws the full visible highway deck and ramp curves. The three motorways use precomputed vertical profiles with gradual grade changes across shared decks. Concrete medians have 24-metre paved crossovers marked by cones that move when hit. The beltway encloses the metropolitan street network, with apartments, shops, offices, houses and workshops along the district streets. Connected suburban streets and neighborhood loops extend outside the Beltway. New residential plots fill suitable frontage, with smaller houses, local shops, and wider lots farther from downtown. The map shows eight more suburban races, 12 neighborhood workshops and eight additional fuel stops. Buildings and highway supports clear street pavement, waterfront routes, driveways and motorway decks.
 
@@ -46,7 +46,7 @@ Highway supports follow elevated deck spans. Their footing, column and cap dimen
 
 Street bridge walkways follow the surveyed road grade. The walkway mesh joins the roadway at the curb and blends into the approach. Handrail posts, bars, and bases follow the walkway height along the span. Close views show bolted footplates, weld gussets, rail sleeves, girder splices, and pier bearing anchors.
 
-Frequently used world surfaces ship with precompiled mip chains. The shared asphalt, puddle, sidewalk and road paint maps load at the selected texture limit before driving. Building façades start with a small mip and request detailed color, normal, material, and emissive maps as they come into view. Opaque albedo can upload as BC1 on compatible hardware. Normal and material maps retain their original precision. The world `.pak` keeps these precompiled chains directly readable and compresses the other entries when it saves space.
+Frequently used world surfaces ship with precompiled mip chains. The 48 façade material sets cover office towers, masonry storefronts, homes, and industrial buildings. Generated buildings vary the cladding color, pattern placement, and window layout. The game scans for textures up to 1,500 m ahead and up to 30° outside each horizontal edge of the camera view. It reads coarse detail first and blends in finer mips as the car approaches. Illuminated windows retain half their brightness at 1 km. Compatible renderers use precompressed BC7 façade color and BC5 normal maps. The loose build and the world `.pak` share the same compiled mip chains.
 
 ### Build player packages from a source tree
 
@@ -132,7 +132,7 @@ Both platforms read the game release from `VERSION` and require the JSD source r
 
 Apex Relay uses **native Direct3D 12** on Windows. The game chooses a hardware DXGI adapter that supports feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. It prefers a high-performance adapter on systems with multiple GPUs. Enhanced barriers and variable-rate shading depend on device support and rendering settings. The optional Agility SDK enables the Shader Model 6.10 resolve on supported drivers. [Direct3D 12 hardware feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels)
 
-The Windows graphics menu reports effective settings for the native renderer. FXAA is available in all presets. HDR bloom, clear coat, image-based lighting, directional shadows, wet-surface shading, speed effects and output scaling are available. Temporal antialiasing, screen-space reflections, ambient occlusion and velocity-buffer motion blur still need native Windows ports.
+The Windows graphics menu reports effective settings for the native renderer. Direct3D 12 supports FXAA, temporal antialiasing, screen-space reflections, HDR bloom, depth of field, and velocity-buffer motion blur. Screen-space ambient occlusion is available with the OpenGL renderer.
 
 `run.bat --gpu-info` reports the Direct3D 12 driver and detected DXGI adapters. It marks the adapter that created the active device and reports its feature level, shader model, resource binding tier and acceleration features.
 
@@ -308,7 +308,7 @@ Scroll over a block to zoom around the cursor. At close range, the map draws bui
 
 The **Glassport Beltway** covers 14.5 km, with a divider separating three marked lanes in each direction. Sixteen ramps connect to local roads at four grade-separated interchanges. Raised signs on the right announce each exit, and overhead gantries mark the approach to the exit lane. Dedicated spotlights illuminate both signs at night. City approaches use street-name blades, speed limits and one-way ramp signs. The city map and minimap show the beltway in blue, and the destination list includes its entrances. Route guidance takes the correct carriageway to an exit when you set a destination while on the beltway.
 
-In Open World, approach an event marker at under 22 km/h and press **Enter / A** when prompted. The marker and map list the eligible classes. Starting a city event uses the car's current fuel, nitrous, and wear. Returning to the city after a finish restores the condition recorded at the finish line.
+In Open World, approach an unlocked event marker at under 22 km/h and press **Enter / A** when prompted. Event cards and race summaries list the required driver level and eligible car classes. Starting a city event uses the car's current fuel, nitrous, and wear. Returning to the city after a finish restores the condition recorded at the finish line. The navigation panel displays the distance along the entire remaining route.
 
 Races and free roam use the same roads, terrain, water levels, and obstacle shapes. Race chevrons show turns, and a checkpoint validates each street on the selected route. City roads stay open during the event. Select Championship from the main menu for a four-round series.
 
@@ -316,21 +316,25 @@ Orchard Run starts beside a covered grandstand and an eight-bay pit building. Th
 
 ## Career
 
-Choose **Career** on the title screen to start with **$2,200** and a used Boss 302 with wear and a partial tank. Finish races to earn prize money for service and upgrades. Finish position, venue, division and rival skill affect the payout. Cash, fitted parts, mileage, fuel, wear and licence progress are stored in `career.txt`.
+Choose **New career** on the title screen and select one of six drivers. Their story leads into a 33-second, real-time film at Moorland Safehouse on Willow Valley Road. The opening uses the selected digital actor, dawn and interior lighting, and synchronized environmental sound. Skip with **Enter**, **A**, or **Esc**. The private garage contains a worn Gritline 16 and the new driver has **$2,000** for fuel, service, and upgrades.
+
+Finish events to earn prize money and driver experience. Finish position, venue, car class and rival skill affect the payout. The **Progression tree** shows driver levels 1 through 20, driver XP, and the requirements for powertrain, chassis, and body upgrades. The character, experience, cash, fitted parts, mileage, fuel, and wear are stored in `career.txt`.
+
+Existing careers keep their garage, funds, debt and experience. Saves from before the experience system receive XP based on past finishes. Choosing **Start new career** in the career garage archives the previous profile and its automatic checkpoint before the new profile is saved.
 
 Drive to Harbor Auto Repair when the car is still running. If it cannot drive, use **R** or the **Tow to Harbor Auto Repair** entry in the pause menu. Towing costs **$195** and brings the same car to the shop with its damage and fuel level intact. **Roadworthy service** restores enough condition and fuel to get back on the road. **Full restoration** also repairs cosmetic and structural damage. A disabled car qualifies for emergency credit for the tow and roadworthy service if you are short on cash. Up to half of future prizes repays the balance.
 
 Westbank Motor Exchange displays the Daybreak 20. Park inside its marked bay and press **Enter / A** to open the showroom. The career garage tracks the car’s condition, mileage, paint and performance upgrades.
 
-Street, Sport, Pro, and Elite eligibility follows the installed performance hardware. Paint finishes, engine maps, and quick tuning adjustments leave the entry class unchanged. The performance shop previews the class a kit would produce before you fit it. Each venue has Rookie, Skilled, and Expert rivals with its own pace, braking, and racing lines. Career starts with a Street licence. Two Street finishes unlock Sport. Pro requires five Sport finishes, or three with a podium. Elite requires six Pro finishes, or four with a podium.
+Every timed event has a minimum career level and an entry range within car classes **1–20**. The map, minimap, career event list, and roadside prompts reveal races as the driver's level and the fitted car meet those requirements. The eight outer sprints, circuits and endurance events follow the same rules. Free-drive outside a career uses the car's class alone. A car starts in its factory class and can move up to three classes higher, capped at class 20. The Gritline 16 starts in class 1 and can reach class 4. Fitted performance hardware raises the score and can change class. Cosmetic work raises the score only. Quick setup adjustments leave the rating unchanged. The workshop previews the score and class before fitting a kit.
+
+Each workshop has its own building and working floor. **Independent shops** stock entry-level kits and admit drivers from level 1. **Performance shops** admit drivers from level 5 and stock the middle tier. **Specialists** admit drivers from level 12 and stock race-grade equipment. Each kit still has an individual level, price, and fitment requirements. Workshop map markers and entry prompts appear when the driver reaches the required level. Choose Vine Farm or Beacon Hill for early performance work and Fen Cross or Slate End for early bodywork.
 
 ## Time and weather
 
 A full in-game day takes **30 minutes**. A translucent panel in the upper-right driving HUD shows local time, current weather, and a countdown to the next forecast condition. Time advances while driving and during the live Results background, continues across open-world race entries, and pauses in the full map and other menus. Sunlight, shadows, the sky, streetlights, building lights, and headlights respond to the time of day.
 
-Each new session starts on dry roads at 15:12. Clear spells last 1½–3½ minutes of active play. Other conditions last roughly 40 seconds to 2¼ minutes. The weather schedule randomly chooses a different condition and a duration at each change, with heavy rain and sea fog appearing less often. Transitions take about 11 seconds. Rain changes visibility, sound, spray, road sheen, and tire grip. Roads stay damp after rain and dry gradually.
-
-Earlier Career profiles keep their funds, debt and licences. The migrated garage keeps an owned Daybreak 20 or supplies a starter Daybreak 20 when needed.
+New careers start on dry roads at 06:34, following the garage scene. Sandbox sessions start at 15:12. Clear spells last 1½–3½ minutes of active play. Other conditions last roughly 40 seconds to 2¼ minutes. The weather schedule randomly chooses a different condition and a duration at each change, with heavy rain and sea fog appearing less often. Transitions take about 11 seconds. Rain changes visibility, sound, spray, road sheen, and tire grip. Roads stay damp after rain and dry gradually.
 
 ## Saving and continuing
 

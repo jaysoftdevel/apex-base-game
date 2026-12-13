@@ -1,6 +1,8 @@
 #include "game.hpp"
 #include "display.hpp"
+#include "load_progress.hpp"
 #include "performance_trace.hpp"
+#include "scene/career_intro.hpp"
 
 #include <iomanip>
 #include <iostream>
@@ -46,6 +48,23 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         platform_.present();
         if (timing) timing->presentMs+=std::chrono::duration<double,std::milli>(Clock::now()-began).count();
     };
+    if (screen_==Screen::CareerIntro) {
+        const float aspect=float(platform_.width)/float(std::max(1,platform_.height));
+        careerIntro_->draw(careerIntroSeconds_,dt,aspect);
+        ui_.careerIntroCaption(*pendingCareerCharacter_,careerIntroSeconds_);
+        renderer_.end();
+        if (present) presentFrame();
+        return {};
+    }
+    if (screen_==Screen::CareerRoster || screen_==Screen::CareerProgress) {
+        renderer_.beginUi({.021f,.031f,.039f,1.f});
+        const auto choice=screen_==Screen::CareerRoster?ui_.careerRoster(input.ui,focus_):
+            ui_.careerProgress(career_,input.ui,focus_);
+        renderer_.end();
+        if (present) presentFrame();
+        if (choice.row>=0) act(choice);
+        return {};
+    }
     screenshotToastTime_=std::max(0.f,screenshotToastTime_-dt);
     radioToastTime_=std::max(0.f,radioToastTime_-dt);
     if (screen_==Screen::Race && mapOpen_) {
@@ -57,10 +76,12 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         ui_.setUnits(menu_.units);
         const auto heading=rf::transformVector(vehicle.pose(1.f),{0,0,1});
         const auto target=ui_.worldMap(layout_,position,heading,race_->freeDrive()?std::nullopt:std::optional(race_->track.venue()),
-            directions,input.ui,mapFocus_,mapView_,scene_.cityArt(),performanceClass(activeModel_,activeTune_));
+            directions,input.ui,mapFocus_,mapView_,scene_.cityArt(),careerCarRating(vehicle.model,activeTune_).raceClass,
+            menu_.careerMode?&career_:nullptr);
         if (directions) {
             if (target.clear) directions->clear();
-            else if (target.waypoint && !target.fastTravel) directions->select(cityLayout(),position,*target.waypoint);
+            else if (target.waypoint && !target.fastTravel && routeAvailable(*target.waypoint))
+                directions->select(cityLayout(),position,*target.waypoint);
         }
         if (menu_.showFps) ui_.fps(frameRate_.fps(),true);
         renderer_.end();
@@ -84,14 +105,20 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const bool garage=screen_==Screen::Garage || screen_==Screen::Tuning || paintWorkshop ||
         inventory || repair || dealer || safehouse;
     std::optional<WorkshopRoom> workshopRoom;
-    if (paintWorkshop) workshopRoom=WorkshopRoom::Paint;
+    if (paintWorkshop) workshopRoom=bodyCategory_?WorkshopRoom::Body:WorkshopRoom::Paint;
     else if (repair) workshopRoom=WorkshopRoom::Repair;
     const auto& progress=performanceParts();
     const auto& fitment=bodyPartsForCar();
+    const unsigned workshopLevel=menu_.careerMode?career_.level():20u;
+    const auto access=workshopAccess(menu_.driveInGarage?activeWorkshop_:nullptr,menu_.careerMode);
     const bool tuningShop=screen_==Screen::Tuning;
-    const auto tuning=tuningShop?ui_.tuningInput(menu_,progress,input.ui,tuning_,input.orbit.dragging || input.orbit.panning):TuningDisplay{};
+    const auto tuning=tuningShop?ui_.tuningInput(menu_,progress,input.ui,tuning_,input.orbit.dragging || input.orbit.panning,
+        workshopLevel,access):TuningDisplay{};
     auto style=fitment.installed;
-    if (paintWorkshop) style.paint=static_cast<unsigned char>(paintSelection_);
+    if (paintWorkshop) {
+        if (bodyCategory_) style.options[unsigned(bodyKitParts[bodyCategory_-1u])]=static_cast<unsigned char>(paintSelection_);
+        else style.paint=static_cast<unsigned char>(paintSelection_);
+    }
     const auto model=dealer?showroomCar():safehouse?safehouseCars_[safehouseSelection_]:menu_.model;
     const auto* owned=(dealer || safehouse) && menu_.careerMode?career_.owned(model):nullptr;
     const auto tune=(dealer || safehouse)?
@@ -112,7 +139,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const auto sceneBegan=timing?Clock::now():Clock::time_point{};
     const auto camera=course?scene_.race(*race_,effects_,view_,step_.alpha(),dt,
             canOrbit()?input.orbit:OrbitInput{},nullptr,frontView,
-            race_->freeDrive()?&navigation_:nullptr):
+            race_->freeDrive()?&navigation_:nullptr,menu_.careerMode?std::optional(career_.character()):std::nullopt):
         scene_.garage(time_,title,garage,garage || title?input.orbit:OrbitInput{},dt,style,showTune.rideOffset,model,
             dealer?std::optional(showroom_):std::nullopt,workshopRoom,garage && lightsOn_,workshopWear,
             repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr);
@@ -131,10 +158,11 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     Choice action;
     if (screen_==Screen::Race) {
         const auto* directions=race_->freeDrive()?&navigation_:nullptr;
-        ui_.driving(*race_,layout_,view_,frontView,menu_.tournamentRace,championship_.round+1,performanceClass(activeModel_,activeTune_),
+        const auto& player=race_->racers.front().vehicle;
+        ui_.driving(*race_,layout_,view_,frontView,menu_.tournamentRace,championship_.round+1,careerCarRating(player.model,activeTune_).raceClass,
             fuelNoticeTime_>0.f?std::string_view(fuelNotice_):resetNotice_>0.f?
                 (waterReset_?"RETURNED TO STREET":race_->freeDrive()&&!menu_.careerMode?"CAR SERVICED":"CAR RESET"):
-                std::string_view{},directions,scene_.cityArt().mapBuildings,menu_.careerMode?&career_:nullptr,dt,eventBoard,step_.alpha(),mapView_.matchingEventsOnly);
+                std::string_view{},directions,scene_.cityArt().mapBuildings,menu_.careerMode?&career_:nullptr,dt,eventBoard,step_.alpha());
         if (screenshotToastTime_>0.f && drivingView())
             ui_.screenshotToast(rf::clamp(screenshotToastTime_/.38f));
     }
@@ -142,18 +170,18 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         renderer_.render();
         action=ui_.graphicsMenu(menu_,input.ui,focus_);
     } else if (tuningShop) {
-        ui_.tuning(menu_,progress,tuning,input.ui);
+        ui_.tuning(menu_,progress,tuning,input.ui,workshopLevel,access,fitment.installed);
         action=tuning.action;
     } else if (paintWorkshop) {
-        action=ui_.paintShop(menu_,fitment.installed.paint,paintSelection_,input.ui,focus_);
+        action=ui_.paintShop(menu_,fitment,bodyCategory_,paintSelection_,input.ui,focus_,workshopLevel,access);
     } else if (inventory) {
         action=ui_.career(career_,menu_.status,input.ui,focus_);
     } else if (dealer) {
         action=ui_.dealer(cityLayout().facility(showroom_),model,tune,menu_.careerMode?&career_:nullptr,
-            showroomSelection_,unsigned(showroomCars_.size()),menu_.status,input.ui,focus_);
+            showroomSelection_,unsigned(showroomCars_.size()),menu_.status,input.ui,focus_,style);
     } else if (safehouse) {
         action=ui_.safehouse(model,tune,menu_.careerMode,model==activeModel_,owned && owned->disabled(),
-            safehouseSelection_,unsigned(safehouseCars_.size()),menu_.status,input.ui,focus_);
+            safehouseSelection_,unsigned(safehouseCars_.size()),menu_.status,input.ui,focus_,style);
     } else if (repair) {
         OwnedCar condition;
         if (menu_.careerMode) condition=career_.car();
@@ -170,7 +198,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         const bool results=screen_==Screen::Results;
         action=ui_.menu(screen_,menu_,championship_,race_.get(),input.ui,focus_,
             results?eventBoard:nullptr,results && recordedFinish_?&*recordedFinish_:nullptr,
-            results?std::string_view(recordsNotice_):std::string_view{});
+            results?std::string_view(recordsNotice_):std::string_view{},style,menu_.driveInGarage?activeWorkshop_:nullptr);
     }
     const bool driving=drivingView();
     if (driving || workshopRadio()) {
@@ -231,7 +259,7 @@ void Game::updateMusic(const Input& input) {
             radioToastTime_=2.8f;
         }
     }
-    const auto frontEnd=screen_==Screen::Title ||
+    const auto frontEnd=screen_==Screen::Title || screen_==Screen::CareerRoster || screen_==Screen::CareerIntro ||
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
         (!race_ && (screen_==Screen::Settings || screen_==Screen::Graphics ||
                     screen_==Screen::Audio || screen_==Screen::Controls));
@@ -239,11 +267,13 @@ void Game::updateMusic(const Input& input) {
         (screen_==Screen::Race || workshopRadio()) && menu_.radioOn && menu_.radioAvailable && radioAvailable?
             MusicProgram::Radio:
         frontEnd?MusicProgram::Menu:MusicProgram::Off;
-    audio_.setMusic(program,audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game),
+    const float musicGain=audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game);
+    audio_.setMusic(program,screen_==Screen::CareerIntro?musicGain*.17f:musicGain,
         program==MusicProgram::Radio && menu_.radioMuted);
 }
-bool Game::frame(double seconds,const Input& input) {
+bool Game::frame(double seconds,const Input& input) try {
     if (input.quit || quit_) {
+        if (screen_==Screen::CareerIntro) audio_.stopCareerOpening();
         if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
         saveSession(false);
         if (menu_.careerMode) { recordCareerCar(); saveCareer(); }
@@ -258,6 +288,23 @@ bool Game::frame(double seconds,const Input& input) {
     std::optional<FrameMeasurement> measurement;
     if (measure) measurement.emplace(timing);
     const float dt=float(std::clamp(seconds,.0001,.125));
+    if (screen_==Screen::CareerIntro) {
+        if (input.ui.accept || input.ui.back || careerIntroSeconds_>=career_intro::durationSeconds) {
+            finishCareerIntro();
+            return true;
+        }
+        updateMusic({});
+        platform_.dimensions();
+        constexpr unsigned keyboardFocus=0x200u; // SDL_WINDOW_INPUT_FOCUS
+        const bool focused=!input.lostFocus && (!platform_.window || (SDL_GetWindowFlags(platform_.window)&keyboardFocus)!=0);
+        if (focused && platform_.width>0 && platform_.height>0) {
+            audio_.careerOpening(careerIntroSeconds_,audioGain(menu_.audio.game));
+            render(dt,{});
+            careerIntroSeconds_+=float(std::clamp(seconds,0.,.20));
+            preloadMenuCity();
+        } else audio_.stopCareerOpening();
+        return true;
+    }
     const bool focusPause=input.lostFocus && screen_==Screen::Race;
     const bool back=input.ui.back || focusPause || (input.lostFocus && screen_==Screen::GraphicsTest);
     const bool toggleMap=!back && input.map && screen_==Screen::Race && race_;
@@ -309,6 +356,9 @@ bool Game::frame(double seconds,const Input& input) {
         savePrefs();
     }
     return !quit_;
+} catch (const LoadingAborted&) {
+    cancelLoading();
+    return true;
 }
 
 } // namespace relay::app

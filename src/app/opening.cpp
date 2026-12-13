@@ -141,11 +141,22 @@ public:
           models_{hero,hero==CarClass::ArgentX10?CarClass::VeloraGt:CarClass::ArgentX10,
                   hero==CarClass::Ironwood57?CarClass::MeridianR6:CarClass::Ironwood57} {}
 
-    void prepare(const std::filesystem::path& assets) {
+    bool prepare(const std::filesystem::path& assets,LoadingScreen* loading) {
+        const auto step=[&](std::string_view phase,float completion) {
+            if (!loading) return true;
+            loading->update(phase,completion);
+            return !loading->skipRequested();
+        };
+        if (!step("Preparing the opening workshop",.95f)) return false;
         scene_.preparePreviewRoom(WorkshopRoom::Body);
+        if (!step("Preparing the opening race",.965f)) return false;
         stage_.prepare(assets);
-        for (auto model:models_) (void)scene_.vehicleArt(model);
+        for (auto model:models_) {
+            if (!step("Loading the opening grid",.98f)) return false;
+            (void)scene_.vehicleArt(model);
+        }
         spray_.reserve(96);
+        return true;
     }
 
     void frame(float seconds,float dt,float volume,bool live) {
@@ -262,7 +273,7 @@ private:
 } // namespace
 
 void Game::showOpening(LoadingScreen* loading,const std::filesystem::path& capture) {
-    if (loading && skipOpening(platform_)) return;
+    if (loading && (loading->skipRequested() || skipOpening(platform_))) return;
     const auto tier=menu_.graphicsTier;
     const bool software=tier==PerformanceTier::Software;
     auto settings=openingGraphics(platform_,tier);
@@ -282,8 +293,10 @@ void Game::showOpening(LoadingScreen* loading,const std::filesystem::path& captu
     try {
         const auto hero=menu_.careerMode && careerSaveReady_?career_.active():menu_.model;
         Opening film(renderer_,scene_,ui_,audio_,hero,geometry.geometry,software);
-        if (loading) loading->update("Preparing the opening race",.95f);
-        film.prepare(rf::executableDirectory()/"assets");
+        if (!film.prepare(rf::executableDirectory()/"assets",loading)) {
+            restore();
+            return;
+        }
         if (!capture.empty()) {
             std::filesystem::create_directories(capture);
             constexpr std::array samples{1.8f,4.5f,8.0f,11.7f,12.15f,15.2f,18.3f,22.3f,27.7f};
