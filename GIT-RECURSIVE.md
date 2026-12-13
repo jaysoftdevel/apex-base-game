@@ -1,28 +1,28 @@
 # Recursive Git and Git Cola
 
-Run the collector's `git-all.sh` on Linux or `git-all.bat` on Windows. The commands discover the collector, its initialized submodules, and any submodules nested inside them. Use the same arguments on either platform.
+Run the collector's `git-all.sh` on Linux or `git-all.bat` on Windows. Both take the same arguments and work through nested submodules.
 
-| Action | Linux invocation |
-|---|---|
-| Commit tracked changes and submodule pins | `./git-all.sh commit -m "Describe changes"` |
-| Commit including new files | `./git-all.sh commit -m "Describe changes" --include-untracked` |
-| Push all branches | `./git-all.sh push` |
-| Pull updates for all repositories | `./git-all.sh pull` |
-| Open all repositories in Git Cola | `./git-all.sh cola` |
+| Action | Windows PowerShell | Linux |
+| --- | --- | --- |
+| Get the collector's recorded versions | `.\git-all.bat pull` | `./git-all.sh pull` |
+| Commit tracked changes and submodule pins | `.\git-all.bat commit -m "Describe changes"` | `./git-all.sh commit -m "Describe changes"` |
+| Push every submodule and the collector | `.\git-all.bat push` | `./git-all.sh push` |
+| Push submodules only | `.\git-all.bat push-submodules` | `./git-all.sh push-submodules` |
+| Open all repositories in Git Cola | `.\git-all.bat cola` | `./git-all.sh cola` |
 
-Add `--dry-run` after any action to preview it locally.
+Use `--branch main` with either push command to publish submodules to `origin/main`, the branch configured in the Apex repository manifest. The push default is the literal branch `origin/man`, which Git creates if it is missing. The collector uses its configured push destination.
 
 ## Commit and push
 
-The wrapper commits the deepest submodules first and records their new commit IDs in the parent commits. It includes all tracked changes and anything already staged. `--include-untracked` also stages new files that Git does not ignore.
+The wrapper commits the deepest submodules first and records their new commit IDs in parent commits. It includes tracked changes and anything already staged. Add `--include-untracked` to stage new files that Git does not ignore. When a detached submodule has changes to commit, the wrapper creates a local `apex-work/…` branch for those changes.
 
-Push sends existing commits in the same order. It uses each branch's push remote or upstream, with `origin` as the fallback. Git verifies that submodule commits referenced by a push are available in their remotes. A clean detached submodule at its recorded commit has no branch to push. Switch any detached checkout with local work to a branch before using the wrapper.
+Push fetches and checks all destinations before publishing. It accepts both detached and attached commits, uses regular fast-forward pushes, and verifies each remote branch tip before continuing with its parent. With `--dry-run`, push still fetches and checks the destinations. Uncommitted files stay local.
 
 ## Pull
 
-Pull checks for tracked changes, fetches configured upstream branches, and checks for divergence before moving existing worktrees. It uses fast-forwards and keeps a local branch that is already ahead. A detached submodule follows its parent's recorded commit. A checked-out branch stays attached and must contain the parent's new pin. If its branch advances beyond that pin, run `commit` to record the newer commit in the parent when you're ready.
+Pull fetches the collector's upstream and fast-forwards it when possible. Each submodule checks out the exact commit recorded by its parent. A local submodule branch can fast-forward to that commit, or it is preserved at its current tip while the checkout follows the parent. Pull also initializes missing submodules.
 
-Pull initializes newly added submodules using normal Git rules and the URLs recorded in the parent revision.
+Pull protects local changes in any checkout it needs to move. It also stops for staged submodule pin changes or an unpublished detached commit that the incoming pin would leave behind. `pull --dry-run` previews the planned kind of operation using local state. Run `commit` and `cola` with `--dry-run` to preview them locally too.
 
 ## Git Cola
 

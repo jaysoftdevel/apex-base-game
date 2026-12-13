@@ -116,9 +116,15 @@ def check_vehicle_opacity(path, document):
 
 
 def check_vehicle_fleet(folder):
-    expected={f"{name}.glb" for name in VEHICLES}
-    if {path.name for path in folder.glob("*.glb")}!=expected:
-        raise ValueError(f"{folder} must contain exactly the current vehicle lineup")
+    expected = {f"{name}.glb" for name in VEHICLES}
+    actual = {path.name for path in folder.glob("*.glb") if path.is_file()}
+    if actual != expected:
+        details = [f"{folder} must contain exactly the current vehicle lineup"]
+        if missing := sorted(expected - actual):
+            details.append(f"Missing GLBs: {', '.join(missing)}")
+        if extra := sorted(actual - expected):
+            details.append(f"Unexpected GLBs: {', '.join(extra)}")
+        raise ValueError("\n".join(details))
     for filename in sorted(expected):
         path=folder/filename
         with path.open('rb') as stream:
