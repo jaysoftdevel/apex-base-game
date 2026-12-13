@@ -516,6 +516,8 @@ void Game::verifySession() {
     goBack();
     act({TitleCareer});
     require(screen_==Screen::CareerRoster && !careerSaveReady_,"A new career skipped its character selection");
+    render(1.f/60.f,{},false);
+    renderer_.check();
     constexpr auto character=CareerCharacter::NadiaChen;
     act({int(character)});
     require(screen_==Screen::Difficulty && !careerSaveReady_,"Selecting a character created a career before confirmation");
@@ -540,6 +542,8 @@ void Game::verifySession() {
     const auto morning=weather_.sample();
     require(std::abs(morning.hours-(6.f+34.f/60.f))<.001f && morning.seconds==0.,
         "The new career clock did not continue from the garage scene");
+    render(1.f/60.f,{},false);
+    renderer_.validateFrame();
     act({SafehouseDrive});
     {
         const auto initial=career_;

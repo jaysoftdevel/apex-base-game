@@ -19,6 +19,10 @@ public:
     explicit Assets(gfx::Renderer& renderer):renderer_(renderer) {}
     ~Assets();
     gfx::MeshId mesh(const Mesh&);
+    gfx::MeshId dynamicMesh(const Mesh& data) {
+        meshes_.push_back(renderer_.createMesh(data));
+        return meshes_.back();
+    }
     gfx::TextureId texture(int width,int height,std::span<const unsigned char> rgba,bool srgb=true);
     gfx::EnvironmentId daylight();
 
@@ -30,7 +34,7 @@ private:
 };
 
 struct Shapes {
-    gfx::MeshId block,sphere,cylinder,torso,head,hair,sleeve,trousers;
+    gfx::MeshId block,sphere,torso,portraitTorso,trousers;
 };
 
 struct SetPart {
@@ -54,10 +58,13 @@ class Actor {
 public:
     Actor(Assets&,unsigned characterIndex);
     void draw(gfx::Renderer&,float seconds) const;
+    void portrait(std::vector<gfx::Draw>&) const;
 
 private:
     unsigned character_;
     Shapes shapes_;
+    std::vector<SetPart> head_;
+    std::array<gfx::MeshId,2> sleeves_{};
 };
 
 } // namespace relay::career_intro

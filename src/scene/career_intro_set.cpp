@@ -13,7 +13,7 @@ using scene_detail::blend;
 using scene_detail::smooth;
 
 enum class Finish : unsigned {
-    Matte, Plaster, Timber, TimberFloor, Tile, Chrome, Cloth, Bedding, Glass, Lamp, Road, Concrete, Grass,
+    Matte, Plaster, Timber, TimberFloor, Tile, Porcelain, Chrome, Cloth, Bedding, Glass, Lamp, Road, Concrete, Grass,
     Siding, Roof, Bark, Leaf, Count
 };
 constexpr Color ivory{.78f,.73f,.62f,1}, trim{.87f,.88f,.81f,1}, oak{.48f,.29f,.16f,1};
@@ -34,6 +34,41 @@ public:
     void vane(Finish f,V3 a,V3 b,float width,float depth,Color color) { at(f).beam(block,a,b,width,depth,color); }
     void ball(Finish f,V3 center,V3 size,Color color) { at(f).box(sphere,center,size,color); }
     void round(Finish f,V3 center,V3 size,Color color) { at(f).box(cylinder,center,size,color); }
+
+    void vessel(Finish finish,V3 center,float aspect,Color color,std::span<const UV> profile) {
+        constexpr unsigned sides=56;
+        const auto vertex=[&](unsigned i,unsigned j) {
+            const auto prior=profile[i?i-1u:i];
+            const auto next=profile[std::min<std::size_t>(i+1u,profile.size()-1u)];
+            const float theta=2.f*rf::pi*float(j)/float(sides);
+            const float x=std::cos(theta),z=std::sin(theta),dr=next.u-prior.u,dy=next.v-prior.v;
+            const auto normal=rf::normalized(V3{x*dy,-dr,z*dy/aspect});
+            return gfx::Vertex{center+V3{x*profile[i].u,profile[i].v,z*profile[i].u*aspect},normal,color,
+                float(j)/float(sides),float(i)/float(profile.size()-1u)};
+        };
+        for (unsigned i=0;i+1u<profile.size();++i) for (unsigned j=0;j<sides;++j)
+            at(finish).smoothQuad(vertex(i,j),vertex(i,j+1u),vertex(i+1u,j+1u),vertex(i+1u,j));
+    }
+
+    void tube(Finish finish,float radius,Color color,std::span<const V3> points) {
+        constexpr unsigned sides=14;
+        const auto direction=rf::normalized(points[1]-points[0]);
+        auto plane=rf::cross(direction,points.back()-points.front());
+        if (rf::length(plane)<.01f)
+            plane=rf::cross(direction,std::abs(direction.y)>.9f?V3{0,0,1}:V3{0,1,0});
+        plane=rf::normalized(plane);
+        const auto vertex=[&](unsigned i,unsigned j) {
+            const auto next=std::min<std::size_t>(i+1u,points.size()-1u);
+            const auto axis=rf::normalized(points[next]-points[i?i-1u:i]);
+            const auto right=rf::normalized(rf::cross(axis,plane));
+            const auto up=rf::cross(right,axis);
+            const float angle=2.f*rf::pi*float(j)/float(sides);
+            const auto normal=right*std::cos(angle)+up*std::sin(angle);
+            return gfx::Vertex{points[i]+normal*radius,normal,color,float(j)/float(sides),float(i)*.08f};
+        };
+        for (unsigned i=0;i+1u<points.size();++i) for (unsigned j=0;j<sides;++j)
+            at(finish).smoothQuad(vertex(i,j),vertex(i+1u,j),vertex(i+1u,j+1u),vertex(i,j+1u));
+    }
 
     void window(float x,float y,float z,float w,float h,bool curtains=false,float face=1.f) {
         const Color daylight{.58f,.72f,.80f,.17f};
@@ -100,18 +135,23 @@ gfx::Material material(Finish finish) {
         m.roughness=.66f;
         break;
     case Finish::Tile:
-        m.roughness=.39f;
-        m.clearcoat=.32f;
+        m.roughness=.55f;
+        m.clearcoat=.16f;
+        break;
+    case Finish::Porcelain:
+        m.roughness=.25f;
+        m.clearcoat=.57f;
+        m.clearcoatRoughness=.19f;
         break;
     case Finish::Chrome:
-        m.roughness=.33f;
-        m.metallic=.67f;
+        m.roughness=.26f;
+        m.metallic=.82f;
         break;
     case Finish::Cloth:
     case Finish::Bedding:
         m.surface=gfx::SurfaceKind::FabricWeave;
         m.sheen=.11f;
-        m.detail={71.f,.052f,.036f,.19f};
+        m.detail={112.f,.044f,.031f,.21f};
         m.doubleSided=true;
         break;
     case Finish::Glass:
@@ -138,9 +178,9 @@ gfx::Material material(Finish finish) {
         break;
     case Finish::Leaf:
         m.alphaMode=gfx::AlphaMode::Mask;
-        m.alphaCutoff=.41f;
+        m.alphaCutoff=.48f;
         m.doubleSided=true;
-        m.windStrength=.013f;
+        m.windStrength=.019f;
         m.diffuseWrap=.44f;
         m.subsurface=.33f;
         m.roughness=.94f;
@@ -221,10 +261,11 @@ void oakTree(Builder& b,V3 base,float height,unsigned seed) {
         const auto start=rf::mix(base,crown,.62f+.31f*random01(seed+fork*811u));
         const auto tip=start+radial*width+V3{0,height*(.18f+.16f*random01(seed+fork*121u)),0};
         b.at(Finish::Bark).beam(b.cylinder,start,tip,girth*.38f,girth*.38f,bark);
-        for (unsigned spray=0;spray<3u;++spray) {
-            const float twist=angle+.83f*float(spray);
-            const float scale=height*(.31f+.13f*random01(seed+fork*21u+spray));
-            const auto leafCenter=tip+V3{std::sin(twist)*.21f*scale,.12f*scale,std::cos(twist)*.26f*scale};
+        for (unsigned spray=0;spray<6u;++spray) {
+            const float twist=angle+1.73f*float(spray);
+            const float scale=height*(.21f+.16f*random01(seed+fork*21u+spray));
+            const auto leafCenter=tip+V3{std::sin(twist)*.37f*scale,(.12f+.17f*std::cos(twist))*scale,
+                std::cos(twist)*.36f*scale};
             leafCard(b,leafCenter,{scale*std::cos(twist),.11f*scale,scale*std::sin(twist)},
                 {.26f*scale*std::sin(twist),scale,.20f*scale*std::cos(twist)},(fork+spray+seed)%4u,
                 colored(leaves,.80f+.21f*random01(seed+fork*15u+spray)));
@@ -263,21 +304,53 @@ void windowLandscape(Builder& b,float side) {
 Mesh blanketMesh() {
     MeshBuilder cloth;
     const auto point=[](float u,float v) {
-        const float softness=std::max(0.f,std::abs(u)-.37f)*2.6f;
-        const float rib=std::sin(26.f*u+3.8f*v+1.6f*std::sin(v*4.6f));
-        const float ripple=std::cos(14.f*v-9.f*u)*std::sin(6.f*u+3.6f*v);
-        return V3{u,.051f*rib+.034f*ripple+.13f*std::exp(-13.f*u*u-6.f*(v+.07f)*(v+.07f))-
-            softness*softness*(.63f+.08f*rib),v};
+        const float drape=smooth(.27f,.52f,std::abs(u));
+        const float edge=smooth(.31f,.52f,std::abs(v));
+        const float rib=std::sin(21.f*u+3.9f*v+1.4f*std::sin(v*5.2f));
+        const float ripple=.054f*std::cos(15.f*v-9.f*u)*std::sin(6.f*u+3.6f*v);
+        const float tuck=.034f*std::cos(47.f*u+33.f*v)*std::cos(40.f*v-16.f*u);
+        const float loft=.17f*std::exp(-12.f*u*u-7.f*(v+.13f)*(v+.13f));
+        return V3{u*(1.f-.048f*edge),.065f*rib+ripple+tuck+loft-.27f*drape-.14f*edge,
+            v*(1.f-.036f*drape)+.019f*drape*rib};
     };
     const auto vertex=[&](unsigned row,unsigned column) {
         const float u=float(column)/43.f-.5f,v=float(row)/38.f-.5f;
         const auto normal=rf::normalized(rf::cross(point(u,v+.003f)-point(u,v-.003f),
             point(u+.003f,v)-point(u-.003f,v)));
-        return gfx::Vertex{point(u,v),normal,Color{},u+.5f,v+.5f};
+        const float quilt=.92f+.08f*std::clamp(std::abs(std::sin(27.f*u-4.f*v)*std::sin(23.f*v+4.f*u))*3.f,0.f,1.f);
+        return gfx::Vertex{point(u,v),normal,colored({.87f,.95f,.97f,1},quilt),u+.5f,v+.5f};
     };
     for (unsigned r=0;r<38u;++r) for (unsigned c=0;c<43u;++c)
         cloth.smoothQuad(vertex(r,c),vertex(r+1u,c),vertex(r+1u,c+1u),vertex(r,c+1u));
     return std::move(cloth.vertices);
+}
+
+Mesh pillowMesh() {
+    MeshBuilder pillow;
+    constexpr unsigned bands=21,segments=56;
+    const auto point=[](float polar,float azimuth) {
+        const float radius=std::sin(polar),cx=std::cos(azimuth),sz=std::sin(azimuth);
+        const float side=std::cos(polar);
+        const float ripples=.019f*radius*radius*std::sin(7.f*azimuth+.5f*polar)+.016f*std::sin(13.f*azimuth+2.f*polar);
+        const float seam=.033f*std::exp(-55.f*side*side);
+        const float x=std::copysign(std::pow(std::abs(cx),.62f),cx);
+        const float z=std::copysign(std::pow(std::abs(sz),.61f),sz);
+        const float headIndent=.075f*std::exp(-10.f*(x*radius+.21f)*(x*radius+.21f)-9.f*z*z*radius*radius);
+        return V3{radius*x*(.48f+seam),side*(.43f-headIndent)+ripples*radius,radius*z*(.48f+seam)};
+    };
+    const auto vertex=[&](unsigned row,unsigned column) {
+        const float u=float(column)/float(segments),v=float(row)/float(bands);
+        const float a=2.f*rf::pi*u,t=rf::pi*v;
+        auto normal=rf::cross(point(t+.004f,a)-point(t-.004f,a),point(t,a+.004f)-point(t,a-.004f));
+        const auto p=point(t,a);
+        if (rf::dot(normal,p)<0.f) normal=normal*-1.f;
+        if (rf::length(normal)<=1e-7f) normal={0,row? -1.f:1.f,0};
+        const float seam=.05f*std::exp(-480.f*(v-.5f)*(v-.5f));
+        return gfx::Vertex{p,rf::normalized(normal),colored({.96f,.95f,.88f,1},1.f-seam),u,v};
+    };
+    for (unsigned i=0;i<bands;++i) for (unsigned j=0;j<segments;++j)
+        pillow.smoothQuad(vertex(i,j),vertex(i+1u,j),vertex(i+1u,j+1u),vertex(i,j+1u));
+    return std::move(pillow.vertices);
 }
 
 void hall(Builder& b) {
@@ -287,6 +360,13 @@ void hall(Builder& b) {
     b.box(Finish::Timber,{.82f,.101f,.675f},{5.52f,.20f,.062f},trim);
     b.box(Finish::Timber,{.82f,2.582f,.703f},{5.52f,.093f,.055f},trim);
     b.box(Finish::Plaster,{.82f,2.743f,-.30f},{5.52f,.12f,2.33f},linen,0.f,false);
+    b.box(Finish::Cloth,{.38f,.016f,-.40f},{3.26f,.029f,.69f},colored(sage,.70f));
+    b.box(Finish::Cloth,{.38f,.033f,-.40f},{3.17f,.005f,.598f},colored(clay,.81f));
+    for (float end:{-1.f,1.f}) for (unsigned thread=0;thread<27u;++thread) {
+        const float z=-.716f+float(thread)*.024f;
+        b.vane(Finish::Bedding,{.38f+end*1.62f,.032f,z},{.38f+end*(1.664f+.021f*random01(thread*263u)),.023f,z},
+            .004f,.003f,linen);
+    }
     for (float x:{-.42f,2.42f}) {
         b.box(Finish::Timber,{x,1.13f,.682f},{.88f,2.30f,.114f},trim);
         b.box(Finish::Timber,{x,1.072f,.608f},{.739f,2.126f,.064f},cedar);
@@ -296,6 +376,7 @@ void hall(Builder& b) {
     }
     b.photo({.98f,1.65f,.651f},{.63f,.41f,.045f},sage,soil);
     b.photo({1.53f,1.50f,.651f},{.32f,.33f,.045f},blue,sage);
+    b.box(Finish::Timber,{1.14f,.846f,.678f},{1.26f,.053f,.056f},colored(cedar,1.04f));
     b.box(Finish::Lamp,{.95f,2.638f,-.02f},{.213f,.130f,.213f},linen);
 }
 
@@ -322,9 +403,9 @@ void bedroom(Builder& b) {
     for (float x=-3.70f;x<=-2.37f;x+=.108f)
         b.box(Finish::Timber,{x,.76f,-3.719f},{.080f,.57f,.045f},oak);
     b.box(Finish::Bedding,{-3.03f,.466f,-2.69f},{1.36f,.235f,2.09f},linen);
+    const auto pillow=pillowMesh();
     for (float x:{-3.37f,-2.72f}) {
-        b.ball(Finish::Bedding,{x,.617f,-3.38f},{.59f,.178f,.57f},trim);
-        b.box(Finish::Bedding,{x,.618f,-3.12f},{.42f,.035f,.09f},linen);
+        b.at(Finish::Bedding).box(pillow,{x,.625f,-3.38f},{.615f,.178f,.565f},trim,x>-3.f?.055f:-.04f);
     }
     b.box(Finish::Cloth,{-2.38f,.017f,-1.99f},{1.73f,.033f,.96f},sage);
     for (float x=-3.17f;x<-1.60f;x+=.055f)
@@ -341,6 +422,10 @@ void bedroom(Builder& b) {
     b.box(Finish::Matte,{-1.82f,.690f,-3.46f},{.19f,.085f,.088f},colored(blue,.38f));
     b.box(Finish::Matte,{-1.82f,.695f,-3.411f},{.15f,.037f,.004f},sage);
     b.box(Finish::Matte,{-1.83f,.674f,-3.61f},{.16f,.021f,.19f},clay,.16f);
+    b.box(Finish::Matte,{-1.86f,.689f,-3.67f},{.12f,.004f,.156f},{.80f,.76f,.64f,1},.14f);
+    constexpr std::array tumbler{UV{.002f,0},UV{.039f,0},UV{.044f,.006f},UV{.048f,.025f},UV{.050f,.102f},
+        UV{.048f,.107f},UV{.045f,.105f},UV{.044f,.026f},UV{.036f,.012f},UV{.001f,.012f}};
+    b.vessel(Finish::Glass,{-1.76f,.664f,-3.27f},1.f,{.79f,.89f,.92f,.23f},tumbler);
     b.box(Finish::Timber,{-.62f,1.04f,-4.01f},{.89f,2.08f,.66f},oak);
     for (float x:{-.84f,-.41f}) {
         b.box(Finish::Timber,{x,1.09f,-3.669f},{.40f,1.89f,.051f},colored(cedar,1.12f));
@@ -374,12 +459,23 @@ void bathroom(Builder& b) {
     const V3 vanity{1.30f,.433f,-3.90f};
     b.box(Finish::Timber,vanity,{1.27f,.82f,.68f},colored(sage,1.07f));
     b.box(Finish::Tile,{1.30f,.863f,-3.89f},{1.38f,.105f,.76f},trim);
-    b.ball(Finish::Tile,{1.30f,.906f,-3.85f},{.71f,.108f,.54f},stone);
-    b.ball(Finish::Tile,{1.30f,.933f,-3.83f},{.58f,.057f,.43f},colored(blue,.73f));
-    b.round(Finish::Chrome,{1.30f,.946f,-4.12f},{.086f,.068f,.086f},steel);
-    b.vane(Finish::Chrome,{1.30f,.95f,-4.12f},{1.30f,1.126f,-4.12f},.039f,.040f,steel);
-    b.vane(Finish::Chrome,{1.30f,1.126f,-4.12f},{1.30f,1.129f,-3.76f},.036f,.037f,steel);
-    b.vane(Finish::Chrome,{1.30f,1.129f,-3.76f},{1.30f,1.082f,-3.76f},.044f,.042f,steel);
+    constexpr std::array basin{UV{.002f,0},UV{.196f,0},UV{.216f,.007f},UV{.267f,.025f},UV{.308f,.051f},
+        UV{.322f,.071f},UV{.323f,.081f},UV{.317f,.087f},UV{.307f,.087f},UV{.299f,.079f},UV{.286f,.061f},
+        UV{.260f,.044f},UV{.208f,.027f},UV{.133f,.019f},UV{.034f,.015f},UV{.002f,.015f}};
+    b.vessel(Finish::Porcelain,{1.30f,.915f,-3.824f},.72f,{.88f,.91f,.86f,1},basin);
+    b.round(Finish::Chrome,{1.30f,.935f,-3.782f},{.054f,.006f,.054f},steel);
+    b.round(Finish::Matte,{1.30f,.939f,-3.782f},{.034f,.004f,.034f},{.086f,.084f,.078f,1});
+    b.round(Finish::Chrome,{1.30f,.947f,-4.121f},{.097f,.066f,.097f},steel);
+    b.tube(Finish::Chrome,.0185f,{.70f,.73f,.75f,1},std::array{V3{1.30f,.941f,-4.115f},
+        V3{1.30f,1.102f,-4.114f},V3{1.30f,1.138f,-4.111f},V3{1.30f,1.154f,-4.102f},
+        V3{1.30f,1.165f,-4.088f},V3{1.30f,1.171f,-4.063f},V3{1.30f,1.168f,-3.938f},
+        V3{1.30f,1.165f,-3.809f},V3{1.30f,1.155f,-3.782f},V3{1.30f,1.138f,-3.768f},
+        V3{1.30f,1.117f,-3.762f},V3{1.30f,1.090f,-3.760f}});
+    b.round(Finish::Chrome,{1.30f,1.089f,-3.761f},{.045f,.017f,.046f},{.53f,.56f,.58f,1});
+    b.round(Finish::Matte,{1.30f,1.079f,-3.761f},{.031f,.005f,.031f},{.14f,.155f,.17f,1});
+    b.round(Finish::Chrome,{1.459f,.936f,-4.102f},{.096f,.041f,.097f},steel);
+    b.round(Finish::Chrome,{1.459f,.963f,-4.102f},{.058f,.037f,.057f},{.57f,.60f,.62f,1});
+    b.vane(Finish::Chrome,{1.458f,.982f,-4.108f},{1.515f,1.002f,-4.06f},.024f,.019f,steel);
     for (float x:{1.00f,1.61f}) {
         b.box(Finish::Timber,{x,.54f,-3.547f},{.53f,.52f,.053f},colored(sage,.92f));
         b.box(Finish::Chrome,{x+.08f,.63f,-3.51f},{.098f,.020f,.037f},steel);
@@ -387,11 +483,16 @@ void bathroom(Builder& b) {
     b.box(Finish::Timber,{1.30f,1.68f,-4.45f},{1.05f,.91f,.079f},cedar);
     b.box(Finish::Chrome,{1.30f,1.68f,-4.40f},{.95f,.81f,.029f},{.77f,.81f,.79f,1});
     b.box(Finish::Lamp,{1.30f,2.205f,-4.44f},{.87f,.084f,.14f},trim);
-    b.round(Finish::Tile,{.82f,.971f,-3.90f},{.14f,.155f,.14f},sage);
+    constexpr std::array bathroomCup{UV{.001f,0},UV{.054f,0},UV{.062f,.007f},UV{.069f,.116f},UV{.068f,.128f},
+        UV{.064f,.130f},UV{.061f,.126f},UV{.056f,.016f},UV{.001f,.014f}};
+    b.vessel(Finish::Porcelain,{.82f,.915f,-3.90f},1.f,sage,bathroomCup);
     b.vane(Finish::Matte,{.82f,1.00f,-3.90f},{.75f,1.142f,-3.94f},.016f,.016f,blue);
     b.vane(Finish::Matte,{.87f,1.00f,-3.90f},{.92f,1.15f,-3.88f},.016f,.016f,clay);
     b.box(Finish::Tile,{1.84f,.929f,-3.77f},{.19f,.034f,.133f},stone);
     b.box(Finish::Matte,{1.84f,.955f,-3.77f},{.128f,.042f,.083f},ivory,.13f);
+    b.round(Finish::Matte,{1.87f,1.012f,-4.06f},{.102f,.188f,.105f},{.44f,.64f,.61f,1});
+    b.round(Finish::Chrome,{1.87f,1.126f,-4.06f},{.040f,.052f,.041f},steel);
+    b.vane(Finish::Matte,{1.87f,1.155f,-4.06f},{1.87f,1.155f,-4.011f},.023f,.019f,trim);
     b.vane(Finish::Chrome,{2.10f,1.30f,-4.16f},{2.82f,1.30f,-4.16f},.027f,.027f,steel);
     for(unsigned fold=0;fold<13u;++fold)
         b.box(Finish::Cloth,{2.47f+float(fold)*.044f-.28f,1.09f,-4.11f+.016f*float(fold%2u)},
@@ -422,7 +523,12 @@ void kitchen(Builder& b) {
         b.box(Finish::Timber,{3.94f,.431f,z},{.67f,.84f,.66f},sage);
         b.box(Finish::Timber,{3.583f,.431f,z},{.046f,.67f,.585f},colored(sage,.86f));
         b.box(Finish::Chrome,{3.551f,.649f,z},{.042f,.021f,.148f},steel);
-        if (z<2.8f) b.box(Finish::Timber,{4.00f,2.15f,z},{.54f,.64f,.65f},oak);
+        if (z<2.8f) {
+            b.box(Finish::Timber,{4.00f,2.15f,z},{.54f,.64f,.65f},oak);
+            b.box(Finish::Timber,{3.710f,2.15f,z},{.045f,.594f,.600f},colored(oak,1.06f));
+            b.box(Finish::Timber,{3.685f,2.17f,z},{.023f,.450f,.459f},colored(cedar,1.15f));
+            b.vane(Finish::Chrome,{3.655f,1.908f,z+.14f},{3.655f,1.908f,z-.14f},.014f,.016f,steel);
+        }
     }
     b.box(Finish::Tile,{3.91f,.894f,1.71f},{.79f,.092f,3.55f},stone);
     b.box(Finish::Chrome,{3.92f,.949f,1.09f},{.54f,.034f,.69f},steel);
@@ -438,6 +544,13 @@ void kitchen(Builder& b) {
     b.box(Finish::Matte,{3.201f,1.65f,3.74f},{.010f,.21f,.14f},clay,.0f);
     b.round(Finish::Tile,{3.71f,1.08f,.29f},{.16f,.268f,.16f},clay);
     b.round(Finish::Timber,{3.71f,1.22f,.29f},{.174f,.027f,.174f},cedar);
+    b.box(Finish::Timber,{3.94f,1.031f,3.084f},{.384f,.157f,.490f},colored(oak,.94f));
+    b.box(Finish::Timber,{3.738f,1.067f,3.084f},{.030f,.080f,.447f},colored(cedar,1.09f));
+    for (unsigned piece=0;piece<4u;++piece) {
+        const float z=2.970f+.079f*float(piece);
+        b.ball(Finish::Matte,{3.963f,1.137f,z},{.096f,.098f,.093f},colored(clay,.85f+.14f*float(piece)));
+        b.vane(Finish::Timber,{3.965f,1.185f,z},{3.979f,1.205f,z+.008f},.008f,.009f,cedar);
+    }
 
     constexpr float tableX=1.05f,tableZ=2.58f;
     b.box(Finish::Timber,{tableX,.743f,tableZ},{1.86f,.093f,.99f},oak);
@@ -455,25 +568,43 @@ void kitchen(Builder& b) {
         for (float x:{tableX-.208f,tableX+.208f}) b.box(Finish::Timber,{x,.699f,rear},{.062f,.548f,.065f},cedar);
     }
     b.box(Finish::Cloth,{.86f,.793f,2.76f},{.68f,.007f,.40f},colored(sage,.70f),.03f);
-    b.round(Finish::Tile,{.965f,.801f,2.76f},{.35f,.021f,.35f},trim);
-    b.ball(Finish::Tile,{.965f,.825f,2.76f},{.235f,.077f,.235f},ivory);
-    b.ball(Finish::Matte,{.965f,.863f,2.76f},{.194f,.018f,.194f},{.63f,.49f,.31f,1});
-    for (unsigned crumb=0;crumb<31u;++crumb) {
-        const float angle=float(crumb)*2.3999632f,r=.090f*std::sqrt(random01(crumb*171u));
-        b.ball(Finish::Matte,{.965f+r*std::cos(angle),.872f,2.76f+r*std::sin(angle)},
-            {.014f,.012f,.012f},colored(crumb%5u?ivory:clay,.67f+.23f*random01(crumb+7u)));
+    constexpr std::array plate{UV{.001f,0},UV{.097f,0},UV{.118f,.008f},UV{.160f,.014f},UV{.176f,.023f},
+        UV{.177f,.027f},UV{.171f,.028f},UV{.148f,.021f},UV{.119f,.014f},UV{.001f,.013f}};
+    constexpr std::array bowl{UV{.001f,0},UV{.055f,0},UV{.063f,.005f},UV{.083f,.013f},UV{.104f,.034f},
+        UV{.121f,.058f},UV{.128f,.072f},UV{.126f,.077f},UV{.121f,.078f},UV{.117f,.073f},UV{.110f,.059f},
+        UV{.097f,.034f},UV{.078f,.021f},UV{.054f,.015f},UV{.001f,.014f}};
+    constexpr Color glaze{.78f,.85f,.81f,1};
+    b.vessel(Finish::Porcelain,{.965f,.797f,2.76f},1.f,glaze,plate);
+    b.vessel(Finish::Porcelain,{.965f,.809f,2.76f},1.f,{.84f,.87f,.80f,1},bowl);
+    b.ball(Finish::Matte,{.965f,.856f,2.76f},{.209f,.029f,.209f},{.66f,.55f,.39f,1});
+    for (unsigned crumb=0;crumb<48u;++crumb) {
+        const float angle=float(crumb)*2.3999632f,r=.097f*std::sqrt(random01(crumb*171u));
+        const float height=.872f-.014f*(r/.106f)*(r/.106f)+.005f*random01(crumb*489u+17u);
+        const Color grain=crumb%11u?ivory:Color{.34f,.24f,.27f,1};
+        b.ball(Finish::Matte,{.965f+r*std::cos(angle),height,2.76f+r*std::sin(angle)},
+            {.017f,.007f,.010f},colored(grain,.67f+.23f*random01(crumb+7u)));
     }
-    b.round(Finish::Tile,{.53f,.85f,2.54f},{.125f,.114f,.125f},clay);
-    b.round(Finish::Matte,{.53f,.907f,2.54f},{.104f,.007f,.104f},cedar);
-    b.vane(Finish::Tile,{.587f,.881f,2.54f},{.628f,.862f,2.54f},.018f,.020f,clay);
-    b.vane(Finish::Tile,{.628f,.862f,2.54f},{.587f,.826f,2.54f},.017f,.020f,clay);
+    constexpr std::array mug{UV{.001f,0},UV{.045f,0},UV{.053f,.007f},UV{.059f,.018f},UV{.063f,.112f},
+        UV{.061f,.117f},UV{.058f,.116f},UV{.056f,.109f},UV{.051f,.023f},UV{.043f,.009f},UV{.002f,.009f}};
+    b.vessel(Finish::Porcelain,{.53f,.794f,2.54f},.98f,colored(clay,1.12f),mug);
+    b.round(Finish::Tile,{.53f,.895f,2.54f},{.109f,.004f,.107f},{.094f,.052f,.030f,1});
+    b.tube(Finish::Porcelain,.009f,clay,std::array{V3{.582f,.89f,2.54f},V3{.61f,.887f,2.54f},
+        V3{.632f,.869f,2.54f},V3{.631f,.849f,2.54f},V3{.61f,.828f,2.54f},V3{.581f,.822f,2.54f}});
+    b.ball(Finish::Chrome,{1.18f,.803f,2.61f},{.032f,.009f,.048f},{.68f,.71f,.72f,1});
+    b.vane(Finish::Chrome,{1.18f,.803f,2.635f},{1.225f,.802f,2.801f},.012f,.005f,steel);
     b.box(Finish::Timber,notebook+V3{0,-.013f,0},{.365f,.016f,.432f},cedar);
     b.box(Finish::Matte,notebook+V3{0,.0001f,0},{.351f,.014f,.412f},linen);
     for (unsigned ring=0;ring<13u;++ring) {
         const float z=notebook.z-.18f+float(ring)*.028f;
-        b.vane(Finish::Chrome,{notebook.x-.185f,.802f,z},{notebook.x-.153f,.802f,z},.008f,.009f,steel);
+        std::array<V3,11> wire;
+        for (unsigned i=0;i<wire.size();++i) {
+            const float a=1.98f*rf::pi*float(i)/float(wire.size()-1u);
+            wire[i]={notebook.x-.168f+.015f*std::cos(a),notebook.y+.019f*std::sin(a),z+.006f*float(i)/float(wire.size())};
+        }
+        b.tube(Finish::Chrome,.0019f,{.51f,.54f,.55f,1},wire);
     }
-    b.vane(Finish::Timber,{1.72f,.812f,2.35f},{1.96f,.812f,2.43f},.011f,.011f,colored(blue,.48f));
+    b.tube(Finish::Matte,.005f,colored(blue,.60f),std::array{V3{1.76f,.802f,2.334f},V3{1.927f,.802f,2.390f}});
+    b.tube(Finish::Chrome,.0054f,steel,std::array{V3{1.748f,.802f,2.330f},V3{1.778f,.802f,2.341f}});
     b.round(Finish::Lamp,{1.03f,2.40f,2.53f},{.373f,.238f,.373f},ivory);
 }
 
@@ -552,6 +683,23 @@ void garage(Builder& b) {
     }
     b.box(Finish::Matte,{-2.76f,.40f,-5.18f},{.79f,.72f,.56f},colored(clay,.65f));
     for (float y:{.254f,.438f,.61f}) b.box(Finish::Chrome,{-2.76f,y,-4.889f},{.47f,.029f,.034f},steel);
+    b.box(Finish::Concrete,{3.25f,1.029f,-.89f},{.107f,.71f,5.27f},{.39f,.48f,.44f,1});
+    b.box(Finish::Timber,{3.21f,1.405f,-.89f},{.17f,.057f,5.29f},cedar);
+    b.box(Finish::Timber,{2.83f,1.28f,-2.62f},{1.07f,.055f,.45f},oak);
+    b.box(Finish::Matte,{2.78f,1.395f,-2.62f},{.47f,.178f,.312f},colored(sage,.71f));
+    b.box(Finish::Chrome,{2.78f,1.484f,-2.60f},{.13f,.032f,.070f},steel);
+    for (unsigned can=0;can<3u;++can) {
+        const float x=2.52f+.18f*float(can);
+        const V3 base{x,.022f,2.52f};
+        b.round(Finish::Matte,base+V3{0,.146f,0},{.155f,.29f,.157f},can%2u?colored(clay,1.11f):sage);
+        b.round(Finish::Chrome,base+V3{0,.299f,0},{.056f,.032f,.056f},steel);
+    }
+    std::array<V3,49> hose;
+    for (unsigned i=0;i<hose.size();++i) {
+        const float t=float(i)/float(hose.size()-1u),a=t*5.25f*rf::pi;
+        hose[i]={2.76f+(.299f-.098f*t)*std::cos(a),.039f+.019f*t,1.50f+(.349f-.114f*t)*std::sin(a)};
+    }
+    b.tube(Finish::Matte,.0125f,{.31f,.29f,.141f,1},hose);
     for (unsigned i=0;i<8u;++i) {
         const float x=(random01(i*417u)-.5f)*2.9f,z=(random01(i*61u)-.5f)*7.0f;
         b.ball(Finish::Concrete,{x,.024f,z},{.24f+.42f*random01(i*83u),.003f,.12f+.27f*random01(i*61u+1u)},colored(steel,.61f));
@@ -580,6 +728,17 @@ void garage(Builder& b) {
     for (float side:{-1.f,1.f})
         b.box(Finish::Timber,{homeX+side*1.35f,1.34f,homeZ+5.83f},{.103f,2.11f,.103f},trim);
     b.box(Finish::Lamp,{homeX-1.05f,1.68f,homeZ+4.79f},{.15f,.23f,.115f},ivory);
+    for (unsigned i=0;i<4u;++i) {
+        const float x=5.1f+1.7f*float(i),z=5.77f+.21f*std::sin(float(i));
+        const auto color=colored(Color{.69f,.83f,.51f,1},.91f+.08f*random01(i*155u));
+        b.box(Finish::Timber,{x,.052f,z},{.73f,.13f,.62f},cedar);
+        for (unsigned spray=0;spray<9u;++spray) {
+            const float a=2.399963f*float(spray)+float(i)*.78f;
+            const V3 position{x+.29f*std::sin(a),.25f+.14f*random01(i*31u+spray),z+.22f*std::cos(a)};
+            leafCard(b,position,{.49f*std::cos(a),.045f,.49f*std::sin(a)},
+                {.105f*std::sin(a),.47f,.058f*std::cos(a)},(i+spray)%4u,color);
+        }
+    }
     for (unsigned i=0;i<43u;++i) {
         const float x=-82.f+float(i)*3.95f,z=-15.f-21.f*random01(i*50u+19u),h=4.1f+5.4f*random01(i*67u);
         oakTree(b,{x,grade(x,z),z},h,9193u+i*223u);
@@ -660,11 +819,14 @@ gfx::TextureId notebookPage(Assets& assets) {
         float advance=0.f;
         for (char c:phrase) advance+=glyph(c).advance;
         float pen=.5f*(float(width)+64.f-advance*scale);
+        unsigned gesture=3u;
         for (char c:phrase) {
             const auto& g=glyph(c);
-            const auto left=int(std::floor(pen+float(g.x)*scale)),y0=int(std::floor(top+float(g.y)*scale));
-            for (int j=0;j<int(float(g.height)*scale);++j) for (int i=0;i<int(float(g.width)*scale);++i) {
-                const int x=left+i,y=y0+j;
+            const float settle=2.8f*std::sin(float(gesture)*1.74f)+.005f*(pen-float(width)*.5f);
+            const auto left=int(std::floor(pen+float(g.x)*scale)),y0=int(std::floor(top+float(g.y)*scale+settle));
+            const int glyphHeight=int(float(g.height)*scale);
+            for (int j=0;j<glyphHeight;++j) for (int i=0;i<int(float(g.width)*scale);++i) {
+                const int x=left+i+int(.113f*float(glyphHeight-j)),y=y0+j;
                 if (x<0 || x>=width || y<0 || y>=height) continue;
                 const float coverage=float(g.alpha[std::size_t(int(float(j)/scale))*g.width+int(float(i)/scale)])/255.f;
                 auto* pixel=paper.data()+(std::size_t(y)*width+x)*4u;
@@ -672,6 +834,7 @@ gfx::TextureId notebookPage(Assets& assets) {
                     pixel[ch]=static_cast<unsigned char>(rf::mix(float(pixel[ch]),float(ink[ch]),coverage));
             }
             pen+=g.advance*scale;
+            ++gesture;
         }
     };
     constexpr std::string_view message="start a new life today!";
@@ -706,9 +869,15 @@ Set::Set(Assets& assets) {
             parts_[roomIndex].push_back({assets.mesh(b.batches[i].vertices),finish[i]});
     }
     MeshBuilder page;
-    constexpr float pageHeight=.8045f;
-    page.quad({notebook.x-.17f,pageHeight,notebook.z-.200f},{notebook.x+.17f,pageHeight,notebook.z-.200f},
-        {notebook.x+.17f,pageHeight,notebook.z+.200f},{notebook.x-.17f,pageHeight,notebook.z+.200f},{},{0,1,0});
+    const auto paper=[&](unsigned row,unsigned col) {
+        const float u=float(col)/24.f,v=float(row)/24.f;
+        const float curl=.0048f*smooth(.85f,1.f,u)*smooth(.60f,1.f,v);
+        const float texture=.00185f*std::sin(12.f*u+3.1f*v);
+        return gfx::Vertex{{notebook.x+.34f*(u-.5f),notebook.y+.0135f+curl+texture,notebook.z+.40f*(v-.5f)},
+            {0,1,0},{},u,v};
+    };
+    for (unsigned r=0;r<24u;++r) for (unsigned c=0;c<24u;++c)
+        page.smoothQuad(paper(r,c),paper(r+1u,c),paper(r+1u,c+1u),paper(r,c+1u));
     gfx::Material print;
     print.albedo={.71f,.71f,.71f,1};
     print.albedoTexture=notebookPage(assets);
@@ -722,15 +891,20 @@ Set::Set(Assets& assets) {
         lights_[unsigned(room)].push_back(gfx::pointLightLumens(source,lumens,radius,color));
     };
     add(Room::Bedroom,{-2.73f,1.94f,-4.15f},82.f,6.2f,{1.f,.87f,.75f,1});
+    lights_[unsigned(Room::Bedroom)].back().sourceSpan={.79f,0,0};
+    lights_[unsigned(Room::Bedroom)].back().sourceCrossSpan={0,.42f,0};
     add(Room::Bedroom,{-2.11f,1.07f,-3.54f},8.f,2.4f,{1.f,.66f,.43f,1});
     add(Room::Bedroom,{.95f,2.53f,-.01f},35.f,4.6f,{1.f,.91f,.74f,1});
     add(Room::Bedroom,{-1.59f,1.75f,-2.26f},40.f,3.4f,{.88f,.94f,1.f,1});
     add(Room::Bedroom,{-1.01f,1.80f,-.85f},28.f,4.4f,{.85f,.92f,1.f,1});
     add(Room::Bath,{1.30f,2.16f,-4.22f},72.f,4.8f,{1.f,.90f,.77f,1});
+    lights_[unsigned(Room::Bath)].back().sourceSpan={.41f,0,0};
     add(Room::Bath,{3.46f,1.97f,-4.21f},68.f,5.0f,{.77f,.88f,1.f,1});
     add(Room::Bath,{.95f,2.53f,-.01f},39.f,5.f,{1.f,.91f,.74f,1});
     add(Room::Bath,{2.14f,1.53f,-1.80f},36.f,4.4f,{.87f,.95f,1.f,1});
     add(Room::Kitchen,{1.25f,2.17f,3.99f},83.f,7.f,{1.f,.86f,.68f,1});
+    lights_[unsigned(Room::Kitchen)].back().sourceSpan={1.16f,0,0};
+    lights_[unsigned(Room::Kitchen)].back().sourceCrossSpan={0,.38f,0};
     add(Room::Kitchen,{1.03f,2.29f,2.53f},53.f,4.f,{1.f,.87f,.72f,1});
     add(Room::Kitchen,{2.14f,1.43f,2.21f},45.f,3.4f,{.98f,.95f,.86f,1});
     add(Room::Kitchen,{-.44f,1.88f,1.49f},33.f,4.8f,{.80f,.89f,1.f,1});
@@ -740,6 +914,8 @@ Set::Set(Assets& assets) {
     lights_[unsigned(Room::Garage)].back().sourceSpan={1.42f,0,0};
     add(Room::Garage,{-3.6f,2.91f,5.48f},61.f,6.2f,{1.f,.88f,.78f,1});
     add(Room::Garage,{-2.35f,1.85f,3.78f},62.f,4.8f,{.80f,.88f,1.f,1});
+    add(Room::Garage,{2.74f,2.19f,3.14f},82.f,5.9f,{.89f,.94f,1.f,1});
+    lights_[unsigned(Room::Garage)].back().sourceCrossSpan={0,.47f,0};
 }
 
 void Set::draw(gfx::Renderer& renderer,Room room,float seconds) const {
@@ -756,20 +932,46 @@ void Set::draw(gfx::Renderer& renderer,Room room,float seconds) const {
         auto blanket=cloth;
         blanket.albedo={.32f,.45f,.48f,1};
         scene_detail::submit(renderer,blanket_,blanket,
-            rf::compose({-3.01f-.23f*slide,.757f-.105f*slide,-2.50f+.49f*slide},{},
+            rf::compose({-3.01f-.23f*slide,.815f-.163f*slide,-2.50f+.49f*slide},{},
                 {1.36f-.42f*slide,.44f+.09f*slide,1.62f-.34f*slide}),11486500u);
     }
     if (room==Room::Bath && seconds>arriveBath+.70f && seconds<leaveBath-.49f) {
-        gfx::Material water{{.50f,.72f,.80f,1}};
-        water.roughness=.22f;
-        water.clearcoat=.61f;
+        gfx::Material water{{.74f,.85f,.88f,.59f}};
+        water.roughness=.16f;
+        water.clearcoat=.79f;
+        water.alphaMode=gfx::AlphaMode::Blend;
         water.castShadow=water.castLocalShadow=false;
         for (unsigned i=0;i<14u;++i) {
             const float t=std::fmod(seconds*2.75f+.071f*float(i),1.f);
             const float dribble=.006f*std::sin(float(i)*2.4f+seconds*4.3f);
-            const V3 center{1.30f+dribble,1.083f-.165f*t*t,-3.76f+.027f*t};
-            scene_detail::submit(renderer,tapDrop_,water,rf::compose(center,{}, {.009f,.021f,.009f}),11486550u+i,false);
+            const V3 center{1.30f+dribble,1.080f-.142f*t*t,-3.762f+.025f*t};
+            scene_detail::submit(renderer,tapDrop_,water,rf::compose(center,{}, {.007f,.013f+.009f*t,.007f}),11486550u+i,false);
         }
+        std::array<gfx::ParticleSprite,10> splash;
+        for (unsigned i=0;i<splash.size();++i) {
+            const float t=std::fmod(3.9f*seconds+.132f*float(i),1.f),angle=float(i)*2.399963f;
+            auto& drop=splash[i];
+            drop.position={1.30f+.073f*t*std::cos(angle),.942f+.080f*t*(1.f-t),-3.739f+.073f*t*std::sin(angle)};
+            drop.color={.72f,.85f,.94f,.42f*(1.f-t)};
+            drop.size=.009f+.012f*t;
+            drop.age=t;
+            drop.style=gfx::ParticleStyle::WaterDrop;
+        }
+        renderer.particles(splash);
+    }
+    if (room==Room::Kitchen && seconds>arriveTable-.70f && seconds<garageCut) {
+        std::array<gfx::ParticleSprite,6> steam;
+        for (unsigned i=0;i<steam.size();++i) {
+            const float t=std::fmod(.45f*seconds+.16f*float(i),1.f);
+            auto& curl=steam[i];
+            curl.position={.530f+.047f*t*std::sin(seconds*2.f+5.f*t),.909f+.19f*t,2.540f+.031f*t*t};
+            curl.color={.88f,.92f,.93f,.086f*(1.f-t)*smooth(0.f,.13f,t)};
+            curl.size=.024f+.084f*t;
+            curl.stretch=.35f;
+            curl.age=t;
+            curl.style=gfx::ParticleStyle::Steam;
+        }
+        renderer.particles(steam);
     }
 }
 

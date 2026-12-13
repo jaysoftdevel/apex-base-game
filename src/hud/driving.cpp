@@ -101,11 +101,13 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const bool availableEvent=raceUnlocked(nearbyVenue,carClass,driverLevel);
     const auto* fuelSite=race.freeDrive()?cityLayout().nearbyFuel(v.state.position):nullptr;
     const bool prompt=facility || fuelSite || bool(availableEvent);
-    const float promptY=guidance?101.f:27.f;
+    const float topInset=careerStatusVisible_?32.f:0.f;
+    const float promptY=(guidance?101.f:27.f)+topInset;
     const V3 carForward=rf::transformVector(v.pose(interpolation),{0,0,1});
     RivalIntervals rivals;
     if (guidance) {
-        constexpr float x=471.f,y=19.f;
+        constexpr float x=471.f;
+        const float y=19.f+topInset;
         dashboard({x,y,338,68},routeColor);
         const auto& target=*navigation->target();
         label(mapWaypointName(target),x+69.f,y+7.f,17,white,Display);
@@ -149,21 +151,21 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     } else {
         const auto entries=unsigned(race.racers.size());
         if (entries==1u) {
-            dashboard({29,23,208,61},track.accent);
-            label(tournament?"CHAMPIONSHIP":"TIME TRIAL",43,29,12,track.accent,Mono);
-            label(tournament?"Round "+std::to_string(round)+" of "+std::to_string(roundCount):"Solo run",42,48,19,white,Display);
+            dashboard({29,23+topInset,208,61},track.accent);
+            label(tournament?"CHAMPIONSHIP":"TIME TRIAL",43,29+topInset,12,track.accent,Mono);
+            label(tournament?"Round "+std::to_string(round)+" of "+std::to_string(roundCount):"Solo run",42,48+topInset,19,white,Display);
         } else {
             const auto order=race.order();
             rivals=race.rivalIntervals(order);
             const auto spot=unsigned(std::find(order.begin(),order.end(),0u)-order.begin());
-            dashboard({29,23,208,75},track.accent);
-            label(tournament?"ROUND "+std::to_string(round)+" OF 4":"POSITION",43,28,12,track.accent,Mono);
-            mono(std::to_string(spot+1),42,37,49,white);
-            mono("/ "+std::to_string(entries),93,58,18,muted);
+            dashboard({29,23+topInset,208,75},track.accent);
+            label(tournament?"ROUND "+std::to_string(round)+" OF 4":"POSITION",43,28+topInset,12,track.accent,Mono);
+            mono(std::to_string(spot+1),42,37+topInset,49,white);
+            mono("/ "+std::to_string(entries),93,58+topInset,18,muted);
             const unsigned visible=std::min(entries,4u),start=std::min(entries-visible,spot>1?spot-1:0);
             for (unsigned row=0;row<visible;++row) {
                 const unsigned place=start+row,id=order[place];
-                const float y=105.f+float(row)*23.3f;
+                const float y=105.f+topInset+float(row)*23.3f;
                 capsule(29,y,208,21.3f,7.f,id==0?Color{.095f,.166f,.151f,.95f}:tier);
                 mono(std::to_string(place+1),42,y+1,12,id==0?track.accent:muted);
                 renderer_.rect(63,y+7,3,8,id==0?track.accent:race.opponent(id).color);
@@ -172,7 +174,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
                     right(race.racers[id].progress.retired?"DNF":"FIN",223,y+2,10,muted,Mono);
             }
             if (!progress.retired) {
-                dashboard({29,207,208,74},track.accent);
+                dashboard({29,207+topInset,208,74},track.accent);
                 const auto row=[&](std::string_view direction,const std::optional<RivalInterval>& rival,float y) {
                     label(direction,43,y,10,muted,Mono);
                     if (rival) {
@@ -184,35 +186,35 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
                     if (rival && rival->seconds) interval=decimal(*rival->seconds,2)+" s";
                     right(interval,224,y+10.f,15,rival && rival->seconds?white:muted,Mono);
                 };
-                row("AHEAD",rivals.ahead,211.f);
-                renderer_.rect(43,244,181,1.f,{.32f,.48f,.54f,.31f});
-                row("BEHIND",rivals.behind,247.f);
+                row("AHEAD",rivals.ahead,211.f+topInset);
+                renderer_.rect(43,244+topInset,181,1.f,{.32f,.48f,.54f,.31f});
+                row("BEHIND",rivals.behind,247.f+topInset);
             }
         }
-        dashboard({1002,23,249,progress.done()?143.f:164.f},track.accent);
-        right(upper(track.name),1236,28,12,track.accent,Mono);
+        dashboard({1002,23+topInset,249,progress.done()?143.f:164.f},track.accent);
+        right(upper(track.name),1236,28+topInset,12,track.accent,Mono);
         const auto elapsed=timeText(progress.finish>0.f?progress.finish:race.elapsed());
-        mono(elapsed,1238-measure(elapsed,27,Mono),45,27,white);
+        mono(elapsed,1238-measure(elapsed,27,Mono),45+topInset,27,white);
         const auto lap=race.track.closed()?"LAP "+std::to_string(progress.lap(race.track,race.laps()))+" / "+std::to_string(race.laps()):
             upper(track.kind);
-        label(lap,1016,81,12,muted,Mono);
+        label(lap,1016,81+topInset,12,muted,Mono);
         if (records && !records->runs.empty())
-            right("PB "+recordTime(records->runs.front().time),1237,81,12,muted,Mono);
+            right("PB "+recordTime(records->runs.front().time),1237,81+topInset,12,muted,Mono);
         const float covered=progress.completion(race.track,race.laps());
-        label("RACE PROGRESS",1016,101,11,muted,Mono);
-        right(std::to_string(int(covered*100.f))+"%",1237,99,14,white,Mono);
-        meter(1015,119,222,5,covered,track.accent);
-        label("BEST LAP",1016,136,11,muted,Mono);
+        label("RACE PROGRESS",1016,101+topInset,11,muted,Mono);
+        right(std::to_string(int(covered*100.f))+"%",1237,99+topInset,14,white,Mono);
+        meter(1015,119+topInset,222,5,covered,track.accent);
+        label("BEST LAP",1016,136+topInset,11,muted,Mono);
         right(progress.best>0.f?timeText(progress.best):records && records->bestLap?recordTime(records->bestLap):"–",
-            1237,133,14,white,Mono);
+            1237,133+topInset,14,white,Mono);
         if (!progress.done()) {
             const auto guide=race.racingLine().at(progress.projection.s);
             const auto color=racingLineColor(racingLineStress(guide,rf::flatDistance({},v.state.velocity)));
-            label("TARGET SPEED",1016,155,11,muted,Mono);
+            label("TARGET SPEED",1016,155+topInset,11,muted,Mono);
             right(std::to_string(std::lround(units::speed(guide.targetSpeed,units_)))+
-                units::speedSuffix(units_),1237,151,15,color,Mono);
+                units::speedSuffix(units_),1237,151+topInset,15,color,Mono);
         }
-        label(eventEntryLabel(race.venue(),career!=nullptr),1016,progress.done()?153.f:174.f,9.3f,muted,Mono);
+        label(eventEntryLabel(race.venue(),career!=nullptr),1016,(progress.done()?153.f:174.f)+topInset,9.3f,muted,Mono);
     }
     const bool electric=v.spec().electric;
     if (fuelSite && !facility) {
@@ -258,7 +260,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     constexpr float weatherRight=1272.f,weatherWidth=160.f,weatherLeft=weatherRight-weatherWidth;
     constexpr Color weatherText{.91f,.95f,.97f,.96f},forecastText{.80f,.86f,.90f,.93f},
         weatherShadow{.008f,.016f,.025f,.90f};
-    const float weatherTop=race.freeDrive()?(open?100.f:8.f):190.f;
+    const float weatherTop=(race.freeDrive()?(open?100.f:8.f):190.f)+topInset;
     const bool forecast=weather.secondsUntilChange>=0.f;
     const bool daylight=minutes>=6*60 && minutes<18*60;
     capsule(weatherLeft,weatherTop,weatherWidth,forecast?40.f:24.f,5.f,{.012f,.026f,.039f,.29f});
@@ -601,8 +603,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     capsule(dialX-20.f,567.f,40.f,31.f,8.f,{.104f,.166f,.19f,.95f});
     dialLabel(electric && v.gear>0?"D":gearLabel(v.gear),565.f,25.f,track.accent,Display);
     label(electric?"EV":v.automatic?"AUTO":"MAN",dialX+27.f,574.f,9.5f,muted,Mono);
-    dialLabel("INTEGRITY  "+std::to_string(std::lround(integrity*100.f))+"%",603.f,11.f,integrityColor);
-    dialLabel(state,618.f,9.f,empty?warning:muted);
+    if (!careerStatusVisible_) dialLabel("INTEGRITY  "+std::to_string(std::lround(integrity*100.f))+"%",603.f,11.f,integrityColor);
+    dialLabel(state,careerStatusVisible_?607.f:618.f,9.f,empty?warning:muted);
 
     constexpr float fuelX=1002.f, width=250.f;
     dashboard({fuelX,649.f,width,40.f},integrityColor);
@@ -701,12 +703,12 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     if (!message.empty()) { notification=message; lapNotice=true; }
     if (!notification.empty()) {
         const Color color=progress.finish>0 || lapNotice?track.accent:warning;
-        const float y=prompt?promptY+83.f:guidance?101.f:37.f;
+        const float y=prompt?promptY+83.f:(guidance?101.f:37.f)+topInset;
         dashboard({431,y,418,47},color);
         label(notification,640.f-measure(notification,16,Mono)*.5f,y+12.f,16,color,Mono);
         if (progress.done()) {
             const std::string_view next="ENTER TO SHOW RESULTS";
-            label(next,640.f-measure(next,13,Mono)*.5f,95,13,white,Mono);
+            label(next,640.f-measure(next,13,Mono)*.5f,y+58.f,13,white,Mono);
         }
     } else if (!open && !guidance && !prompt && race.countdown()<=0.f) {
         const bool reverse=race.freeDrive() && rf::dot(carForward,mapForward)<0.f;
@@ -714,23 +716,23 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             const float direction=next->curvature>0?-1.f:1.f;
             const bool tight=std::abs(next->curvature)>.032f;
             const auto accent=next->distance<35.f && tight?warning:track.accent;
-            dashboard({538,23,204,48},accent);
-            renderer_.line(572,60,572,47,accent,2.9f);
-            renderer_.line(572,47,572+direction*15,40,accent,2.9f);
-            renderer_.line(572+direction*15,40,572+direction*7,38,accent,2.9f);
-            renderer_.line(572+direction*15,40,572+direction*12,49,accent,2.9f);
+            dashboard({538,23+topInset,204,48},accent);
+            renderer_.line(572,60+topInset,572,47+topInset,accent,2.9f);
+            renderer_.line(572,47+topInset,572+direction*15,40+topInset,accent,2.9f);
+            renderer_.line(572+direction*15,40+topInset,572+direction*7,38+topInset,accent,2.9f);
+            renderer_.line(572+direction*15,40+topInset,572+direction*12,49+topInset,accent,2.9f);
             const std::string arrow=(tight?"TIGHT ":"")+std::string(direction<0?"LEFT":"RIGHT");
-            label(arrow,602,28,13,accent,Mono);
-            label(next->distance<=5.f?"NOW":routeDistance(next->distance,units_),602,45,13,white,Mono);
+            label(arrow,602,28+topInset,13,accent,Mono);
+            label(next->distance<=5.f?"NOW":routeDistance(next->distance,units_),602,45+topInset,13,white,Mono);
         }
     }
     if (!race.freeDrive() && (race.countdown()>.0f || race.elapsed()<.81f)) {
         const bool go=race.countdown()<=0;
         const auto countdown=go?std::string("GO"):std::to_string(std::clamp(int(std::ceil(race.countdown())),1,3));
-        dashboard({550,129,180,122},go?track.accent:warning);
+        dashboard({550,129+topInset,180,122},go?track.accent:warning);
         const std::string_view text=go?"GREEN FLAG":"STARTING GRID";
-        label(text,640.f-measure(text,13,Mono)*.5f,144,13,track.accent,Mono);
-        label(countdown,640.f-measure(countdown,76,Display)*.5f,164,76,go?track.accent:white,Display);
+        label(text,640.f-measure(text,13,Mono)*.5f,144+topInset,13,track.accent,Mono);
+        label(countdown,640.f-measure(countdown,76,Display)*.5f,164+topInset,76,go?track.accent:white,Display);
     }
 }
 

@@ -16,6 +16,20 @@ Source builds copy the current assets into the game directory. For a pack-only p
 
 Windows 10 and 11 x64 use native Direct3D 12 with feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. Windows 10 requires build 18363.1350 or later. Builds 19041 and 19042 require revision 789 or later. The Windows offline installer includes the Agility SDK runtime. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
 
+### PC requirements to validate
+
+These are provisional hardware targets for release testing. Native GPU benchmarks are still needed to establish minimum and recommended performance.
+
+| Component | Minimum target | Recommended target |
+| --- | --- | --- |
+| OS | Windows 10 22H2 x64 or Windows 11 x64 | Windows 11 x64 |
+| CPU | Ryzen 5 3600 or Core i5-10400 | Ryzen 5 5600 or Core i5-12400 |
+| RAM | 16 GB | 32 GB |
+| GPU | GeForce RTX 2060 6 GB or Radeon RX 6600 8 GB | GeForce RTX 3060 12 GB or Radeon RX 6700 XT 12 GB |
+| Performance test | 1080p, Performance preset, target 30 FPS | 1080p, High preset, target 60 FPS |
+
+Use Ubuntu 24.04 LTS x86-64 with an OpenGL 4.6 Core driver as the Linux validation baseline. Start with the Minimal graphics preset. The packed player requires glibc 2.38 and GLIBCXX_3.4.32 or newer. [Ubuntu 24.04 LTS release notes](https://documentation.ubuntu.com/release-notes/24.04/)
+
 Hold **Shift** under throttle with a fitted, charged nitrous kit to engage overdrive. Nitrous adds up to 34% torque. Chase and Close move toward the car while widening the lens, making the car slightly larger as the background stretches. Hood and Cockpit narrow the view smoothly. Radial blur is strongest toward the edges, with a short blur toward the middle and a soft vignette. The renderer keeps the car and cockpit sharp as the streaks fade with the boost.
 
 Glassport uses right-hand traffic. The beltway and the north–south and east–west motorways each have three through lanes in both directions. Both cross-city routes connect to both directions of the beltway at each end. Two-lane turning links carry traffic between each pair of connecting carriageways. Local ramps connect the Beltway, M1 and M2 to surface streets, including six added accesses on the two cross-city motorways. Local exits begin with a gentle turn off the motorway. The Beltway uses 550-metre speed-change sections with 120-metre tapers. M1 and M2 use 140-metre speed-change sections with 72-metre tapers. Exit lanes lead into their off-ramps and end at the split. Acceleration lanes begin at their on-ramp connections. Short dotted lines tie the markings together and numbered signs guide drivers to the exits. The minimap draws the full visible highway deck and ramp curves. The three motorways use precomputed vertical profiles with gradual grade changes across shared decks. Concrete medians have 24-metre paved crossovers marked by cones that move when hit. The beltway encloses the metropolitan street network, with apartments, shops, offices, houses and workshops along the district streets. Connected suburban streets and neighborhood loops extend outside the Beltway. New residential plots fill suitable frontage, with smaller houses, local shops, and wider lots farther from downtown. The map shows eight more suburban races, 12 neighborhood workshops and eight additional fuel stops. Buildings and highway supports clear street pavement, waterfront routes, driveways and motorway decks.
@@ -318,7 +332,7 @@ Orchard Run starts beside a covered grandstand and an eight-bay pit building. Th
 
 Choose **New career** on the title screen and select one of six drivers. Their story leads into a 33-second, real-time film at Moorland Safehouse on Willow Valley Road. The opening uses the selected digital actor, dawn and interior lighting, and synchronized environmental sound. Skip with **Enter**, **A**, or **Esc**. The private garage contains a worn Gritline 16 and the new driver has **$2,000** for fuel, service, and upgrades.
 
-Finish events to earn prize money and driver experience. Finish position, venue, car class and rival skill affect the payout. The **Progression tree** shows driver levels 1 through 20, driver XP, and the requirements for powertrain, chassis, and body upgrades. The character, experience, cash, fitted parts, mileage, fuel, and wear are stored in `career.txt`.
+Finish events to earn prize money and driver experience. Finish position, venue, car class and rival skill affect the payout. The top career status bar displays the current driver, level, progress toward the next level, cash, active car class and score, and body integrity. It stays visible in the career garage, on the map, and during driving. The **Progression tree** shows driver levels 1 through 20 and the requirements for powertrain, chassis, and body upgrades. The character, experience, cash, fitted parts, mileage, fuel, and wear are stored in `career.txt`.
 
 Existing careers keep their garage, funds, debt and experience. Saves from before the experience system receive XP based on past finishes. Choosing **Start new career** in the career garage archives the previous profile and its automatic checkpoint before the new profile is saved.
 

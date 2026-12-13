@@ -147,6 +147,7 @@ add_executable(apex-relay
     src/app/verify_session.cpp
     src/hud/career.cpp
     src/hud/career_roster.cpp
+    src/hud/career_status.cpp
     src/hud/career_progress.cpp
     src/hud/driving.cpp
     src/hud/graphics_menus.cpp

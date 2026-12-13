@@ -156,6 +156,10 @@ void Game::captureCareer(const std::filesystem::path& out) {
     finishCareerIntro();
     capture("gritline-16-safehouse");
     act({SafehouseDrive});
+    capture("career-status-driving");
+    setMap(true);
+    capture("career-status-map");
+    setMap(false);
     careerHub();
     capture("gritline-16-career");
     act({5});

@@ -107,6 +107,8 @@ Interface::Interface(gfx::Renderer& renderer,const std::filesystem::path& path) 
     usableFont_=true;
 }
 Interface::~Interface() {
+    for (const auto texture:careerPortraitAtlases_)
+        if (texture.value) renderer_.destroyTexture(texture);
     if (fontAtlas_.value) renderer_.destroyTexture(fontAtlas_);
     if (titleShade_.value) renderer_.destroyTexture(titleShade_);
 }
@@ -212,12 +214,13 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
 void Interface::header(std::string_view eyebrow,std::string_view heading) {
     renderer_.rect(0,0,1280,90,{.016f,.022f,.028f,.95f});
     renderer_.rect(0,89,1280,1,rule);
-    renderer_.line(42,59,57,31,lime,4);
-    renderer_.line(54,59,69,31,lime,4);
-    label("APEX RELAY",83,31,23,white,Display);
-    renderer_.rect(263,25,1,44,rule);
-    label(eyebrow,280,16,12,lime,Mono);
-    label(heading,278,34,32,white,Display);
+    const float top=careerStatusVisible_?50.f:31.f;
+    renderer_.line(42,top+28.f,57,top,lime,4);
+    renderer_.line(54,top+28.f,69,top,lime,4);
+    label("APEX RELAY",83,top,careerStatusVisible_?21.f:23.f,white,Display);
+    renderer_.rect(263,careerStatusVisible_?40.f:25.f,1,44,rule);
+    label(eyebrow,280,careerStatusVisible_?37.f:16.f,careerStatusVisible_?11.f:12.f,lime,Mono);
+    label(heading,278,careerStatusVisible_?53.f:34.f,careerStatusVisible_?27.f:32.f,white,Display);
 }
 void Interface::footer(std::string_view message) {
     renderer_.rect(0,674,1280,46,{.017f,.022f,.028f,.91f});

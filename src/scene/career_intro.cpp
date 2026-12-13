@@ -21,10 +21,10 @@ struct Shot {
 };
 
 constexpr std::array shots{
-    Shot{Room::Garage,{-14.0f,1.85f,18.4f},{-12.5f,1.85f,17.4f},
-         {4.0f,1.30f,1.4f},{4.25f,1.30f,1.6f},27.f,5.6f},
-    Shot{Room::Bedroom,{-2.19f,1.10f,-3.64f},{-2.21f,1.15f,-3.80f},
-         {-2.96f,.79f,-3.19f},{-2.80f,.99f,-3.02f},37.f,3.2f},
+    Shot{Room::Bedroom,{-1.07f,1.71f,-1.30f},{-1.30f,1.68f,-1.47f},
+         {-2.95f,1.07f,-3.35f},{-2.95f,1.02f,-3.35f},27.f,5.6f},
+    Shot{Room::Bedroom,{-2.31f,1.16f,-3.73f},{-2.29f,1.20f,-3.81f},
+         {-2.96f,.82f,-3.20f},{-2.79f,.97f,-3.02f},40.f,3.7f},
     Shot{Room::Bedroom,{-1.29f,1.29f,-3.72f},{-.96f,1.38f,-3.51f},
          {-2.68f,.96f,-2.70f},{-2.06f,1.14f,-2.13f},27.f,4.0f},
     Shot{Room::Bedroom,{-3.38f,1.71f,-.89f},{-2.66f,1.63f,-1.05f},
@@ -39,14 +39,15 @@ constexpr std::array shots{
          {1.16f,1.22f,-2.16f},{.93f,1.19f,-.68f},25.f,4.5f},
     Shot{Room::Kitchen,{-1.18f,1.59f,2.26f},{-.58f,1.48f,3.08f},
          {1.02f,1.14f,.70f},{1.04f,1.11f,3.12f},23.f,4.f},
-    Shot{Room::Kitchen,{2.33f,1.28f,1.91f},{2.15f,1.27f,1.95f},
-         {1.04f,1.06f,3.15f},{1.17f,1.05f,3.05f},37.f,3.5f},
-    Shot{Room::Kitchen,{1.47f,1.56f,2.82f},{1.53f,1.49f,2.77f},
-         {notebook.x,notebook.y+.013f,notebook.z},{notebook.x,notebook.y+.013f,notebook.z},31.f,9.f},
-    Shot{Room::Garage,{-8.70f,2.34f,14.55f},{-5.22f,1.94f,11.50f},
-         {2.65f,1.54f,2.09f},{1.45f,1.42f,2.06f},26.f,4.5f},
-    Shot{Room::Garage,{-3.08f,1.38f,5.75f},{-2.14f,1.14f,3.52f},
-         {-.24f,.75f,.15f},{-.20f,.75f,.33f},31.f,4.5f},
+    Shot{Room::Kitchen,{2.25f,1.31f,1.91f},{2.02f,1.28f,1.98f},
+         {1.04f,1.05f,3.13f},{1.10f,1.04f,3.07f},36.f,4.f},
+    Shot{Room::Kitchen,{1.89f,1.53f,2.89f},{1.78f,1.47f,2.88f},
+         {notebook.x-.035f,notebook.y+.013f,notebook.z+.07f},
+         {notebook.x-.025f,notebook.y+.013f,notebook.z+.06f},25.f,8.f},
+    Shot{Room::Garage,{-7.82f,1.95f,11.94f},{-5.70f,1.72f,9.04f},
+         {1.92f,1.26f,2.35f},{.93f,1.03f,2.57f},25.f,5.6f},
+    Shot{Room::Garage,{2.20f,1.30f,5.08f},{2.57f,1.13f,4.67f},
+         {-.81f,.91f,1.18f},{-.75f,.83f,.83f},26.f,5.2f},
 };
 static_assert(shots.size()+1u==cuts.size());
 
@@ -79,23 +80,23 @@ gfx::Environment environment(float seconds,float dt,Room room,gfx::EnvironmentId
     env.imageBackgroundWeight=0.f;
     env.imageLightingWeight=exterior?.70f:.32f;
     env.skyColor={.49f,.65f,.82f,1};
-    env.groundColor=exterior?Color{.22f,.26f,.19f,1}:Color{.34f,.31f,.29f,1};
-    env.sunDirection=rf::normalized(V3{-.60f,.37f,room==Room::Bedroom?-.71f:.71f});
-    env.sunColor={1.f,.86f,.69f,1};
-    env.sunIntensity=exterior?1.50f:.85f;
-    env.ambientIntensity=exterior?.54f:.55f;
-    env.shadowDistance=exterior?85.f:17.f;
+    env.groundColor=exterior?Color{.23f,.27f,.20f,1}:Color{.34f,.32f,.29f,1};
+    env.sunDirection=rf::normalized(V3{-.54f,.30f,room==Room::Bedroom || room==Room::Bath?-.78f:.78f});
+    env.sunColor={1.f,.80f,.62f,1};
+    env.sunIntensity=exterior?1.58f:.91f;
+    env.ambientIntensity=exterior?.58f:.55f;
+    env.shadowDistance=exterior?78.f:15.f;
     env.contactShadows=true;
     env.fogDensity=0.f;
     env.atmosphere.enabled=true;
     env.atmosphere.time=seconds;
-    env.atmosphere.turbidity=1.95f;
+    env.atmosphere.turbidity=2.24f;
     env.atmosphere.clouds=exterior?gfx::Quality::Low:gfx::Quality::Off;
     env.atmosphere.cloudCoverage=.29f;
     if (exterior) {
-        env.aerial.extinctionPerMetre=.004f;
-        env.aerial.scaleHeightMetres=7.f;
-        env.aerial.albedo={.71f,.77f,.82f,1};
+        env.aerial.extinctionPerMetre=.0029f;
+        env.aerial.scaleHeightMetres=4.8f;
+        env.aerial.albedo={.81f,.82f,.83f,1};
     }
     env.deltaSeconds=dt;
     env.bloomScale=.67f;
@@ -121,6 +122,10 @@ public:
         grade.motionBlurStrength=.29f;
         grade.sharpening=.08f;
         grade.frameInterpolation=false;
+        if (grade.shadows>=gfx::Quality::Medium) {
+            grade.subsurfaceScattering=std::max(grade.subsurfaceScattering,gfx::Quality::Low);
+            grade.ambientOcclusion=std::max(grade.ambientOcclusion,gfx::Quality::Low);
+        }
         try { renderer_.setSettings(grade); }
         catch (...) {
             restore();
@@ -177,8 +182,7 @@ struct Film::Impl {
     Impl(gfx::Renderer& device,Scene& scene,unsigned character,CarClass model)
         : renderer(device),grade(device),assets(device),set(assets),actor(assets,character),daylight(assets.daylight()),
           car(scene.vehicleArt(model)),look(carSpec(model).color) {
-        car.preloadParked(0.f,2u);
-        look.dirt=.24f;
+        look.dirt=.21f;
     }
 
     gfx::Renderer& renderer;
@@ -190,6 +194,7 @@ struct Film::Impl {
     VehicleArt& car;
     VehicleLook look;
     unsigned previousShot=unsigned(shots.size());
+    bool garageCarReady=false;
 };
 
 Film::Film(gfx::Renderer& renderer,Scene& scene,unsigned characterIndex,CarClass starterCar)
@@ -207,9 +212,16 @@ void Film::draw(float seconds,float dt,float aspect) {
     const auto camera=cameraFor(shot,seconds,aspect);
     film.renderer.begin(camera,environment(seconds,dt,room,film.daylight));
     film.set.draw(film.renderer,room,seconds);
-    if (shot) film.actor.draw(film.renderer,seconds);
-    if (room==Room::Garage)
-        film.car.park(rf::distance(camera.position,{}),film.look,0.f,2u);
+    film.actor.draw(film.renderer,seconds);
+    if (room==Room::Garage) {
+        constexpr unsigned closeDetail=3;
+        if (!film.garageCarReady) {
+            film.car.preloadParked(0.f,closeDetail);
+            film.garageCarReady=true;
+        }
+        const VehicleStructureView structureView(camera,aspect);
+        film.car.park(rf::distance(camera.position,{}),film.look,0.f,closeDetail,&structureView);
+    }
     const float flash=seconds<garageCut?smooth(garageCut-.22f,garageCut-.01f,seconds):
         1.f-smooth(garageCut,garageCut+.31f,seconds);
     if (flash>0.f) film.renderer.rect(0,0,1280,720,{1.f,.96f,.88f,.95f*flash});

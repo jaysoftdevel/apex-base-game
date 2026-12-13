@@ -11,25 +11,23 @@ Choice Interface::career(const Career& profile,std::string_view status,const UiI
     panel({43,118,490,511},ink,lime);
     label(carSpec(profile.active()).name,61,139,26,white,Display);
     const auto& car=profile.car();
-    const auto health=std::to_string(std::lround(100.f*(1.f-std::max(car.wear.body,car.wear.engine))))+"% CONDITION";
-    label(health+"   /   "+odometer(car.kilometres,units_),62,184,13,muted,Mono);
+    label(odometer(car.kilometres,units_),62,184,13,muted,Mono);
     std::vector<Button> rows{
         {"Drive in Glassport","",false,!profile.car().disabled()},
         {"Race events",""},
         {profile.car().disabled()?"Tow to Harbor Auto Repair":"Route to Harbor Auto Repair",""},
         {"Main menu",""},
         {"Current car",std::string(carSpec(profile.active()).name),true,profile.garage().size()>1u},
-        {"Progression tree","LEVEL "+std::to_string(profile.level())+" / 20"},
+        {"Progression tree",""},
         {"Start new career","ARCHIVES CURRENT"},
     };
-    panel({874,119,356,194},ink,lime);
-    label("BANK BALANCE",891,136,13,lime,Mono);
-    label(dollars(profile.funds()),890,161,31,white,Display);
-    if (profile.balanceDue()) label("REPAIR CREDIT   "+dollars(profile.balanceDue()),891,209,13,warning,Mono);
-    label("DRIVER EXPERIENCE",891,244,12,lime,Mono);
-    label(std::to_string(profile.experience())+" XP   /   LEVEL "+std::to_string(profile.level()),891,271,13,white,Mono);
+    if (profile.balanceDue()) {
+        panel({874,119,356,84},ink,warning);
+        label("REPAIR CREDIT DUE",891,135,13,warning,Mono);
+        label(dollars(profile.balanceDue()),890,157,25,white,Display);
+    }
     const auto rating=careerCarRating(profile.active(),car.tune,car.body.installed);
-    label(ratingLine(rating)+"   /   MAX CLASS "+std::to_string(rating.classLimit),62,206,11,lime,Mono);
+    label("FACTORY CLASS "+std::to_string(rating.stockClass)+"   /   MAX CLASS "+std::to_string(rating.classLimit),62,206,11,lime,Mono);
     if (!status.empty()) label(status,58,645,14,warning);
     footer("UP / DOWN  SELECT    ENTER  CONFIRM    ESC  BACK");
     return buttons(rows,{60,223,456,38},45.f,input,focus);
@@ -47,7 +45,7 @@ Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,
     panel({43,125,337,386},ink,accent);
     label("Showroom",59,144,26,white,Display);
     label(premiums[tier],61,177,13,accent,Mono);
-    if (profile) label("BALANCE  "+dollars(profile->funds()),61,204,13,muted,Mono);
+    if (profile && !careerStatusVisible_) label("BALANCE  "+dollars(profile->funds()),61,204,13,muted,Mono);
     const bool owned=profile && profile->owns(model);
     const auto price=carPrice(model);
     const bool affordable=!profile || owned || profile->funds()>=price;

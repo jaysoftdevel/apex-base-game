@@ -115,8 +115,11 @@ public:
     void graphicsTest(std::string_view condition,float progress);
     void openingTitles(float seconds,float reveal,float fade,bool showSkip);
     void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);
+    void prepareCareerPortraits();
     Choice careerRoster(const UiInput&,int& focus);
     void careerIntroCaption(CareerCharacter,float seconds);
+    void setCareerStatusVisible(bool visible) { careerStatusVisible_=visible; }
+    void careerStatus(const Career&,CareerCarRating,float integrity);
     Choice career(const Career&,std::string_view status,const UiInput&,int& focus);
     Choice careerProgress(const Career&,const UiInput&,int& focus);
     Choice repairs(CarClass,const OwnedCar&,const Career*,bool towing,std::string_view location,std::string_view status,
@@ -135,6 +138,7 @@ public:
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
                  float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);
 private:
+    bool careerStatusVisible_{};
     enum Face { Regular, Display, Mono };
     struct Glyph {
         int width{},height{},x{},y{};
@@ -165,6 +169,8 @@ private:
     std::array<Font,3> fonts_{};
     gfx::TextureId fontAtlas_{};
     gfx::TextureId titleShade_{};
+    std::array<gfx::TextureId,2> careerPortraitAtlases_{};
+    bool careerPortraitsPrepared_{};
     bool usableFont_{};
     UnitSystem units_=UnitSystem::Metric;
     float minimapRange_{};

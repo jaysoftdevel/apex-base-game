@@ -34,6 +34,7 @@ LAMP_COVERS = {
     "taillamp_neg": "Tail cover", "taillamp_pos": "Tail cover",
 }
 STARTUP_ART = "startup/night-grid.jpg"
+CAREER_ACTORS = tuple(f"career/{name}.glb" for name in ("mira", "jonah", "nadia", "elias", "tessa", "owen"))
 
 
 def listed_music(path, extension):
@@ -206,7 +207,7 @@ def check_vehicles(assets):
 
 
 def check_game(assets):
-    require_files(assets, ("type.rlf", STARTUP_ART))
+    require_files(assets, ("type.rlf", STARTUP_ART, "career/CREDITS.txt", *CAREER_ACTORS))
     check_music(assets / "audio/music")
 
 
