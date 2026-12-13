@@ -34,7 +34,7 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     const auto& graphics=renderer_.settings().effective;
     camera.farPlane=std::max(camera.farPlane,buildingViewDistance(graphics.viewDistance,options_.materialDetail>=3));
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
-        options_.clouds,options_.materialDetail>=2,options_.haze);
+        options_.clouds,options_.haze);
     const bool capturesReflectionViews=!renderer_.capabilities().nativeDirect3D12;
     bool planarWater=false;
     if ((capturesReflectionViews || graphics.shadows!=gfx::Quality::Off) && graphics.reflections>=gfx::Quality::Medium &&
@@ -53,7 +53,7 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
         std::min(environment.shadowDistance,capturesReflectionViews?250.f:220.f):0.f;
     const float shadowReceiverLead=std::min(26.f,std::abs(roadSpeed)*.30f);
     const OutdoorLight outdoor{weather,light.fixtures,light.streetLamps,environment.sunDirection,
-        shadowDistance,shadowReceiverLead,planarWater,race,alpha};
+        shadowDistance,shadowReceiverLead,planarWater,race,alpha,std::clamp(dt,0.f,.1f)};
     environment.deltaSeconds=std::min(.1f,dt);
     environment.speedEffects=speedEffects;
     const float speedExposure=rf::mix(.32f,1.72f,smooth(7.f,81.f,roadSpeed));

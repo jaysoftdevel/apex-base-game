@@ -308,13 +308,13 @@ void Career::save(const std::filesystem::path& path) const {
     write(out);
     if (std::filesystem::exists(path)) {
         auto backup=path;
-        backup+=".previous";
+        backup+=convertedConceptFleet_?".pre-0.0.27":".previous";
         if (!std::filesystem::exists(backup)) {
             std::ifstream previous(path,std::ios::binary);
             if (!previous) throw std::runtime_error("Could not read the previous career save");
             std::string header;
             std::getline(previous,header);
-            if (header!="APEX_CAREER 8") {
+            if (convertedConceptFleet_ || header!="APEX_CAREER 8") {
                 previous.seekg(0);
                 const std::string original{std::istreambuf_iterator<char>(previous),std::istreambuf_iterator<char>()};
                 jsd::project::atomicWrite(backup,original);
@@ -337,13 +337,13 @@ Career Career::read(std::istream& in) {
     unsigned format{},active{},count{};
     if (!(in>>magic>>format>>game.funds_>>game.debt_>>active>>count) || magic!="APEX_CAREER" || format<1 || format>8)
         throw std::runtime_error("Invalid career save");
-    const auto slots=format<4?unsigned(retiredCarCount):format==4?1u:carCount;
+    const auto slots=format<4?unsigned(retiredCarCount):format==4?1u:format==8?conceptFleetEnd:carCount;
     if (game.funds_>moneyLimit || game.debt_>moneyLimit || active>=slots || count==0 || count>slots)
         throw std::runtime_error("Invalid career inventory size");
     for (auto& result:game.records_)
         if (!(in>>result.finishes>>result.podiums) || result.finishes>999999 || result.podiums>result.finishes)
             throw std::runtime_error("Invalid career race record");
-    std::array<bool,std::max<unsigned>(retiredCarCount,carCount)> seen{};
+    std::array<bool,std::max({retiredCarCount,carCount,conceptFleetEnd})> seen{};
     for (unsigned i=0;i<count;++i) {
         unsigned id{};
         if (!(in>>id) || id>=slots || seen[id])
@@ -351,7 +351,8 @@ Career Career::read(std::istream& in) {
         seen[id]=true;
         OwnedCar car;
         const auto model=format>=5?CarClass(id):CarClass::Boss302;
-        const float capacity=carSpec(model).tank;
+        const bool removed=retiredConcept(unsigned(model));
+        const float capacity=checkpointVehicleSpec(model).tank;
         const float priorCapacity=format<4?150.f:capacity;
         if (!(in>>car.kilometres>>car.fuel>>car.nitrous) || !checkRange(car.fuel,0.f,std::max(capacity,priorCapacity)) ||
             !checkRange(car.nitrous,0.f,20.f) || car.kilometres>9999999u)
@@ -362,7 +363,7 @@ Career Career::read(std::istream& in) {
         if (!readTune(in,car.tune,tuneFormat)) throw std::runtime_error("Invalid saved vehicle tune");
         for (auto& levels:std::span(car.workshop.owned).first(tunePartCount(tuneFormat)))
             if (!(in>>levels) || levels>15u || !(levels&1u)) throw std::runtime_error("Invalid saved performance parts");
-        car.workshop.includeInstalled(model,car.tune);
+        if (!removed) car.workshop.includeInstalled(model,car.tune);
         for (unsigned part=0;part<(format>=3?bodyPartCount:originalBodyPartCount);++part) {
             unsigned installed{},owned{};
             if (!(in>>installed>>owned) || installed>=bodyOptionCount || owned>=1u<<bodyOptionCount ||
@@ -381,7 +382,10 @@ Career Career::read(std::istream& in) {
         car.body.retainPaint();
         // Older profiles retain their balance and race licences. The new
         // chassis starts with its own mechanical condition and fitments.
-        if (format>=5 && playableCar(model)) game.cars_[unsigned(model)]=std::move(car);
+        if (removed) {
+            game.convertedConceptFleet_=true;
+            game.funds_=std::min(moneyLimit,game.funds_+conceptFleet[id-conceptFleetFirst].price);
+        } else if (format>=5 && playableCar(model)) game.cars_[unsigned(model)]=std::move(car);
     }
     if (!seen[active])
         throw std::runtime_error("Invalid career save contents");

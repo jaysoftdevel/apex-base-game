@@ -1,4 +1,5 @@
 #include "race_records.hpp"
+#include "legacy_vehicle_limits.hpp"
 
 #include <cmath>
 #include <fstream>
@@ -18,9 +19,9 @@ bool validKey(RaceEventKey key) {
         (usesRaceRules(key.format) || (key.performance==PerformanceClass::Street && key.skill==DriverSkill::Rookie));
 }
 
-bool validTime(const TimeRecord& time) {
+bool validTime(const TimeRecord& time,unsigned limit=carCount) {
     return time.time>0 && time.time<=maxTime && time.lap>0 && time.lap<=time.time &&
-        unsigned(time.car)<carCount && time.place>0 && time.place<=time.entries && time.entries<=8;
+        unsigned(time.car)<limit && time.place>0 && time.place<=time.entries && time.entries<=8;
 }
 }
 
@@ -104,17 +105,20 @@ RaceRecords RaceRecords::load(const std::filesystem::path& path) {
         if (!validKey(key) || result.boards_.contains(key)) throw std::runtime_error("Invalid or duplicate race event");
         auto& board=result.boards_[key];
         board.bestLap=lap;
+        unsigned previousTime{};
         for (unsigned row=0;row<runs;++row) {
             TimeRecord time;
             unsigned car=0;
             if (!(in>>time.time>>time.lap>>car>>time.place>>time.entries))
                 throw std::runtime_error("Incomplete race time");
             time.car=CarClass(car);
-            if (!validTime(time) || time.lap<lap || (!board.runs.empty() && time.time<board.runs.back().time))
+            if (!validTime(time,std::max(carCount,conceptFleetEnd)) || time.lap<lap || time.time<previousTime)
                 throw std::runtime_error("Invalid race time");
-            board.runs.push_back(time);
+            previousTime=time.time;
+            if (!retiredConcept(car)) board.runs.push_back(time);
         }
     }
+    std::erase_if(result.boards_,[](const auto& entry) { return entry.second.runs.empty(); });
     if ((in>>std::ws).peek()!=std::char_traits<char>::eof())
         throw std::runtime_error("Unexpected data after race records");
     return result;

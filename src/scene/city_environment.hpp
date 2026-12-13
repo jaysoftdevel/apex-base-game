@@ -20,7 +20,7 @@ inline float solarAirMass(float altitude) {
 
 inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const WeatherFrame& weather,
                                             const gfx::GraphicsSettings& graphics,gfx::EnvironmentId sunset,
-                                            bool atmosphere,gfx::Quality clouds,bool showStars,bool distanceHaze) {
+                                            bool atmosphere,gfx::Quality clouds,bool distanceHaze) {
     const V3 sun=weather.sunDirection();
     const float altitude=sun.y;
     const float day=smooth(-.11f,.32f,altitude);
@@ -42,6 +42,7 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.sunDirection=sun;
     environment.sunIntensity=2.87f*solarVisibility*cloudTransmission*mistTransmission;
     environment.sunAngularRadius=rf::mix(.00465f,.064f,std::max({overcast,.74f*seaMist,.53f*rain}));
+    environment.explicitSunDisc=true;
     const float shadowReach=std::array{0.f,78.f,122.f,150.f,195.f}[unsigned(graphics.shadows)];
     const float clearShadowReach=shadowReach*(1.f+.30f*(1.f-smooth(.10f,.48f,altitude)));
     environment.shadowDistance=clearShadowReach*(1.f-.23f*std::max(overcast,.77f*poorVisibility));
@@ -102,8 +103,15 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.atmosphere.cloudThickness=rf::mix(55.f,101.f,overcast);
     environment.atmosphere.turbidity=1.85f+1.6f*seaMist+.50f*overcast+.46f*twilight;
     environment.atmosphere.wind=weather.wind;
-    environment.stars.enabled=atmosphere && showStars;
-    environment.stars.intensity=.64f*(1.f-.96f*day)*(1.f-.94f*overcast)*(1.f-.92f*twilight)*(1.f-.88f*seaMist);
+    const float clearSkyVisibility=(1.f-smooth(.22f,.65f,weather.cloud))*(1.f-smooth(.07f,.47f,weather.fog))*(1.f-rain);
+    const float nightVisibility=1.f-smooth(-.32f,-.135f,altitude);
+    environment.stars.intensity=.87f*nightVisibility*clearSkyVisibility;
+    environment.stars.enabled=environment.stars.intensity>.001f;
+    if (environment.stars.enabled) environment.stars.orientation=weather.starOrientation();
+    environment.moon.direction=weather.moonDirection();
+    const float moonHeight=smooth(.008f,.13f,environment.moon.direction.y);
+    const float lunarContrast=1.f-smooth(-.23f,-.075f,altitude);
+    environment.moon.intensity=1.26f*moonHeight*lunarContrast*clearSkyVisibility;
 
     const float dimSky=1.f-smooth(-.015f,.37f,altitude);
     const float visibility=std::max({dimSky,.88f*poorVisibility,.76f*overcast});

@@ -572,6 +572,7 @@ void paintShopAndLegacyRoster() {
         std::string_view{"Vesper R"},
         std::string_view{"Emberline S"},
         std::string_view{"Caldera R"},
+        std::string_view{"Foundry GT Endurance"},
     };
     require(carCount==fictionalNames.size(),"The fleet roster changed its saved slot count");
     for (unsigned slot=0;slot<fictionalNames.size();++slot)
@@ -620,7 +621,9 @@ void partTuning() {
         const auto charger=UpgradePart::Supercharger;
         const bool charged=shop.apply(car,used,charger,UpgradeTier::Performance);
         const auto chargedSetup=setupFor(spec,used);
-        require(charged==!spec.electric && (chargedSetup.superchargerBoostBar>0.f)==charged &&
+        const bool stockCharger=spec.upgrades.superchargerBoostBar>0.f;
+        require(charged==(!spec.electric && !stockCharger) &&
+            (chargedSetup.superchargerBoostBar>0.f)==(charged || stockCharger) &&
             (tunedPowerKw(spec,chargedSetup)>tunedPowerKw(spec,stock))==charged &&
             !shop.canApply(car,charger,UpgradeTier::Racing),
             "The supercharger fitment did not change combustion engine output");
@@ -813,16 +816,32 @@ void weatherAndSignals() {
     WorldWeather noon(37,12.),midnight(37,0.);
     require(noon.sample().sunDirection().y>.80f && midnight.sample().sunDirection().y<-.80f,
         "The sky did not complete a solar orbit");
+    auto beforeMidnight=midnight.sample();
+    auto afterMidnight=beforeMidnight;
+    beforeMidnight.hours=23.999f;
+    afterMidnight.hours=.001f;
+    ++afterMidnight.elapsedDays;
+    require(rf::distance(beforeMidnight.sunDirection(),afterMidnight.sunDirection())<.001f &&
+        rf::distance(beforeMidnight.moonDirection(),afterMidnight.moonDirection())<.001f &&
+        midnight.sample().moonDirection().y>.73f && noon.sample().moonDirection().y<-.73f,
+        "A celestial orbit jumped at midnight or the moon missed the night sky");
     const auto lightingSettings=gfx::GraphicsSettings::high();
     const auto illuminate=[](const WeatherFrame& weather,bool haze,const gfx::GraphicsSettings& settings) {
         gfx::Environment environment;
         environment.image={1};
         const auto levels=scene_detail::applyCityEnvironment(environment,weather,settings,{2},true,
-            gfx::Quality::High,true,haze);
+            gfx::Quality::High,haze);
         return std::pair{environment,levels};
     };
     const auto [clearDay,dayLights]=illuminate(noon.sample(),true,lightingSettings);
     const auto [clearNight,nightLights]=illuminate(midnight.sample(),true,lightingSettings);
+    auto cloudyNight=midnight.sample();
+    cloudyNight.kind=Weather::Overcast;
+    cloudyNight.cloud=.66f;
+    const auto nightCloud=illuminate(cloudyNight,true,lightingSettings).first;
+    require(clearNight.moon.intensity>.5f && clearNight.stars.enabled && !clearDay.stars.enabled &&
+        clearDay.moon.intensity==0.f && nightCloud.moon.intensity==0.f && !nightCloud.stars.enabled,
+        "Celestial deltas did not follow daylight or cloud occlusion");
     const auto [maximumDay,maximumLights]=illuminate(noon.sample(),true,gfx::GraphicsSettings::max());
     require(clearNight.groundColor.g*clearNight.ambientIntensity<clearDay.groundColor.g*clearDay.ambientIntensity*.28f &&
         nightLights.fixtures>.85f && clearDay.stars.intensity<clearNight.stars.intensity*.10f &&
@@ -834,6 +853,11 @@ void weatherAndSignals() {
     rainy.fog=.58f;
     rainy.rain=.98f;
     const auto [rainyDay,rainLights]=illuminate(rainy,true,lightingSettings);
+    rainy.hours=0.f;
+    const auto rainNight=illuminate(rainy,true,lightingSettings).first;
+    rainy.hours=12.f;
+    require(!rainNight.stars.enabled && rainNight.moon.intensity==0.f,
+        "Stars or the moon showed through heavy rain");
     require(clearDay.sunIntensity>rainyDay.sunIntensity*5.f &&
         clearNight.sunIntensity==0.f && clearNight.skyColor.b>clearNight.skyColor.r &&
         rainyDay.sunAngularRadius>clearDay.sunAngularRadius &&
@@ -1321,10 +1345,14 @@ void tuningAndImpact() {
         }
         const auto before=v.state;
         const auto impact=v.collide(before,before.position+V3{.5f,0,spec.length*.44f},{0,0,-1},24);
-        require(impact.shedHood && v.healthPower()<.55f && v.damage.tires[1]>0 &&
+        const auto frontEngineDamage=v.damage.engine;
+        const float maximumPower=model==CarClass::FoundryGt?.85f:.55f;
+        require(impact.shedHood && v.healthPower()<maximumPower && v.damage.tires[1]>0 &&
             v.condition()<1.f-v.damage.engine*.5f,"impact damage did not reach the condition display");
         const auto rearImpact=v.collide(before,before.position+V3{0,0,-spec.length*.44f},{0,0,1},24);
         require(rearImpact.shedWing==(spec.aero.surfaces[AeroRearWing].area>0.f),"rear impact detached the wrong part");
+        if (model==CarClass::FoundryGt)
+            require(v.damage.engine-frontEngineDamage>frontEngineDamage,"The Foundry did not localize damage to its rear powertrain");
         v.damage={};
         v.damage.engine=.98f;
         require(v.disabled() && v.condition()==0.f,"a destroyed engine still shows remaining condition");
@@ -1994,6 +2022,72 @@ void superchargerShift() {
     require(vehicle.superchargerPressureBar>.18f,"Supercharger did not rebuild pressure after a shift");
     vehicle.applyTune({});
     require(vehicle.superchargerPressureBar==0.f,"Factory fitment retained aftermarket pressure");
+}
+void foundryFactoryInstallation() {
+    constexpr auto model=CarClass::FoundryGt;
+    constexpr auto previousModel=CarClass::CalderaR;
+    static_assert(unsigned(previousModel)==29u && unsigned(model)==30u);
+    constexpr auto charger=UpgradePart::Supercharger;
+    const auto& spec=carSpec(model);
+    const auto stock=setupFor(spec,{});
+    require(vehicleAssetStem(model)=="foundry-gt" && performanceClass(model)==PerformanceClass::Elite &&
+        spec.gearCount==7 && stock.superchargerBoostBar==.62f && std::abs(tunedPowerKw(spec,stock)-820.f)<.001f,
+        "The Foundry did not retain its rated stock supercharged powertrain");
+    const WorkshopProgress workshop;
+    require(workshop.shows(model,charger,UpgradeTier::Factory) &&
+        !workshop.shows(model,charger,UpgradeTier::Performance) &&
+        !workshop.canApply(model,charger,UpgradeTier::Performance),
+        "The Foundry offered a duplicate aftermarket supercharger");
+
+    // Load the prior release's highest assigned model ID before buying the appended car.
+    std::stringstream previous;
+    previous<<"APEX_CAREER 8\n900000 0 29 1\n";
+    for (unsigned division=0;division<performanceClassCount;++division) previous<<"0 0 ";
+    previous<<"\n29 6200 31 0 ";
+    writeWear(previous,{},8);
+    previous<<' ';
+    writeTune(previous,{});
+    for (unsigned part=0;part<upgradePartCount;++part) previous<<" 1";
+    for (unsigned part=0;part<bodyPartCount;++part) previous<<" 0 1";
+    previous<<" 3";
+    writePartFinishes(previous,{})<<'\n';
+    auto career=Career::read(previous);
+    require(career.active()==previousModel && career.car().kilometres==6200u &&
+        career.car().body.installed.paint==3u && !career.owns(model),
+        "Appending the Foundry changed a previously saved model");
+    const auto offered=dealerStock(DealerTier::Exotic);
+    require(std::ranges::find(offered,model)!=offered.end() && career.purchase(model) &&
+        career.active()==model && career.funds()==900000u-carPrice(model),
+        "The Foundry is unavailable through the Exotic dealer");
+    std::stringstream updated;
+    career.write(updated);
+    const auto reload=Career::read(updated);
+    require(reload.active()==model && reload.owns(previousModel) &&
+        setupFor(spec,reload.car().tune).superchargerBoostBar==stock.superchargerBoostBar,
+        "A Foundry garage save did not retain the existing fleet or its factory boost");
+
+    constexpr float step=1.f/120.f;
+    Track track(Venue::Westbank);
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    Vehicle car(world,model,reload.car().tune,spec.color,reload.car().fuel);
+    car.place(world,track,1.f,0.f);
+    car.setAutomatic(false);
+    const auto drive=[&](unsigned ticks) {
+        for (unsigned i=0;i<ticks;++i) {
+            car.apply(world,track,{.throttle=1.f},step);
+            world.step(step);
+            car.finishTick(world);
+        }
+    };
+    drive(145);
+    const float loaded=car.superchargerPressureBar;
+    require(loaded>.36f,"The factory blower did not build pressure under load");
+    car.shift(1);
+    drive(4);
+    require(car.gear==2 && car.shiftTimer>0.f && car.superchargerPressureBar<loaded*.52f,
+        "The factory blower did not bypass pressure during a shift");
+    drive(88);
+    require(car.superchargerPressureBar>.25f,"The factory blower failed to rebuild pressure after a shift");
 }
 void electricDrive() {
     constexpr float step=1.f/120.f;
@@ -3431,6 +3525,7 @@ int main() {
         destinationRouting();
         cityNetwork();
         superchargerShift();
+        foundryFactoryInstallation();
         {
             std::array<unsigned,graphicsPresets.size()> seen{};
             for (unsigned i=0;i<benchmarkSuitePasses;++i) {

@@ -56,6 +56,7 @@ private:
         bool planarWater;
         const Race* race{};
         float alpha=1.f;
+        float deltaSeconds{};
     };
     struct CityLighting { float beamPower, beamScattering; };
     enum class Shot { Garage, Chase, Close, Hood, Orbit, Cockpit };
@@ -113,7 +114,10 @@ private:
     struct WorldTextureDemand {
         int edge{};
         float distance{};
+        int coreEdge{}, residentEdge{};
+        uint64_t inspectedFrame{};
     };
+    uint64_t worldTextureFrame_{};
     std::vector<WorldTextureDemand> worldTextureDemands_;
     std::vector<gfx::TextureId> pendingWorldTextures_;
     struct RoadReadAhead {

@@ -230,8 +230,13 @@ void Game::verifySession() {
                 city.roadClearance(lamp.position)>1.f && city.sidewalkClearance(lamp.position)<0.f &&
                 art.roadsideLightOwners.at(index)<art.roadsideSigns.size();
         }),"Sidewalk spotlights are missing, obstruct traffic, or have no supporting pole");
-        require(art.monumentSpots.size()>=4 && std::ranges::all_of(art.monumentSpots,[](const gfx::Light& spot) {
-            return spot.type==gfx::LightType::Spot && spot.direction.y>0.f && spot.intensity>0.f;
+        const auto keySpots=std::ranges::count_if(art.monumentSpots,[](const MonumentSpot& fixture) {
+            return !fixture.accent;
+        });
+        require(keySpots>=16 && art.monumentSpots.size()>=std::size_t(keySpots)+16u &&
+            std::ranges::all_of(art.monumentSpots,[](const MonumentSpot& fixture) {
+            const auto& spot=fixture.light;
+            return spot.type==gfx::LightType::Spot && std::abs(spot.direction.y)>.05f && spot.intensity>0.f;
         }),"Historic monument spotlights do not illuminate their structures");
         const auto savedGraphics=menu_.graphics;
         const auto savedWeather=race_->weather();
@@ -239,7 +244,7 @@ void Game::verifySession() {
         menu_.graphics=graphics(GraphicsPreset::Minimal);
         setGraphics();
         race_->carLights=false;
-        const auto& spot=art.monumentSpots.front();
+        const auto& spot=art.monumentSpots.front().light;
         const auto approach=rf::normalized(V3{spot.direction.x,0.f,spot.direction.z});
         const auto eye=spot.position-approach*9.f+V3{0,2.4f,0};
         const gfx::Camera camera{eye,rf::normalized(spot.position+spot.direction*7.f-eye),61.f};
@@ -261,8 +266,8 @@ void Game::verifySession() {
         race_->setWeather(savedWeather);
         race_->carLights=savedCarLights;
         scene_.cameraCut();
-        std::cout<<art.walkwayLights.size()<<" sidewalk lights and "<<art.monumentSpots.size()<<
-            " historic monument spots verified, with "<<day.localLights<<" local lights at noon and "<<
+        std::cout<<art.walkwayLights.size()<<" sidewalk lights, "<<keySpots<<" monument key lights and "<<
+            art.monumentSpots.size()-std::size_t(keySpots)<<" accent lights verified, with "<<day.localLights<<" local lights at noon and "<<
             night.localLights<<" at night from the monument camera\n";
     }
     FramePhases trafficArt;

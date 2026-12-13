@@ -17,7 +17,7 @@ FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
     "cream-clapboard", "sage-shutters", "lime-arch", "zinc-clerestory", "warehouse", "precast-ribbon",
 ))
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
-                     "argent-x10", "vesper-r", "emberline-s", "caldera-r")
+                     "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt")
 VEHICLES = ("daybreak-20", *IMPORTED_VEHICLES)
 GENERATED_VEHICLE_MAPS = {
     "Black leather grain", "Seat cloth grain", "Soft dash grain", "Tire grain",
@@ -146,8 +146,12 @@ def check_vehicle_fleet(folder):
                 core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
                     "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
                     "signal_rear_neg", "signal_rear_pos"))
+            if path.stem == "foundry-gt":
+                core.update(prefix + part for part in ("engine_bay", "window_rear",
+                    "hood_trim", "rear_deck", *(f"brake{i}" for i in range(4))))
             if not core.issubset(names):
-                raise ValueError(f"{path} has incomplete LOD{lod} geometry")
+                missing = ", ".join(sorted(core - names))
+                raise ValueError(f"{path} has incomplete LOD{lod} geometry ({missing})")
         if not any(material["name"]=="Grille inlet" for material in doc["materials"]):
             raise ValueError(f"{path} has no authored front intake")
 
