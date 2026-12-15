@@ -193,8 +193,14 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
+        constexpr std::array tiers{PerformanceTier::Software,PerformanceTier::Compatible,PerformanceTier::Accelerated};
+        const bool doubledRange=std::ranges::any_of(tiers,[&](PerformanceTier tier) {
+            auto old=graphics(current,tier);
+            old.renderer.viewDistance*=.5f;
+            return m.graphics==old;
+        });
         auto priorRange=updated;
-        if (current==GraphicsPreset::Max) priorRange.renderer.viewDistance=1600.f;
+        priorRange.renderer.viewDistance=current==GraphicsPreset::Max?1600.f:priorRange.renderer.viewDistance*.5f;
         auto priorScale=priorRange;
         if (current==GraphicsPreset::Max) priorScale.renderer.renderScale=2.f;
         auto priorColor=priorScale;
@@ -229,7 +235,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         auto previousDistance=previousUpscaling;
         if (current==GraphicsPreset::High) previousDistance.renderer.viewDistance=685.f;
         if (current==GraphicsPreset::Max) previousDistance.renderer.viewDistance=800.f;
-        if (m.graphics==priorRange || m.graphics==priorScale || m.graphics==priorColor || m.graphics==lastPreset ||
+        if (doubledRange || m.graphics==priorRange || m.graphics==priorScale || m.graphics==priorColor || m.graphics==lastPreset ||
             m.graphics==previousUpscaling || m.graphics==previousDistance ||
             std::any_of(revisions.begin(),revisions.end(),
                 [&](PresetRevision revision){ return m.graphics==previous(revision); }))

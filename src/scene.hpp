@@ -156,7 +156,7 @@ private:
         V3 position{}, direction{};
     } cityTextureScan_;
     struct RoadReadAhead {
-        static constexpr std::size_t sampleCount=8;
+        static constexpr std::size_t sampleCount=15;
         struct MeshRequest { unsigned batch; float arrival; };
         std::array<V3,sampleCount> points{};
         std::array<MeshRequest,48> meshes{};

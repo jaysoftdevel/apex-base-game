@@ -32,8 +32,8 @@ void Game::capture(const std::filesystem::path& out) {
         if (fresh.menu.preset!=GraphicsPreset::Performance || fresh.menu.graphics!=graphics(GraphicsPreset::Performance))
             throw std::runtime_error("A fresh profile did not start in Performance mode");
         for (const auto preset:graphicsPresets) {
-            if (graphics(preset).renderer.viewDistance<500.f)
-                throw std::runtime_error("A stock graphics preset draws less than 500 metres");
+            if (graphics(preset).renderer.viewDistance<1000.f)
+                throw std::runtime_error("A stock graphics preset draws less than 1000 metres");
         }
         const auto path=profile/"preferences.txt";
         auto priorMax=fresh.menu;
@@ -43,10 +43,10 @@ void Game::capture(const std::filesystem::path& out) {
         std::ifstream savedMax(path,std::ios::binary);
         std::string priorProfile{std::istreambuf_iterator<char>(savedMax),{}};
         savedMax.close();
-        constexpr std::string_view maxRange="\nview_distance=3200\n";
+        constexpr std::string_view maxRange="\nview_distance=6400\n";
         const auto rangeField=priorProfile.find(maxRange);
         if (rangeField==std::string::npos) throw std::runtime_error("The Max draw distance was not saved");
-        priorProfile.replace(rangeField,maxRange.size(),"\nview_distance=1600\n");
+        priorProfile.replace(rangeField,maxRange.size(),"\nview_distance=3200\n");
         jsd::project::atomicWrite(path,priorProfile);
         const auto upgraded=loadPreferences(profile);
         if (upgraded.menu.preset!=GraphicsPreset::Max || upgraded.menu.graphics!=graphics(GraphicsPreset::Max))
