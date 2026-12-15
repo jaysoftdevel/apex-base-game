@@ -47,26 +47,11 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         platform_.present();
         if (timing) timing->presentMs+=std::chrono::duration<double,std::milli>(Clock::now()-began).count();
     };
-    const bool showCareerStatus=menu_.careerMode && careerSaveReady_ && !benchmark_ && !benchmarkSuite_ &&
-        screen_!=Screen::Title && screen_!=Screen::Difficulty && screen_!=Screen::CareerRoster;
-    ui_.setCareerStatusVisible(showCareerStatus);
-    const auto drawCareerStatus=[&] {
-        if (!showCareerStatus) return;
-        const auto model=career_.active();
-        const auto& owned=career_.car();
-        const auto* live=race_ && race_->racers.front().vehicle.model==model?&race_->racers.front().vehicle:nullptr;
-        const bool onTrack=live && (screen_==Screen::Race || screen_==Screen::Pause || screen_==Screen::Results);
-        const auto rating=careerCarRating(model,onTrack?activeTune_:owned.tune,
-            onTrack?live->bodyStyle:owned.body.installed);
-        const auto& damage=onTrack?live->damage:owned.wear;
-        ui_.careerStatus(career_,rating,damage.condition());
-    };
     if (screen_==Screen::CareerRoster || screen_==Screen::CareerProgress) {
         if (screen_==Screen::CareerRoster) ui_.prepareCareerPortraits();
         renderer_.beginUi({.021f,.031f,.039f,1.f});
         const auto choice=screen_==Screen::CareerRoster?ui_.careerRoster(input.ui,focus_):
             ui_.careerProgress(career_,input.ui,focus_);
-        drawCareerStatus();
         renderer_.end();
         if (present) presentFrame();
         if (choice.row>=0) act(choice);
@@ -91,7 +76,6 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
                 directions->select(cityLayout(),position,*target.waypoint);
         }
         if (menu_.showFps) ui_.fps(frameRate_.fps(),true);
-        drawCareerStatus();
         renderer_.end();
         if (present) presentFrame();
         if (target.fastTravel) fastTravelToEvent(*target.fastTravel);
@@ -168,7 +152,8 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         const auto* directions=race_->freeDrive()?&navigation_:nullptr;
         const auto& player=race_->racers.front().vehicle;
         ui_.setCompactDrivingHud(menu_.compactDrivingHud);
-        ui_.driving(*race_,layout_,view_,frontView,menu_.tournamentRace,championship_.round+1,careerCarRating(player.model,activeTune_).raceClass,
+        ui_.driving(*race_,layout_,view_,frontView,menu_.tournamentRace,championship_.round+1,
+            careerCarRating(player.model,activeTune_,player.bodyStyle),
             fuelNoticeTime_>0.f?std::string_view(fuelNotice_):resetNotice_>0.f?
                 (waterReset_?"RETURNED TO STREET":race_->freeDrive()&&!menu_.careerMode?"CAR SERVICED":"CAR RESET"):
                 std::string_view{},directions,scene_.cityArt().mapBuildings,menu_.careerMode?&career_:nullptr,dt,eventBoard,step_.alpha());
@@ -219,7 +204,6 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             ui_.radioToast(radioToast_.station,radioToast_.track,rf::clamp(radioToastTime_/.38f),driving);
     }
     if (menu_.showFps) ui_.fps(frameRate_.fps(),screen_==Screen::Race);
-    drawCareerStatus();
     bool interpolated=false;
     if (present && screen_==Screen::Race && !input.lostFocus && platform_.window && menu_.vsync &&
         renderer_.settings().effective.frameInterpolation && dt<.050f) {

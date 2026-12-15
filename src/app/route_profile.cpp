@@ -124,7 +124,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     streaming.exceptions(std::ios::failbit|std::ios::badbit);
     streaming<<"scenario,frame,horizon_m,prediction_m,city_clusters_pending,visible_textures,visible_mips_pending,"
         "look_ahead_textures,look_ahead_upload_bytes,visible_upload_queue,look_ahead_upload_queue,"
-        "oldest_texture_request_frames,building_tiles_detailed,building_tiles_waiting\n";
+        "oldest_texture_request_frames,building_tiles_detailed,building_tiles_waiting,building_look_ahead_meshes\n";
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
         <<platform_.width<<" x "<<platform_.height<<" fixed at 100% internal scale, VSync off.\n"
         <<warmupFrames<<" warm-up frames and "<<measuredFrames<<" measured frames per condition. "
@@ -193,7 +193,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                     <<','<<world.lookAheadTextureRequests<<','<<stats.lookAheadMipUploadBytes
                     <<','<<stats.pendingVisibleTextures<<','<<stats.pendingLookAheadTextures
                     <<','<<stats.oldestTextureRequestFrames<<','<<world.buildingTilesDetailed
-                    <<','<<world.buildingTilesWaiting<<'\n';
+                    <<','<<world.buildingTilesWaiting<<','<<world.buildingLookAheadMeshes<<'\n';
             }
         }
     }

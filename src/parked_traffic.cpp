@@ -66,6 +66,7 @@ ParkedTraffic populateParking(std::span<const ParkingBay> bays,jsd::PhysicsWorld
 void Race::addCityScenery(const WorldArt& city) {
     addObstacles(city.obstacles);
     addPromenade(city.promenade);
+    addAirportGates(city);
     parking_=populateParking(city.parkingBays,world_);
 }
 

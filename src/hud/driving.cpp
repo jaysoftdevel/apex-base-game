@@ -58,7 +58,7 @@ void weatherIcon(gfx::Renderer& renderer,Weather kind,bool day,float x,float y,C
 
 } // namespace
 
-void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView view,bool frontView,bool tournament,unsigned round,unsigned carClass,std::string_view message,
+void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView view,bool frontView,bool tournament,unsigned round,CareerCarRating rating,std::string_view message,
                         const Navigation* navigation,std::span<const MapBuilding> buildings,const Career* career,float dt,
                         const EventLeaderboard* records,float interpolation) {
     const auto& player=race.racers[0];
@@ -66,6 +66,10 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const auto& progress=player.progress;
     const auto* open=race.openWorld();
     const auto& track=trackInfo(race.venue());
+    const unsigned carClass=rating.raceClass;
+    const bool freeRoam=race.freeDrive() && open;
+    const float topInset=freeRoam?freeRoamStatusTop+freeRoamStatusHeight+4.f:0.f;
+    const float integrity=v.condition();
     const unsigned driverLevel=career?career->level():careerMaximumLevel;
     constexpr Color backing{.024f,.039f,.051f,.91f}, tier{.047f,.074f,.090f,.83f};
     constexpr Color line{.49f,.65f,.73f,.56f};
@@ -89,6 +93,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             renderer_.rect(0,718.f-float(i)*2.f,1280,2.f,flash);
         }
     }
+    if (freeRoam) freeRoamStatus(career,rating,integrity);
     const bool guidance=navigation && navigation->target() && waypointUnlocked(*navigation->target(),carClass,driverLevel);
     const GarageSite* facility=nullptr;
     auto garage=GarageAccess::Away;
@@ -101,7 +106,6 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const bool availableEvent=raceUnlocked(nearbyVenue,carClass,driverLevel);
     const auto* fuelSite=race.freeDrive()?cityLayout().nearbyFuel(v.state.position):nullptr;
     const bool prompt=facility || fuelSite || bool(availableEvent);
-    const float topInset=careerStatusVisible_?careerStatusInset:0.f;
     const float promptY=(guidance?101.f:27.f)+topInset;
     const V3 carForward=rf::transformVector(v.pose(interpolation),{0,0,1});
     RivalIntervals rivals;
@@ -191,30 +195,31 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
                 row("BEHIND",rivals.behind,247.f+topInset);
             }
         }
-        dashboard({1002,23+topInset,249,progress.done()?143.f:164.f},track.accent);
-        right(upper(track.name),1236,28+topInset,12,track.accent,Mono);
+        const float y=drivingRightColumnTop;
+        dashboard({1002,y,249,progress.done()?143.f:164.f},track.accent);
+        right(upper(track.name),1236,y+5.f,12,track.accent,Mono);
         const auto elapsed=timeText(progress.finish>0.f?progress.finish:race.elapsed());
-        mono(elapsed,1238-measure(elapsed,27,Mono),45+topInset,27,white);
+        mono(elapsed,1238-measure(elapsed,27,Mono),y+22.f,27,white);
         const auto lap=race.track.closed()?"LAP "+std::to_string(progress.lap(race.track,race.laps()))+" / "+std::to_string(race.laps()):
             upper(track.kind);
-        label(lap,1016,81+topInset,12,muted,Mono);
+        label(lap,1016,y+58.f,12,muted,Mono);
         if (records && !records->runs.empty())
-            right("PB "+recordTime(records->runs.front().time),1237,81+topInset,12,muted,Mono);
+            right("PB "+recordTime(records->runs.front().time),1237,y+58.f,12,muted,Mono);
         const float covered=progress.completion(race.track,race.laps());
-        label("RACE PROGRESS",1016,101+topInset,11,muted,Mono);
-        right(std::to_string(int(covered*100.f))+"%",1237,99+topInset,14,white,Mono);
-        meter(1015,119+topInset,222,5,covered,track.accent);
-        label("BEST LAP",1016,136+topInset,11,muted,Mono);
+        label("RACE PROGRESS",1016,y+78.f,11,muted,Mono);
+        right(std::to_string(int(covered*100.f))+"%",1237,y+76.f,14,white,Mono);
+        meter(1015,y+96.f,222,5,covered,track.accent);
+        label("BEST LAP",1016,y+113.f,11,muted,Mono);
         right(progress.best>0.f?timeText(progress.best):records && records->bestLap?recordTime(records->bestLap):"–",
-            1237,133+topInset,14,white,Mono);
+            1237,y+110.f,14,white,Mono);
         if (!progress.done()) {
             const auto guide=race.racingLine().at(progress.projection.s);
             const auto color=racingLineColor(racingLineStress(guide,rf::flatDistance({},v.state.velocity)));
-            label("TARGET SPEED",1016,155+topInset,11,muted,Mono);
+            label("TARGET SPEED",1016,y+132.f,11,muted,Mono);
             right(std::to_string(std::lround(units::speed(guide.targetSpeed,units_)))+
-                units::speedSuffix(units_),1237,151+topInset,15,color,Mono);
+                units::speedSuffix(units_),1237,y+128.f,15,color,Mono);
         }
-        label(eventEntryLabel(race.venue(),career!=nullptr),1016,(progress.done()?153.f:174.f)+topInset,9.3f,muted,Mono);
+        label(eventEntryLabel(race.venue(),career!=nullptr),1016,y+(progress.done()?130.f:151.f),9.3f,muted,Mono);
     }
     const bool electric=v.spec().electric;
     if (fuelSite && !facility) {
@@ -256,11 +261,10 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const int minutes=weather.minuteOfDay();
     char clock[8];
     std::snprintf(clock,sizeof(clock),"%02d:%02d",minutes/60,minutes%60);
-    // The inset is in the HUD's 1280x720 coordinate space.
-    constexpr float weatherRight=1272.f,weatherWidth=160.f,weatherLeft=weatherRight-weatherWidth;
+    constexpr float weatherRight=drivingHudRight,weatherWidth=160.f,weatherLeft=weatherRight-weatherWidth;
     constexpr Color weatherText{.91f,.95f,.97f,.96f},forecastText{.80f,.86f,.90f,.93f},
         weatherShadow{.008f,.016f,.025f,.90f};
-    const float weatherTop=(race.freeDrive()?(open?100.f:8.f):190.f)+topInset;
+    const float weatherTop=drivingRightColumnTop+(race.freeDrive()?0.f:167.f);
     const bool forecast=weather.secondsUntilChange>=0.f;
     const bool daylight=minutes>=6*60 && minutes<18*60;
     capsule(weatherLeft,weatherTop,weatherWidth,forecast?40.f:24.f,5.f,{.012f,.026f,.039f,.29f});
@@ -318,13 +322,26 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     }
     const auto& city=cityLayout();
     const auto& river=city.river();
-    for (std::size_t i=3;i<river.size();i+=3) {
-        if (rf::flatDistance(center,river[i].position)>range+45.f) continue;
-        const std::array water{plot(city.riverBank(i-3,-1.f)),plot(city.riverBank(i-3,1.f)),
-            plot(city.riverBank(i,1.f)),plot(city.riverBank(i,-1.f))};
+    for (std::size_t first=0;first+1<river.size();first+=3) {
+        const auto last=std::min(first+3,river.size()-1);
+        if (rf::flatDistance(center,river[last].position)>range+65.f) continue;
+        const std::array water{plot(city.riverBank(first,-1.f)),plot(city.riverBank(first,1.f)),
+            plot(city.riverBank(last,1.f)),plot(city.riverBank(last,-1.f))};
         minimapFill(renderer_,water,mx,my,mr-3.8f,mapWater);
         draw(water[0],water[3],mapShore,1.0f);
         draw(water[1],water[2],mapShore,1.0f);
+    }
+    if (airport::boundary.contains(center,range)) {
+        const auto mark=[&](const airport::Rectangle& area,Color color) {
+            if (!area.contains(center,range)) return;
+            auto corners=area.corners();
+            for (auto& vertex:corners) vertex=plot(vertex);
+            minimapFill(renderer_,corners,mx,my,mr-3.8f,color);
+        };
+        mark(airport::boundary,{.15f,.25f,.28f,.53f});
+        for (const auto& apron:airport::aprons) mark(apron,{.25f,.40f,.43f,.80f});
+        for (const auto& runway:airport::runways) mark(runway.pavement,{.53f,.65f,.73f,.90f});
+        for (const auto& way:airport::taxiways) mark(way,{.38f,.51f,.57f,.78f});
     }
     const auto& lake=city.lake();
     std::vector<V3> shore;
@@ -552,7 +569,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     }
     const auto streetName=upper(road);
     const auto surfaceName=upper(surfaceSpec(surface).name);
-    const auto districtName=minimapDistrict_.update(playerPosition);
+    const auto localDistrict=minimapDistrict_.update(playerPosition);
+    const auto districtName=open && airport::boundary.contains(playerPosition)?"GLASSPORT AIRPORT":localDistrict;
     label(districtName,mx-measure(districtName,13.f,Mono)*.5f,478.f,13.f,{.75f,.91f,.96f,1},Mono);
     label(streetName,mx-measure(streetName,12.f,Mono)*.5f,656.f,12.f,white,Mono);
     label(surfaceName,mx-measure(surfaceName,10.f,Mono)*.5f,673.f,10.f,{.65f,.75f,.80f,1},Mono);
@@ -563,7 +581,6 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const auto mixColor=[](Color a,Color b,float t) {
         return Color{rf::mix(a.r,b.r,t),rf::mix(a.g,b.g,t),rf::mix(a.b,b.b,t),rf::mix(a.a,b.a,t)};
     };
-    const float integrity=v.condition();
     const auto integrityColor=integrity<.50f?mixColor(critical,caution,integrity*2.f):mixColor(caution,healthy,integrity*2.f-1.f);
     const bool wrecked=integrity<=0.f,empty=v.fuel<=.001f;
     const std::string_view state=wrecked?"WRECKED":empty?(electric?"BATTERY EMPTY":"OUT OF FUEL"):integrity<.30f?"CRITICAL":integrity<.87f?"DAMAGED":"READY";
@@ -574,7 +591,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         label(indicatedSpeed,left+12.f,581.f,39.f,white,Display);
         right(std::string_view(units::speedSuffix(units_)).substr(1),rightEdge-52.f,607.f,9.f,muted,Mono);
         right(electric && v.gear>0?"D":gearLabel(v.gear),rightEdge-12.f,585.f,27.f,track.accent,Display);
-        if (!careerStatusVisible_)
+        if (!freeRoam)
             label(std::to_string(std::lround(integrity*100.f))+"%",left+12.f,633.f,12.f,integrityColor,Mono);
         right(state,rightEdge-12.f,632.f,10.f,empty || wrecked?warning:muted,Mono);
         const float rpm=rf::clamp(v.rpm/std::max(1.f,v.spec().redline));
@@ -627,8 +644,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         capsule(dialX-20.f,567.f,40.f,31.f,8.f,{.104f,.166f,.19f,.95f});
         dialLabel(electric && v.gear>0?"D":gearLabel(v.gear),565.f,25.f,track.accent,Display);
         label(electric?"EV":v.automatic?"AUTO":"MAN",dialX+27.f,574.f,9.5f,muted,Mono);
-        if (!careerStatusVisible_) dialLabel("INTEGRITY  "+std::to_string(std::lround(integrity*100.f))+"%",603.f,11.f,integrityColor);
-        dialLabel(state,careerStatusVisible_?607.f:618.f,9.f,empty?warning:muted);
+        if (!freeRoam) dialLabel("INTEGRITY  "+std::to_string(std::lround(integrity*100.f))+"%",603.f,11.f,integrityColor);
+        dialLabel(state,freeRoam?607.f:618.f,9.f,empty?warning:muted);
 
         constexpr float fuelX=1002.f, width=250.f;
         dashboard({fuelX,649.f,width,40.f},integrityColor);

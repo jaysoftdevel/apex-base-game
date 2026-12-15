@@ -93,6 +93,7 @@ add_library(relay-simulation STATIC
     src/race/grid.cpp
     src/race/indicators.cpp
     src/race/roadside.cpp
+    src/race/airport_access.cpp
     src/race/progress.cpp)
 target_link_libraries(relay-simulation PUBLIC relay-vehicles)
 if(WIN32)
@@ -160,6 +161,7 @@ add_executable(apex-relay
     src/hud/title.cpp
     src/hud/workshop.cpp
     src/hud/world_map.cpp
+    src/scene/airport.cpp
     src/scene/city_lighting.cpp
     src/scene/street_lighting.cpp
     src/scene/vehicle_rear_lighting.cpp

@@ -170,6 +170,7 @@ public:
     void addObstacles(std::span<const WorldObstacle>);
     void addPromenade(const PromenadeGround&);
     void addCityScenery(const WorldArt&);
+    float airportGateLift(unsigned index,float alpha) const;
     const ParkedTraffic& parkedTraffic() const { return parking_; }
     Order order() const;
     RivalIntervals rivalIntervals(const Order&) const;
@@ -222,6 +223,8 @@ private:
     void placeReset(Racer&,float distance,float lane);
     bool recoverWater(Racer&);
     void collisions(float dt);
+    void addAirportGates(const WorldArt&);
+    void updateAirportGates(float dt);
     void fragment(const Vehicle&,const Impact&,CrashPart);
     void updateDebris(float dt);
     void refreshRoadsideBodies();
@@ -237,6 +240,11 @@ private:
     jsd::Body motorwayStructure_{};
     AmbientTraffic traffic_;
     ParkedTraffic parking_;
+    struct AirportGate {
+        jsd::Body body{};
+        float previousLift{},lift{},hold{};
+    };
+    std::array<AirportGate,2> airportGates_;
     std::vector<RaceImpact> impacts_;
     std::vector<RoadsideImpact> roadsideImpacts_;
     std::vector<Debris> debris_;

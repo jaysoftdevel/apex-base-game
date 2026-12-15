@@ -378,6 +378,7 @@ void Race::tick(float dt,const Control& input,bool demo) {
         player.input=input;
         player.impactCooldown=std::max(0.f,player.impactCooldown-dt);
         traffic_.apply(world_,terrain(),player.vehicle,weather(),dt);
+        updateAirportGates(dt);
         player.vehicle.apply(world_,terrain(),input,dt,weather().wind);
         releaseRoadsideSigns(dt);
         world_.step(dt);

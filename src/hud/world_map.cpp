@@ -27,7 +27,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
 
     const auto& city=cityLayout();
-    const auto& bounds=city.streetBounds();
+    const auto& bounds=city.bounds();
     const V3 middle=(bounds.lo+bounds.hi)*.5f;
     const V3 origin{outline.x+outline.w*.5f,0,outline.y+outline.h*.5f};
     const float fit=std::min((outline.w-86.f)/(bounds.hi.x-bounds.lo.x),
@@ -145,6 +145,20 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     boundary.reserve(beltway.size()/stride+2);
     for (std::size_t i=0;i+1<beltway.size();i+=stride) boundary.push_back(project(beltway[i].center));
     fillRegion(boundary,metropolitanMapColor);
+    constexpr auto airfield=airport::boundary.corners();
+    fill(airfield,{.13f,.23f,.25f,.68f});
+    for (unsigned i=0;i<airfield.size();++i)
+        line(airfield[i],airfield[(i+1u)%airfield.size()],{.39f,.64f,.69f,.67f},1.f);
+    for (const auto& runway:airport::runways) {
+        fill(runway.pavement.corners(),{.59f,.69f,.70f,.9f});
+        const float z=runway.pavement.center().z;
+        line({runway.pavement.west,0,z},{runway.pavement.east,0,z},{.68f,.78f,.80f,.76f},1.7f);
+    }
+    for (const auto& way:airport::taxiways) fill(way.corners(),{.35f,.48f,.48f,.88f});
+    for (const auto& apron:airport::aprons) fill(apron.corners(),{.25f,.39f,.42f,.90f});
+    for (const auto& building:{airport::terminalA,airport::terminalB,airport::parking,airport::cargoHall})
+        fill(building.corners(),{.43f,.65f,.71f,.96f});
+
     const auto& river=city.river();
     for (std::size_t i=1;i<river.size();++i) {
         fill({city.riverBank(i-1,-1.f),city.riverBank(i,-1.f),city.riverBank(i,1.f),city.riverBank(i-1,1.f)},mapWater);

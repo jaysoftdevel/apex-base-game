@@ -101,9 +101,9 @@ void Interface::fps(double framesPerSecond,bool racing) {
     mono(info,40,y+2.f,11,white);
 }
 void Interface::screenshotToast(float opacity) {
-    renderer_.roundedRect(540,68,200,35,7,{.025f,.043f,.054f,.94f*opacity});
-    renderer_.roundedRect(546,77,6,17,2,{lime.r,lime.g,lime.b,opacity});
-    mono("Screenshot saved",565,75,14,{white.r,white.g,white.b,opacity});
+    renderer_.roundedRect(29,354,200,35,7,{.025f,.043f,.054f,.94f*opacity});
+    renderer_.roundedRect(35,363,6,17,2,{lime.r,lime.g,lime.b,opacity});
+    mono("Screenshot saved",54,361,14,{white.r,white.g,white.b,opacity});
 }
 
 void Interface::radioToast(std::string_view station,std::string_view track,float opacity,bool driving) {

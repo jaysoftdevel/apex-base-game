@@ -1,0 +1,53 @@
+#include "scene.hpp"
+
+#include "draw_helpers.hpp"
+#include "view_bounds.hpp"
+
+namespace relay {
+
+void Scene::drawAirport(const WorldArt& world,const scene_detail::ViewBounds& view,const OutdoorLight& outdoor,float limit) {
+    if (!world.airportBoom.value || !airport::boundary.contains(view.origin,limit)) return;
+
+    gfx::Material boom{};
+    boom.roughness=.38f;
+    boom.metallic=.23f;
+    const auto barriers=airport::entryBarriers();
+    for (unsigned index=0;index<barriers.size();++index) {
+        const auto& gate=barriers[index];
+        if (!view.sees(gate.hinge,{6.f,6.f,6.f},480.f)) continue;
+        const float lift=outdoor.race?outdoor.race->airportGateLift(index,outdoor.alpha):0.f;
+        const auto pose=rf::compose(gate.center(lift),gate.rotation(lift),airport::boomHalfExtent(gate)*2.f);
+        scene_detail::submit(renderer_,world.airportBoom,boom,pose,0x6172706761746500ull+index);
+        const auto pos=gate.hinge+V3{0,.23f,0}-gate.approach*.42f;
+        const Color state=lift>.79f?Color{.15f,1.3f,.23f,1}:Color{1.8f,.08f,.025f,1};
+        lightSprites_.push_back({pos,{},state,.24f,0,0,.15f,0,gfx::ParticleStyle::Light,{}});
+    }
+    const float visibility=std::min(limit,rf::mix(1250.f,2050.f,outdoor.fixtures)*
+        (1.f-.26f*outdoor.weather.fog));
+    const auto lampColor=[](airport::LampType type) {
+        switch (type) {
+        case airport::LampType::Edge: return Color{1.9f,1.76f,1.53f,1};
+        case airport::LampType::Threshold: return Color{.13f,1.65f,.38f,1};
+        case airport::LampType::RunwayEnd: return Color{1.68f,.12f,.044f,1};
+        case airport::LampType::Taxi: return Color{.13f,.64f,1.90f,1};
+        case airport::LampType::Approach: return Color{2.65f,2.77f,2.86f,1};
+        }
+        return Color{};
+    };
+    world.airportLampVisibility.query([&](const rf::VisibilityBounds& bounds) {
+        return view.sees(bounds.center,bounds.halfExtent,visibility+12.f,2.f);
+    },[&](unsigned index,const rf::VisibilityBounds&) {
+        const auto& lamp=world.airportLamps[index];
+        const float distance=rf::distance(view.origin,lamp.position);
+        const float pulse=airport::lampPulse(lamp,outdoor.weather.seconds);
+        const float strength=rf::mix(.28f,.84f,outdoor.fixtures)*pulse*
+            (1.f-scene_detail::smooth(visibility*.77f,visibility,distance));
+        if (strength<.016f) return;
+        auto color=lampColor(lamp.type);
+        color.a=strength;
+        const float radius=rf::mix(.30f,1.06f,scene_detail::smooth(65.f,1060.f,distance));
+        lightSprites_.push_back({lamp.position,{},color,radius,0.f,0.f,.14f,0.f,gfx::ParticleStyle::Light,{}});
+    });
+}
+
+} // namespace relay

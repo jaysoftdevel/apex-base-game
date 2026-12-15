@@ -118,8 +118,6 @@ public:
     void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);
     void prepareCareerPortraits();
     Choice careerRoster(const UiInput&,int& focus);
-    void setCareerStatusVisible(bool visible) { careerStatusVisible_=visible; }
-    void careerStatus(const Career&,CareerCarRating,float integrity);
     Choice career(const Career&,std::string_view status,const UiInput&,int& focus);
     Choice careerProgress(const Career&,const UiInput&,int& focus);
     Choice repairs(CarClass,const OwnedCar&,const Career*,bool towing,std::string_view location,std::string_view status,
@@ -135,12 +133,11 @@ public:
     void setCompactDrivingHud(bool value) { compactDrivingHud_=value; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr);
-    void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,unsigned carClass,std::string_view message={},
+    void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,CareerCarRating,std::string_view message={},
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
                  float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);
 private:
-    static constexpr float careerStatusInset=44.f;
-    bool careerStatusVisible_{};
+    void freeRoamStatus(const Career*,CareerCarRating,float integrity);
     enum Face { Regular, Display, Mono };
     struct Glyph {
         int width{},height{},x{},y{};

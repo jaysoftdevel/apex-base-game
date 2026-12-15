@@ -47,6 +47,9 @@ void WorldArt::indexBatches() {
         else if (walkway!=walkwayLights.end() && *walkway==index) ++walkway;
         else fixtureLights.push_back(index);
     }
+    airportLampVisibility.build(unsigned(airportLamps.size()),[&](unsigned index) {
+        return rf::VisibilityBounds{airportLamps[index].position,{1.f,1.f,1.f}};
+    });
     fixtureVisibility.build(unsigned(fixtureLights.size()),[&](unsigned index) {
         const auto& light=lights[fixtureLights[index]];
         return rf::VisibilityBounds{light.position,{light.radius,light.radius,light.radius}};
@@ -387,9 +390,19 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
         const auto route=speed>0.f?forecastSegments(roadReadAhead_.points,segments):
             std::span<const ForecastSegment>{};
+        const float neighborhood=std::array{113.f,145.f,175.f,195.f}[options_.geometry];
         struct ApproachingTile { const BuildingLod* tile; float predicted,rank; };
-        std::array<ApproachingTile,20> approaching{};
-        unsigned approachingCount=0;
+        std::array<ApproachingTile,24> approachingMaterials{};
+        std::array<ApproachingTile,20> approachingMeshes{};
+        unsigned materialCount=0,meshCount=0;
+        const auto queueTile=[](auto& queue,unsigned& count,ApproachingTile candidate) {
+            const auto where=std::upper_bound(queue.begin(),queue.begin()+count,candidate.rank,
+                [](float value,const ApproachingTile& item) { return value<item.rank; });
+            if (where==queue.end()) return;
+            if (count<queue.size()) ++count;
+            std::move_backward(where,queue.begin()+count-1u,queue.begin()+count);
+            *where=candidate;
+        };
         for (auto& tile:world.buildingLods) {
             const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
             const float distanceSquared=bounds.distanceSquared(eye);
@@ -401,6 +414,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             }
             const bool ahead=view.frustum.intersects(bounds);
             const bool inGuard=ahead || (cityStreamGuard_ && cityStreamGuard_->intersects(bounds));
+            const float carDistanceSquared=buildingStreetDistanceSquared(reflectionAnchor,bounds);
+            const bool aroundCar=carDistanceSquared<neighborhood*neighborhood;
             const bool wantsGeometry=distanceSquared<reach*reach &&
                 (distanceSquared<95.f*95.f || ahead);
             // Hold an already detailed tile through a brief look away. Only
@@ -415,66 +430,69 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 // the detailed geometry as soon as its meshes are ready and
                 // refine the facade textures independently.
                 const float distance=std::sqrt(distanceSquared);
+                // A waiting façade means the entire visible tile still uses
+                // its proxy. Prioritize a close tile over optional scenery.
+                const float rank=std::max(0.f,distance-(wantsGeometry?44.f:0.f));
                 for (const auto mesh:tile.streamedMeshes) {
-                    if (!renderer_.requestMesh(mesh,distance)) tile.detailed=false;
+                    if (!renderer_.requestMesh(mesh,rank)) tile.detailed=false;
                 }
                 if (tile.detailed) ++cityStreamingStats_.buildingTilesDetailed;
                 else ++cityStreamingStats_.buildingTilesWaiting;
             }
             const auto arrival=forecastArrival(route,tile.center,tile.halfExtent,routeCorridor,0.f);
-            if (!inGuard && !arrival) continue;
+            if (!inGuard && !arrival && !aroundCar) continue;
             const float distance=std::sqrt(distanceSquared);
             // A navigation turn can bring an off-axis tile into view before
             // the nearest tile down a straight sightline will need detail.
             const float untilDetail=std::max(0.f,distance-detailDistance);
             const float routeLead=arrival?std::max(0.f,*arrival-.62f*detailDistance):1.e6f;
-            const float rank=std::min(inGuard?untilDetail+(ahead?12.f:64.f):1.e6f,routeLead)+.12f*distance;
-            const float predicted=std::max(0.f,std::min(distance,arrival?*arrival+routeCorridor:distance)-refinementLead);
+            const float aroundRank=aroundCar?28.f+.24f*std::sqrt(carDistanceSquared):1.e6f;
+            const float rank=std::min({inGuard?untilDetail+(ahead?12.f:64.f):1.e6f,routeLead,aroundRank})+
+                .12f*distance;
+            const float routeDistance=arrival?*arrival+routeCorridor:distance;
+            const float nearbyDistance=aroundCar?std::sqrt(carDistanceSquared):distance;
+            const float predicted=std::max(0.f,std::min({distance,nearbyDistance,routeDistance})-refinementLead);
             const int desiredEdge=buildingTextureEdge(predicted,fullEdge);
             const auto needsMip=[&](const auto& textures,int edge) {
                 return std::ranges::any_of(textures,[&](auto texture) { return !renderer_.textureMipReady(texture,edge); });
             };
-            const bool geometryAhead=!tile.detailed && std::min(distance,arrival?*arrival:distance)<detailDistance+lead;
             const bool texturesAhead=prefetchFacades &&
                 (needsMip(tile.colorTextures,desiredEdge) ||
                  (outdoor->fixtures>.01f && needsMip(tile.emissionTextures,windowTextureEdge(predicted,desiredEdge))) ||
                  (options_.materialDetail>=2u && predicted<detailDistance &&
                   needsMip(tile.surfaceTextures,desiredEdge)));
-            if (!geometryAhead && !texturesAhead) continue;
-            const auto where=std::upper_bound(approaching.begin(),approaching.begin()+approachingCount,
-                rank,[](float value,const ApproachingTile& item) { return value<item.rank; });
-            if (where==approaching.end()) continue;
-            if (approachingCount<approaching.size()) ++approachingCount;
-            std::move_backward(where,approaching.begin()+approachingCount-1u,approaching.begin()+approachingCount);
-            *where={&tile,predicted,rank};
+            if (texturesAhead) queueTile(approachingMaterials,materialCount,{&tile,predicted,rank});
+            // Resident groups and textures have independent queues. A tile
+            // outside the render range can already have every mesh it needs.
+            if (!requestGeometry && predicted<detailDistance+lead*.60f &&
+                std::ranges::any_of(tile.streamedMeshes,[&](auto mesh) { return !renderer_.meshResident(mesh); }))
+                queueTile(approachingMeshes,meshCount,{&tile,predicted,rank});
         }
-        unsigned missingMeshes=0,meshChecks=0,facadeTextures=24,surfaceTextures=12;
-        for (const auto& item:std::span(approaching).first(approachingCount)) {
-            if (prefetchFacades) {
-                const int refinement=buildingTextureEdge(item.predicted,fullEdge);
-                const auto rank=22.f+item.rank;
-                for (const auto color:item.tile->colorTextures)
-                    prefetchTexture(color,renderer_.textureMipReady(color,previewEdge)?refinement:previewEdge,
-                        rank,facadeTextures);
-                if (outdoor->fixtures>.01f)
-                    for (const auto emission:item.tile->emissionTextures)
-                        prefetchTexture(emission,windowTextureEdge(item.predicted,refinement),rank+6.f,facadeTextures);
-            }
-            if (item.tile->detailed || item.predicted>detailDistance+lead*.60f) continue;
+        unsigned missingMeshes=0;
+        for (const auto& item:std::span(approachingMeshes).first(meshCount)) {
+            if (missingMeshes>=16u) break;
             for (const auto mesh:item.tile->streamedMeshes) {
-                if (missingMeshes>=12u || meshChecks>=56u) break;
-                ++meshChecks;
-                if (!renderer_.requestMesh(mesh,detailDistance+12.f+item.rank)) ++missingMeshes;
+                if (missingMeshes>=16u) break;
+                if (renderer_.meshResident(mesh)) continue;
+                renderer_.requestMesh(mesh,detailDistance*.50f+item.rank);
+                ++missingMeshes;
             }
         }
-        if (prefetchFacades && options_.materialDetail>=2u)
-        for (const auto& item:std::span(approaching).first(approachingCount)) {
-            if (!surfaceTextures) break;
-            if (item.predicted>=detailDistance) continue;
-            const int edge=buildingTextureEdge(item.predicted,fullEdge);
-            for (const auto surface:item.tile->surfaceTextures)
-                prefetchTexture(surface,edge,42.f+item.rank,surfaceTextures);
+        unsigned facadeTextures=24,surfaceTextures=12;
+        for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
+            const int refinement=buildingTextureEdge(item.predicted,fullEdge);
+            const auto rank=22.f+item.rank;
+            for (const auto color:item.tile->colorTextures)
+                prefetchTexture(color,renderer_.textureMipReady(color,previewEdge)?refinement:previewEdge,
+                    rank,facadeTextures);
+            if (outdoor->fixtures>.01f)
+                for (const auto emission:item.tile->emissionTextures)
+                    prefetchTexture(emission,windowTextureEdge(item.predicted,refinement),rank+6.f,facadeTextures);
+            if (options_.materialDetail>=2u && item.predicted<detailDistance)
+                for (const auto surface:item.tile->surfaceTextures)
+                    prefetchTexture(surface,refinement,rank+20.f,surfaceTextures);
         }
+        cityStreamingStats_.buildingLookAheadMeshes=missingMeshes;
         unsigned roadMeshes=0,roadTextures=8;
         for (const auto& item:std::span(roadReadAhead_.meshes).first(roadReadAhead_.meshCount)) {
             const auto& part=world.batches[item.batch];
@@ -519,6 +537,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     StreetShadows streetShadows;
     if (outdoor) {
         lightSprites_.clear();
+        drawAirport(world,view,*outdoor,limit);
         const auto tier=options_.localLights;
         const float lampStrength=outdoor->streetLamps;
         // Pedestrian and heritage accents use inexpensive pools around their fixtures.
@@ -713,6 +732,20 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const float skylineWindowLight=outdoor?1.f-smooth(-.015f,.37f,outdoor->sunDirection.y):0.f;
     const float signPower=outdoor?1.f-smooth(-.054f,.105f,outdoor->sunDirection.y):0.f;
     unsigned pavementTextures=9u;
+    struct OffscreenMesh { float distance; gfx::MeshId mesh; };
+    std::array<OffscreenMesh,24> offscreenMeshes{};
+    unsigned offscreenCount=0;
+    const float offscreenReach=std::clamp(128.f+roadReadAhead_.speed*3.4f,128.f,280.f);
+    const auto warmOffscreen=[&](gfx::MeshId mesh,float distance) {
+        if (distance>=offscreenReach ||
+            (offscreenCount==offscreenMeshes.size() && distance>=offscreenMeshes.back().distance) ||
+            renderer_.meshResident(mesh)) return;
+        const auto where=std::upper_bound(offscreenMeshes.begin(),offscreenMeshes.begin()+offscreenCount,
+            distance,[](float rank,const OffscreenMesh& candidate) { return rank<candidate.distance; });
+        if (offscreenCount<offscreenMeshes.size()) ++offscreenCount;
+        std::move_backward(where,offscreenMeshes.begin()+offscreenCount-1u,offscreenMeshes.begin()+offscreenCount);
+        *where={distance,mesh};
+    };
     const auto submitBatch=[&](unsigned i,CameraMasks masks,bool shadow,bool reflection,
                               const Mat4* relocation=nullptr,const RoadsideSign* displaced=nullptr) {
         auto& batch=world.batches[i];
@@ -780,7 +813,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const bool wantDetail=!batch.coarse.value || batch.fineSelected;
         const bool tileMeshReady=outdoor && batch.buildingLod!=~0u && batch.layer==SceneryLayer::Buildings;
         if (!inView && !inProbe && !nearbyCaster) {
-            if (wantDetail && batch.streamed && !tileMeshReady) renderer_.requestMesh(batch.mesh,distance+28.f);
+            if (wantDetail && batch.streamed && !tileMeshReady) {
+                if (outdoor) warmOffscreen(batch.mesh,distance);
+                else renderer_.requestMesh(batch.mesh,distance+28.f);
+            }
             return;
         }
         const bool resident=wantDetail && (!batch.streamed || tileMeshReady || renderer_.requestMesh(batch.mesh,
@@ -958,6 +994,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         for (const auto root:world.visibilityRoots)
             visit(visit,root,{allPlanes,allPlanes},sunShadows || shadowCount>0,mirror || active.front());
     }
+    // Keep resources just beyond the viewport warm without submitting a
+    // distance-sorted request for every hidden batch along the full horizon.
+    for (const auto& candidate:std::span(offscreenMeshes).first(offscreenCount))
+        renderer_.requestMesh(candidate.mesh,candidate.distance+62.f);
     if (race) {
         const auto props=race->roadsideSigns();
         for (const auto index:race->fallenRoadsideSigns()) {
@@ -1076,8 +1116,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         demand.prefetchEdge=0;
     }
     pendingWorldTextures_.clear();
-    const unsigned fixtureBudget=outdoor?std::array{1u,2u,4u,6u}[options_.localLights]:
+    const unsigned localFixtureBudget=outdoor?std::array{1u,2u,4u,6u}[options_.localLights]:
         std::array{0u,4u,8u,12u}[options_.localLights];
+    const bool airportForeground=outdoor && airport::boundary.contains(eye,90.f);
+    const unsigned fixtureBudget=airportForeground?std::max(3u,localFixtureBudget):localFixtureBudget;
     if (outdoor) {
         const float signRange=std::min(limit,228.f);
         if (signPower>0.f) for (std::size_t i=0;i<world.highwaySignLights.size();++i) {
@@ -1187,6 +1229,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     if (economyLamps) {
         for (const auto index:world.fuelLights) considerFixture(world.lights[index],true);
         for (const auto index:world.hotelEntranceLights) considerFixture(world.lights[index],false);
+        if (airport::boundary.contains(anchor,84.f))
+            for (const auto index:world.airportFixtureLights) considerFixture(world.lights[index],true);
     } else {
         const float reach=outdoor?84.f:16.f;
         world.fixtureVisibility.query([&](const rf::VisibilityBounds& bounds) {
@@ -1196,8 +1240,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             if (brokenLight(id)) return;
             const bool fuel=std::binary_search(world.fuelLights.begin(),world.fuelLights.end(),id);
             const auto& light=world.lights[id];
-            if (fuel || !outdoor || (outdoor->fixtures>=.18f && light.type!=gfx::LightType::Point))
-                considerFixture(light,fuel);
+            const bool airportFixture=std::binary_search(world.airportFixtureLights.begin(),world.airportFixtureLights.end(),id);
+            if (fuel || airportFixture || !outdoor || (outdoor->fixtures>=.18f && light.type!=gfx::LightType::Point))
+                considerFixture(light,fuel || airportFixture);
         });
     }
     const float fixtureEdge=outdoor && fixtureCount>fixtureBudget?fixtures[fixtureBudget].distance:1.e6f;

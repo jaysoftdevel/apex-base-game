@@ -45,7 +45,7 @@ Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,
     panel({43,125,337,386},ink,accent);
     label("Showroom",59,144,26,white,Display);
     label(premiums[tier],61,177,13,accent,Mono);
-    if (profile && !careerStatusVisible_) label("BALANCE  "+dollars(profile->funds()),61,204,13,muted,Mono);
+    if (profile) label("BALANCE  "+dollars(profile->funds()),61,204,13,muted,Mono);
     const bool owned=profile && profile->owns(model);
     const auto price=carPrice(model);
     const bool affordable=!profile || owned || profile->funds()>=price;

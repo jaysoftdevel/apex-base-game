@@ -166,6 +166,9 @@ PlaceSign placeSign(const Waypoint& place) {
     if (place.destination) switch (*place.destination) {
     case DestinationKind::Hotel:
         return {PlaceIcon::Hotel,{.91f,.65f,.91f,1},"Hotel","Drive into the private drop-off loop beside the hotel."};
+    case DestinationKind::Airport:
+        return {PlaceIcon::Airport,{.70f,.89f,1.f,1},"International airport",
+            "Follow Terminal Drive to the arrivals entrance and six-level parking garage."};
     case DestinationKind::Mall:
         return {PlaceIcon::Parking,{.55f,.81f,1.f,1},"Shopping mall","Drive inside the parking garage and use the ramps between decks."};
     case DestinationKind::MemorialArch: case DestinationKind::FoundersColumn:
@@ -245,6 +248,11 @@ void placeIcon(gfx::Renderer& renderer,PlaceIcon icon,float x,float y,float size
         stroke({{-7.f,3.8f},{6.8f,3.8f},{6.8f,5.7f}});
         stroke({{-6.2f,.8f},{5.f,.8f},{6.8f,2.1f},{6.8f,3.3f}});
         tile(-5.4f,-2.f,3.6f,2.4f);
+        break;
+    case PlaceIcon::Airport:
+        stroke({{0,6.1f},{0,-6.8f}},1.8f);
+        stroke({{-6.6f,1.5f},{0,-2.0f},{6.6f,1.5f}},1.6f);
+        stroke({{-2.9f,6.1f},{0,4.0f},{2.9f,6.1f}},1.3f);
         break;
     case PlaceIcon::Parking:
         stroke({{-3.8f,6.2f},{-3.8f,-6.2f},{1.6f,-6.2f},{4.2f,-4.4f},{4.2f,-.8f},{1.6f,1.f},{-3.8f,1.f}},2.f);

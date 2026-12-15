@@ -319,6 +319,8 @@ void waterfrontRecovery() {
     V3 river{};
     for (std::size_t i=1;i+1<city.river().size();++i) {
         const auto& station=city.river()[i];
+        // The channel extends beyond the drivable boundary. Exercise a deck on the playable river.
+        if (station.position.z>city.bounds().hi.z-300.f) continue;
         if (!city.waterAt(station.position.x,station.position.z) || city.roadClearance(station.position)<12.f) continue;
         river=station.position;
         break;
@@ -1313,7 +1315,11 @@ void ambientTraffic() {
     for (unsigned index=0;index<city.junctions().size();++index) {
         const auto& node=city.junctions()[index];
         const bool inside=city.insideBeltway(node.position);
-        require(streetSpeedLimitKph(city,node.position)==(inside?50u:80u),"Surface street zones have the wrong speed limits");
+        const bool airportAccess=std::ranges::any_of(node.streets,[&](unsigned index) {
+            return city.streets()[index].airportAccess;
+        });
+        if (!airportAccess)
+            require(streetSpeedLimitKph(city,node.position)==(inside?50u:80u),"Surface street zones have the wrong speed limits");
         unsigned incoming=0,controlled=0,flashing=0;
         bool ramp=false;
         std::array<bool,2> phases{};
@@ -1893,18 +1899,21 @@ void speedSensitiveSteering() {
             "keyboard steering did not soften taps and reach the same available lock as analog steering");
     }
 }
+class Skidpad final : public TerrainSurface {
+public:
+    float elevation(float,float) const override { return 0.f; }
+    GroundSample ground(float x,float,bool=false) const override {
+        const auto type=wet?Surface::Wet:Surface::Asphalt;
+        const auto& s=surfaceSpec(type);
+        const float water=wet?(deepWaterSide*x>0.f?.0044f:waterFilm):0.f;
+        return {0.f,{0,1,0},{type,s.grip,s.rolling,s.loose,s.peakRatio,s.peakAngle,s.slidingGrip,water}};
+    }
+    GroundSample tirePatch(V3 point,V3,float,float) const override { return ground(point.x,point.z); }
+    float waterFilm=.0013f,deepWaterSide=0.f;
+    bool wet=false;
+};
 void stabilityAndDrift() {
-    class Skidpad final : public TerrainSurface {
-    public:
-        float elevation(float,float) const override { return 0.f; }
-        GroundSample ground(float,float,bool=false) const override {
-            const auto type=wet?Surface::Wet:Surface::Asphalt;
-            const auto& s=surfaceSpec(type);
-            return {0.f,{0,1,0},{type,s.grip,s.rolling,s.loose,s.peakRatio,s.peakAngle,s.slidingGrip,wet?.0013f:0.f}};
-        }
-        GroundSample tirePatch(V3,V3,float,float) const override { return ground(0,0); }
-        bool wet=false;
-    } pad;
+    Skidpad pad;
     constexpr float step=1.f/120.f, degrees=180.f/rf::pi;
     const auto angle=[](const Vehicle& car) {
         return std::atan2(rf::dot(rf::transformVector(car.pose(1.f),{1,0,0}),car.state.velocity),
@@ -2116,6 +2125,47 @@ void stabilityAndDrift() {
         launch({27,0,0});
         tick({.8f,0,0,0,true});
         require(car.gear>0,"Reverse engaged while the car was still sliding");
+    }
+}
+void wetSteeringUnderPower() {
+    constexpr float step=1.f/120.f,speed=54.f,degrees=180.f/rf::pi;
+    struct Result { float displacement,heading,yawRate; };
+    const auto run=[&](CarClass model,bool wet,float deepWaterSide,Control control,unsigned frames) {
+        jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+        Vehicle car(world,model,{},carSpec(model).color,15.f);
+        Skidpad pad;
+        const auto tick=[&](Control command) {
+            car.apply(world,pad,command,step);
+            world.step(step);
+            car.finishTick(world);
+        };
+        car.place(world,V3{},V3{0,0,1});
+        for (unsigned frame=0;frame<100u;++frame) tick({});
+        pad.wet=wet;
+        pad.waterFilm=.0015f;
+        pad.deepWaterSide=deepWaterSide;
+        world.velocity(car.body,{0.f,0.f,speed});
+        car.finishTick(world);
+        for (unsigned i=0;i<car.wheels.size();++i) car.wheels[i].omega=speed/car.spec().radius(i<2);
+        car.gear=3;
+        car.rpm=car.spec().powerRpm*.82f;
+        for (unsigned frame=0;frame<frames;++frame) tick(control);
+        const auto forward=rf::transformVector(car.pose(1.f),{0,0,1});
+        return Result{car.state.position.x,std::atan2(forward.x,forward.z)*degrees,car.state.angularVelocity.y*degrees};
+    };
+    for (const auto model:playableCars) {
+        const auto straight=run(model,true,0.f,{.98f},180u);
+        require(std::abs(straight.displacement)<.02f && std::abs(straight.heading)<.05f,
+            "A centred car steered itself while applying power on a uniformly wet road");
+        for (const float side:{-1.f,1.f}) {
+            const auto split=run(model,true,side,{.98f},180u);
+            require(std::abs(split.displacement)<1.20f && std::abs(split.heading)<5.5f,
+                "Unequal standing water under power pulled a car off its line");
+        }
+        const auto dry=run(model,false,0.f,{.30f,0.f,.85f},108u);
+        const auto wet=run(model,true,0.f,{.30f,0.f,.85f},108u);
+        require(wet.yawRate>dry.yawRate*.68f && wet.yawRate<dry.yawRate*.92f,
+            "High-speed wet steering lost too much response or exceeded dry grip");
     }
 }
 std::string checkpointBeforePaint(std::string snapshot,std::size_t racers) {
@@ -3115,7 +3165,7 @@ void expandedCity() {
     const auto metropolitan=[](const CityStreet& road) { return road.plannedNeighborhood && !road.outskirts; };
     constexpr float diagonalThreshold=.208f; // Sine of 12 degrees from the cardinal axes.
     for (const auto& road:streets) {
-        if (road.rampDirection) continue;
+        if (road.rampDirection || road.airportAccess) continue;
         const unsigned spans=std::max(1u,unsigned(std::ceil(road.length/55.f)));
         const float spacing=road.length/float(spans);
         for (unsigned i=0;i<spans;++i) {
@@ -3176,6 +3226,7 @@ void expandedCity() {
             const V3 point{x,0.f,z};
             if (withinBeltway(point) || city.waterAt(x,z) || highway.reserves(point,25.f)) continue;
             const auto use=city.landUse(point);
+            if (use==LandUse::Airport) continue;
             require((use==LandUse::Meadow || use==LandUse::Orchard) && city.urbanDensity(point)<.14f,
                 "The road network beyond the Beltway is zoned for metropolitan development");
             ++ruralSites;
@@ -3880,6 +3931,9 @@ void expandedCity() {
         <<openings.size()<<" median openings verified\n";
     std::array<unsigned,4> regionalEvents{}, newOuterEvents{};
     unsigned motorwayEvents=0,mixedEvents=0;
+    const auto& waypoints=world.waypoints();
+    require(waypoints.back().destination==DestinationKind::Airport,"The airport waypoint displaced an existing pin");
+    const auto originalPins=std::span(waypoints).first(waypoints.size()-1u);
     std::array<unsigned,20> classCoverage{};
     for (unsigned id=0;id<venueCount;++id) {
         const auto venue=Venue(id);
@@ -3922,7 +3976,7 @@ void expandedCity() {
             ++regionalEvents[district];
             if (venue>=Venue::CrownPasturesCircuit) {
                 ++newOuterEvents[district];
-                const auto& pin=world.waypoints()[world.waypoints().size()-(venueCount-id)];
+                const auto& pin=originalPins[originalPins.size()-(venueCount-id)];
                 require(!city.insideBeltway(position) && pin.event==venue &&
                     rf::flatDistance(pin.position,position)<OpenWorld::eventRadius,
                     "A new race start is inside the Beltway or displaced a saved map waypoint");
@@ -3997,6 +4051,97 @@ void expandedCity() {
     require(reloaded.active()==CarClass::QuarryRs && reloaded.garage()==std::vector{CarClass::QuarryRs,careerStarterCar} &&
         reloaded.funds()==profile.funds(), "Career save lost the imported vehicle or its purchase price");
 
+}
+
+void riverAndAirport() {
+    const auto& city=cityLayout();
+    const auto& bounds=city.bounds();
+    const auto& river=city.river();
+    require(river.front().position.z>bounds.hi.z+490.f && river.back().position.z<bounds.lo.z-490.f,
+        "The river ends inside the playable map or its terrain skirt");
+    for (const float z:{bounds.hi.z+145.f,bounds.hi.z,bounds.lo.z,bounds.lo.z-145.f}) {
+        const auto station=std::ranges::find_if(river,[&](const auto& current) { return current.position.z<=z; });
+        require(station!=river.begin() && station!=river.end(),"The river misses a map boundary");
+        const auto p=(station-1)->position,q=station->position;
+        const float x=rf::mix(p.x,q.x,(z-p.z)/(q.z-p.z));
+        require(city.waterAt(x,z) && city.waterDistance(x,z)<-19.f &&
+            city.landElevation(x,z)<CityLayout::waterLevel-2.f,"The river fails to carve the terrain at a map edge");
+        require(!city.waterAt(x+72.f,z),"A river bank is wider than its visible water surface");
+    }
+    const auto airportCenter=airport::boundary.center();
+    require(city.landUse(airportCenter)==LandUse::Airport && city.occupiesService(airportCenter) &&
+        city.landUse(airportCenter+V3{0,0,-1400})!=LandUse::Airport,"The airport zoning leaks outside the site");
+    for (const auto& section:city.highway().sections()) {
+        for (const auto& station:section.stations) {
+            require(!airport::boundary.contains(station.center,42.f),"A motorway conflicts with the airport");
+        }
+    }
+    for (const auto& street:city.streets()) {
+        if (street.airportAccess) continue;
+        const auto count=std::max(1u,static_cast<unsigned>(std::ceil(street.length/8.f)));
+        for (unsigned i=0;i<count;++i) {
+            const auto p=street.at(street.length*float(i)/float(count));
+            const auto q=street.at(street.length*float(i+1u)/float(count));
+            require(!airport::boundary.intersects(p,q,street.halfWidth+street.sidewalk),
+                "A neighborhood road crosses the reserved airport grounds");
+        }
+    }
+    for (const auto& runway:airport::runways) {
+        const auto rectangle=runway.pavement;
+        require(rectangle.width()>2100.f && rectangle.depth()>=45.f,"An airport runway lacks a full-width strip");
+        for (float x=rectangle.west+8.f;x<rectangle.east;x+=33.f) {
+            const auto z=rectangle.center().z;
+            require(city.roadClearance({x,0,z})>18.f && !city.waterAt(x,z) &&
+                    city.ground(x,z).material.surface==Surface::Asphalt &&
+                    std::abs(city.elevation(x,z)-airport::grade)<.005f,
+                "The runway surface has the wrong grade, grip or clearance");
+        }
+    }
+
+    const OpenWorld world;
+    const auto& target=world.waypoints().back();
+    require(target.destination==DestinationKind::Airport &&
+        city.streets()[target.road.street].airportAccess,"The airport has no navigable arrivals waypoint");
+    Navigation navigation;
+    const auto& home=city.facility(Facility::Safehouse);
+    navigation.select(city,city.roadPosition(home.approach),target);
+    require(!navigation.unavailable() && navigation.plannedPath().size()>12u &&
+        rf::flatDistance(navigation.plannedPath().back(),target.position)<12.f,
+        "There is no continuous public driving route to airport arrivals");
+
+    const auto arms=airport::entryBarriers();
+    const auto& arm=arms[0];
+    const V3 probe=arm.center(0.f);
+    require(streetSpeedLimitKph(city,probe)==15u && streetSpeedLimitKph(city,airport::arrival)==30u,
+        "Airport traffic fails to slow for the checkpoint and terminal approaches");
+    require(rf::dot(rf::transformVector(rf::compose({},arm.rotation(1.f)),arm.arm),arm.axis(1.f))>.9999f &&
+        arm.requestsAccess(probe-arm.approach*18.f,4.4f,0.f) &&
+        !arm.requestsAccess(probe-arm.approach*18.f,26.f,0.f),
+        "The checkpoint admits speeding cars or renders a mismatched physical boom");
+    auto start=probe-arm.approach*14.f;
+    start.y=city.elevation(start.x,start.z);
+    Race race(world,careerStarterCar,{},start,arm.approach);
+    WorldArt art;
+    art.airportBoom={1u};
+    race.addCityScenery(art);
+    const auto struck=[&] { return race.world().rayCast(probe-arm.approach*.75f,probe+arm.approach*.75f); };
+    require(bool(struck()),"The lowered checkpoint boom is missing its collision body");
+    constexpr float step=1.f/120.f;
+    Control brake;
+    brake.brake=1.f;
+    for (unsigned i=0;i<125u;++i) race.tick(step,brake);
+    require(race.airportGateLift(0,1.f)>.97f && race.airportGateLift(1,1.f)<.03f && !struck(),
+        "The checkpoint did not lift the correct arm out of the travel lane");
+    const auto clear=city.roadPosition(city.airportArrival());
+    race.racers.front().vehicle.place(race.world(),clear,{1,0,0});
+    for (unsigned i=0;i<480u;++i) race.tick(step,brake);
+    require(race.airportGateLift(0,1.f)<.03f && struck(),"The checkpoint fails to close after a vehicle clears it");
+
+    const airport::Lamp first{{},airport::LampType::Approach,0},second{{},airport::LampType::Approach,1};
+    const airport::Lamp edge{{},airport::LampType::Edge,0};
+    require(airport::lampPulse(first,1.8)>.90f && airport::lampPulse(second,1.8)<.2f &&
+        airport::lampPulse(second,1.896)>.90f && airport::lampPulse(edge,1.896)==1.f,
+        "Runway approach flashes are not sequenced independently of steady edge lights");
 }
 
 void motorwayConeCrossing() {
@@ -4092,6 +4237,7 @@ int main() {
         boundaryAndRivals();
         terrainResponses();
         worldConnections();
+        riverAndAirport();
         waterfrontRecovery();
         waypointRouting();
         motorwayRoutingGraph();
@@ -4148,6 +4294,7 @@ int main() {
         aerodynamicGrip();
         speedSensitiveSteering();
         stabilityAndDrift();
+        wetSteeringUnderPower();
         mustangRosterMigration();
         rivalIntervals();
         tireContactForces();
