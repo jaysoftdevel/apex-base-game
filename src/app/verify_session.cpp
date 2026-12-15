@@ -206,27 +206,47 @@ void Game::verifySession() {
             return navigation_.target() && navigation_.target()->facility==Facility::Safehouse &&
                 rf::distance(navigation_.target()->position,home.stall())<.05f;
         };
+        navigation_.clear();
         setMap(true);
+        const auto distances=routeDistances(cityLayout(),current.state.position,places);
+        const auto nearest=[&](bool outerRaces) {
+            int best=-1;
+            for (std::size_t n=0;n<places.size();++n) {
+                const auto& place=places[n];
+                if (place.ramp || !routeAvailable(place)) continue;
+                if (outerRaces && (!place.event || cityLayout().insideBeltway(place.position))) continue;
+                if (best<0 || distances[n]<distances[static_cast<std::size_t>(best)]) best=static_cast<int>(n);
+            }
+            return best;
+        };
+        mapView_.category=mapView_.area=0;
         Input mapEnter;
         mapEnter.ui.accept=true;
         render(1.f/60.f,mapEnter,false);
-        require(routedHome(),"The map did not focus and route to the safehouse by default");
-        mapEnter.ui.navigate=1;
-        render(1.f/60.f,mapEnter,false);
-        require(mapFocus_==0 && navigation_.target() && navigation_.target()->facility==places.front().facility,
-            "The destination after the safehouse did not keep its original waypoint ID and order");
+        const int chosen=nearest(false);
+        require(chosen>=0 && mapFocus_==chosen && navigation_.target() &&
+            rf::flatDistance(navigation_.target()->position,places[chosen].position)<.05f,
+            "Opening the map did not put the closest reachable destination first");
         setMap(false);
         setMap(true);
-        require(mapFocus_==0,"Reopening the map lost the selected destination");
+        require(mapFocus_==chosen,"Reopening the map lost the selected destination");
         Input scroll;
-        scroll.ui={.x=955.f,.y=213.f,.mapZoom=-8,.zoomAtCursor=true};
+        scroll.ui={.x=955.f,.y=286.f,.mapZoom=-8,.zoomAtCursor=true};
         render(1.f/60.f,scroll,false);
-        require(mapView_.listOffset>0,"The safehouse map fixture did not scroll the unlocked destinations");
+        require(mapView_.listOffset>0,"The distance-sorted destination list did not scroll");
         Input clickHome;
-        clickHome.ui={.x=955.f,.y=182.f,.click=true};
+        clickHome.ui={.x=1170.f,.y=202.f,.click=true};
         render(1.f/60.f,clickHome,false);
-        require(routedHome() && mapView_.listOffset>0,
-            "The first map row stopped routing to the safehouse while the list was filtered and scrolled");
+        require(routedHome(),"The map shortcut did not select the safehouse");
+        Input races;
+        races.ui={.x=986.f,.y=175.f,.click=true};
+        render(1.f/60.f,races,false);
+        Input outskirts;
+        outskirts.ui={.x=1028.f,.y=204.f,.click=true};
+        render(1.f/60.f,outskirts,false);
+        const int closestRace=nearest(true);
+        require(mapView_.category==1u && mapView_.area==2u && closestRace>=0 && mapFocus_==closestRace,
+            "The map filters did not select the closest eligible outskirts race");
         setMap(false);
         navigation_.clear();
         mapView_=savedMapView;

@@ -10,13 +10,11 @@ void traceStreet(const CityStreet& street,float first,float last,const auto& seg
         segment(rf::mix(first,last,float(i)/count),rf::mix(first,last,float(i+1)/count));
 }
 
-inline constexpr Color mapWater{.094f,.265f,.370f,1.f};
-inline constexpr Color mapShore{.29f,.62f,.76f,.45f};
-inline constexpr Color mapFootway{.263f,.335f,.362f,1.f};
-inline constexpr Color mapPark{.154f,.319f,.210f,1.f};
-
-inline constexpr Color beltwayMapColor{.34f,.78f,.96f,1}, crossTownMapColor{.42f,.66f,.98f,1},
-    rampMapColor{.58f,.78f,.87f,.88f}, metropolitanMapColor{.078f,.143f,.196f,.94f};
+inline constexpr Color mapWater{.12f,.29f,.48f,1}, mapShore{.36f,.61f,.84f,.57f};
+inline constexpr Color mapFootway{.29f,.36f,.41f,1}, mapPark{.17f,.37f,.29f,1};
+inline constexpr Color beltwayMapColor{.99f,.72f,.35f,1}, crossTownMapColor{.52f,.67f,.94f,1},
+    rampMapColor{.69f,.70f,.77f,.93f}, metropolitanMapColor{.10f,.16f,.21f,.95f};
+inline constexpr Color eventMapColor{.79f,.69f,1.f,1}, serviceMapColor{.50f,.90f,.83f,1}, landmarkMapColor{1.f,.82f,.48f,1};
 
 template<class Draw>
 void traceHighways(const Highway& highway,float scale,V3 lo,V3 hi,Draw draw) {
@@ -68,6 +66,8 @@ void traceHighways(const Highway& highway,float scale,V3 lo,V3 hi,Draw draw) {
     });
     drawSpans(false);
 }
+
+void airRadarIcon(gfx::Renderer&,V3 screen,V3 heading,float size,Color color);
 
 enum class PlaceIcon { Flag, Bridge, Bend, Chicane, Tuning, Body, Wrench, Key, Fuel, Pin, Monument, Hotel, Parking, Airport };
 struct PlaceSign { PlaceIcon icon; Color color; std::string_view type, description; };

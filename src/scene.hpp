@@ -81,6 +81,7 @@ private:
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
     void drawAirport(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
+    void drawAircraft(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
     void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&,
                           std::span<const Wheel>);
     void drawTurnLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,V3 eye,float distance,unsigned carIndex);

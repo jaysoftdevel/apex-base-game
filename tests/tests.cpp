@@ -924,8 +924,9 @@ void cityNetwork() {
             }
         }
         if (street.kind==StreetKind::Avenue || street.kind==StreetKind::Bridge)
-            require(street.halfWidth>=10.85f && street.lanesPerDirection()>=2 && street.sidewalk>=3.f,
-                "A major road lost its extra travel lanes or bridge walkway");
+            require(street.halfWidth>=10.85f && street.lanesPerDirection()>=2 &&
+                street.sidewalk>=(street.airportExpress?.5f:3.f),
+                "A major road lost its travel lanes, shoulder or walkway");
         const auto limits=city.bounds();
         for (float s=0.f;s<=street.length;s+=2.45f) {
             const auto p=street.at(s);
@@ -3932,8 +3933,11 @@ void expandedCity() {
     std::array<unsigned,4> regionalEvents{}, newOuterEvents{};
     unsigned motorwayEvents=0,mixedEvents=0;
     const auto& waypoints=world.waypoints();
-    require(waypoints.back().destination==DestinationKind::Airport,"The airport waypoint displaced an existing pin");
-    const auto originalPins=std::span(waypoints).first(waypoints.size()-1u);
+    const auto airport=std::ranges::find(waypoints,std::optional{DestinationKind::Airport},&Waypoint::destination);
+    require(airport!=waypoints.end(),"The map lost the airport waypoint");
+    const auto originalPins=std::span(waypoints).first(static_cast<std::size_t>(airport-waypoints.begin()));
+    constexpr unsigned previousVenues=unsigned(Venue::NorthwoodCircuit);
+    const auto outerPins=std::span(waypoints).last(venueCount-previousVenues);
     std::array<unsigned,20> classCoverage{};
     for (unsigned id=0;id<venueCount;++id) {
         const auto venue=Venue(id);
@@ -3974,13 +3978,15 @@ void expandedCity() {
             const unsigned district=std::abs(position.x)>std::abs(position.z)?
                 unsigned(position.x>0.f):2u+unsigned(position.z>0.f);
             ++regionalEvents[district];
-            if (venue>=Venue::CrownPasturesCircuit) {
+            if (venue>=Venue::CrownPasturesCircuit && id<previousVenues) {
                 ++newOuterEvents[district];
-                const auto& pin=originalPins[originalPins.size()-(venueCount-id)];
+                const auto& pin=originalPins[originalPins.size()-(previousVenues-id)];
                 require(!city.insideBeltway(position) && pin.event==venue &&
                     rf::flatDistance(pin.position,position)<OpenWorld::eventRadius,
                     "A new race start is inside the Beltway or displaced a saved map waypoint");
             }
+            if (id>=previousVenues) require(outerPins[id-previousVenues].event==venue && !city.insideBeltway(position),
+                "An outskirts event replaced a prior waypoint or starts inside the Beltway");
             require(std::ranges::any_of(world.waypoints(),[venue](const Waypoint& pin) { return pin.event==venue; }) &&
                 track.length()>1100.f && track.halfWidth()>=5.6f,
                 "A regional event has no navigable entry marker or its course is too narrow");
@@ -4004,7 +4010,7 @@ void expandedCity() {
             require(progress.finish>0 && progress.completion(track,1)==1.f,"Point-to-point timing did not recognize the finish");
         }
     }
-    require(raceTypes==std::array<unsigned,5>{12u,14u,2u,6u,2u} && motorwayEvents==6u && mixedEvents==4u &&
+    require(raceTypes==std::array<unsigned,5>{15u,16u,2u,7u,2u} && motorwayEvents==6u && mixedEvents==4u &&
         std::ranges::all_of(regionalEvents,[](unsigned count) { return count>=4u; }) &&
         newOuterEvents==std::array<unsigned,4>{2u,2u,2u,2u} &&
         std::ranges::all_of(classCoverage,[](unsigned count) { return count>0u; }),
@@ -4099,9 +4105,10 @@ void riverAndAirport() {
     }
 
     const OpenWorld world;
-    const auto& target=world.waypoints().back();
-    require(target.destination==DestinationKind::Airport &&
-        city.streets()[target.road.street].airportAccess,"The airport has no navigable arrivals waypoint");
+    const auto entry=std::ranges::find(world.waypoints(),std::optional{DestinationKind::Airport},&Waypoint::destination);
+    require(entry!=world.waypoints().end() && city.streets()[entry->road.street].airportAccess,
+        "The airport has no navigable arrivals waypoint");
+    const auto& target=*entry;
     Navigation navigation;
     const auto& home=city.facility(Facility::Safehouse);
     navigation.select(city,city.roadPosition(home.approach),target);
@@ -4142,6 +4149,171 @@ void riverAndAirport() {
     require(airport::lampPulse(first,1.8)>.90f && airport::lampPulse(second,1.8)<.2f &&
         airport::lampPulse(second,1.896)>.90f && airport::lampPulse(edge,1.896)==1.f,
         "Runway approach flashes are not sequenced independently of steady edge lights");
+}
+
+void airportFlightsAndParkway() {
+    const auto& city=cityLayout();
+    const auto& highway=city.highway();
+    unsigned entries=0,exits=0;
+    for (const auto& road:highway.sections()) {
+        if (road.interchange!=airport::interchange) continue;
+        entries+=road.entrance;
+        exits+=!road.entrance;
+        require(!road.mainline() && !road.connector() && road.mergeHighway==0u &&
+            road.mergeSide<0.f && city.streets()[road.street].airportAccess,
+            "The airport slip road does not connect to the Beltway");
+        const auto foot=road.stations.front().center;
+        require(std::abs(city.elevation(foot.x,foot.z)-foot.y)<.13f,
+            "An airport motorway slip street has a discontinuous approach");
+        const auto merge=road.stations.back().center;
+        require(std::abs(highway.sections().front().at(road.mergeDistance).center.y-merge.y)<.08f,
+            "An airport motorway slip street has a raised merge");
+    }
+    require(entries==1u && exits==1u,"Airport Parkway lost the Beltway entrance or exit");
+    float parkwayLength=0.f;
+    for (const auto& road:city.streets()) if (road.airportExpress) {
+        parkwayLength+=road.length;
+        require(road.lanesPerDirection()==3u,"Airport Parkway lost a through lane");
+        for (const bool first:{false,true}) {
+            if (city.junctions()[road.junctions[first?0u:1u]].streets.size()==2u)
+                require(!city.roadMarkings(static_cast<unsigned>(&road-city.streets().data()),first).signalled,
+                    "An airport parkway through lane ends at a traffic signal");
+        }
+    }
+    require(parkwayLength>1000.f && streetSpeedLimitKph(city,{1825,0,2202})==90u,
+        "Airport Parkway has no continuous expressway section");
+
+    constexpr auto count=airport::stands.size();
+    std::array<unsigned,8> phases{};
+    std::array<bool,count> docked{};
+    std::array<bool,airport::runways.size()> usedRunways{};
+    const auto checkSchedule=[&](unsigned seed) {
+        auto last=airport::AirTrafficFrame{};
+        constexpr float step=.25f;
+        for (double seconds=0.;seconds<4500.;seconds+=step) {
+            const auto frame=airport::airTraffic(seconds,seed);
+            unsigned occupied=0,groundMovements=0;
+            for (const auto& plane:frame.planes()) {
+                const auto flag=1u<<plane.stand;
+                const auto code=plane.callsign();
+                require(!(occupied&flag) && code.starts_with("GL") &&
+                    std::ranges::all_of(code.substr(2),[](char digit) { return digit>='0' && digit<='9'; }),
+                    "A gate has multiple aircraft or an invalid flight number");
+                occupied|=flag;
+                ++phases[unsigned(plane.phase)];
+                const bool runwayRoll=plane.phase==airport::FlightPhase::LandingRoll || plane.phase==airport::FlightPhase::TakeoffRoll;
+                if (runwayRoll) {
+                    usedRunways[plane.runway]=true;
+                    const auto runway=airport::runways[plane.runway].pavement;
+                    require(runway.contains(plane.position) &&
+                        std::abs(plane.position.z-runway.center().z)<.02f &&
+                        plane.heading.x>.999f && plane.gear>.999f,
+                        "An aircraft landed or took off outside the marked runway");
+                }
+                if (!plane.airborne() && plane.phase!=airport::FlightPhase::Docked) {
+                    ++groundMovements;
+                    require(airport::pavementAt(plane.position)!=airport::Pavement::Turf,
+                        "An aircraft left the runway, taxiway or apron");
+                }
+                if (plane.phase==airport::FlightPhase::Docked && frame.jetways[plane.stand]>.9999f) {
+                    const auto& stand=airport::stands[plane.stand];
+                    const auto door=plane.position+V3{airport::doorX,airport::doorY,-airport::doorZ};
+                    require(rf::distance(door,stand.door())<.015f && rf::dot(plane.heading,{0,0,-1})>.999f,
+                        "A parked aircraft's door does not line up with the jetway");
+                    docked[plane.stand]=true;
+                }
+                if (plane.phase==airport::FlightPhase::Pushback)
+                    require(frame.jetways[plane.stand]<.001f,"An aircraft pushed back with a connected jetway");
+                const auto before=std::ranges::find(last.planes(),plane.id,&airport::Aircraft::id);
+                if (before!=last.planes().end())
+                    require(before->livery==plane.livery && rf::distance(before->position,plane.position)<
+                        std::max(before->speed,plane.speed)*step+1.15f,"An aircraft changed livery or jumped along its route");
+            }
+            require(groundMovements<=1u,"Two aircraft received conflicting taxi or runway clearance");
+            last=frame;
+        }
+    };
+    checkSchedule(42u);
+    checkSchedule(1137446u);
+    require(std::ranges::all_of(phases,[](unsigned ticks) { return ticks>15u; }) &&
+        std::ranges::all_of(docked,[](bool present) { return present; }) &&
+        std::ranges::all_of(usedRunways,[](bool used) { return used; }),
+        "The timetable failed to serve every gate and runway");
+}
+
+void pairedAccessAndOuterDestinations() {
+    const auto& city=cityLayout();
+    const auto& highway=city.highway();
+    const auto& sections=highway.sections();
+    const auto& ring=sections.front();
+    const OpenWorld world;
+    unsigned appended=0;
+    for (const auto& approach:city.motorwayApproaches()) {
+        if (!approach.appendedBeltway) continue;
+        ++appended;
+        const auto ramp=std::ranges::find_if(sections,[&](const HighwaySection& section) {
+            return !section.mainline() && !section.connector() && section.street==approach.street;
+        });
+        require(ramp!=sections.end() && ramp->mergeHighway==0u,"A new slip road does not connect to the Beltway");
+        const auto& feeder=city.streets()[approach.street];
+        const auto start=ramp->stations.front().center;
+        require(feeder.rampDirection==(ramp->entrance?1:-1) &&
+            feeder.junctions[0]!=feeder.junctions[1] && std::abs(city.elevation(start.x,start.z)-start.y)<.13f,
+            "A new slip road has the wrong direction or a step at its street connection");
+        const bool paired=std::ranges::any_of(sections,[&](const HighwaySection& candidate) {
+            if (candidate.mainline() || candidate.connector() || candidate.mergeHighway!=0u ||
+                candidate.interchange!=ramp->interchange || candidate.mergeSide!=ramp->mergeSide ||
+                candidate.entrance==ramp->entrance) return false;
+            const float entry=ramp->entrance?ramp->mergeDistance:candidate.mergeDistance;
+            const float exit=ramp->entrance?candidate.mergeDistance:ramp->mergeDistance;
+            const float gap=ring.station((entry-exit)*Highway::travelSign(ramp->mergeSide));
+            const auto first=feeder.junctions[0], second=city.streets()[candidate.street].junctions[0];
+            const bool sharedRoad=first==second || std::ranges::any_of(city.junctions()[first].streets,[&](unsigned index) {
+                const auto& road=city.streets()[index];
+                return !road.rampDirection && road.length<320.f &&
+                    (road.junctions[0]==second || road.junctions[1]==second);
+            });
+            return gap>180.f && gap<650.f && sharedRoad;
+        });
+        require(paired,"A new Beltway slip has no paired exit-before-entrance at its local junction");
+    }
+    require(appended>=5u,"Too few new paired Beltway slips");
+
+    const auto& places=world.waypoints();
+    const V3 origin=city.facility(Facility::Safehouse).stall();
+    const auto distances=routeDistances(city,origin,places);
+    require(distances.size()==places.size(),"The map is missing road distances");
+    unsigned landmarks=0,events=0;
+    std::array<bool,4> regions{};
+    for (std::size_t n=0;n<places.size();++n) {
+        const auto& place=places[n];
+        const bool site=place.destination && outerLandmark(*place.destination);
+        const bool event=place.event && *place.event>=Venue::NorthwoodCircuit;
+        if (place.facility==Facility::Safehouse) require(distances[n]==0.f,"The current garage is not at distance zero");
+        if (!(site || event)) continue;
+        landmarks+=site;
+        events+=event;
+        require(!city.insideBeltway(place.position),"A new outskirts destination is inside the Beltway");
+        require(std::isfinite(distances[n]) && distances[n]>=rf::flatDistance(origin,place.position)-1.f,
+            "An outskirts map entry has no valid driving distance");
+        require(!event || world.track(*place.event).length()>950.f,"An outskirts event has no complete course");
+        const unsigned region=unsigned(place.position.x>=0.f)+2u*unsigned(place.position.z>=0.f);
+        if (event) regions[region]=true;
+        Navigation guidance;
+        guidance.select(city,origin,place);
+        require(!guidance.unavailable() && guidance.remaining()>100.f &&
+            std::abs(guidance.remaining()-distances[n])<std::max(40.f,distances[n]*.065f),
+            "An outskirts distance does not agree with the navigable road route");
+    }
+    require(landmarks==4u && events==6u && std::ranges::all_of(regions,[](bool hasEvent) {return hasEvent;}),
+        "The outskirts content is missing in a district");
+
+    const auto& road=city.streets()[city.airportArrival().street];
+    const float a=road.length*.24f,b=road.length*.74f;
+    const V3 start=city.roadPosition({city.airportArrival().street,a});
+    const Waypoint end=world.roadWaypoint(city.roadPosition({city.airportArrival().street,b}));
+    const auto local=routeDistances(city,start,std::span(&end,1u));
+    require(std::abs(local.front()-(b-a))<.5f,"A short route on the same road detours through a junction");
 }
 
 void motorwayConeCrossing() {
@@ -4238,6 +4410,8 @@ int main() {
         terrainResponses();
         worldConnections();
         riverAndAirport();
+        airportFlightsAndParkway();
+        pairedAccessAndOuterDestinations();
         waterfrontRecovery();
         waypointRouting();
         motorwayRoutingGraph();

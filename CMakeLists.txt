@@ -161,6 +161,7 @@ add_executable(apex-relay
     src/hud/title.cpp
     src/hud/workshop.cpp
     src/hud/world_map.cpp
+    src/scene/aircraft.cpp
     src/scene/airport.cpp
     src/scene/city_lighting.cpp
     src/scene/street_lighting.cpp
