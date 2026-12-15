@@ -145,20 +145,21 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     boundary.reserve(beltway.size()/stride+2);
     for (std::size_t i=0;i+1<beltway.size();i+=stride) boundary.push_back(project(beltway[i].center));
     fillRegion(boundary,metropolitanMapColor);
-    constexpr auto airfield=airport::boundary.corners();
-    fill(airfield,{.13f,.23f,.25f,.68f});
+    constexpr auto airfield=airport::worldCorners(airport::boundary);
+    fill(airfield,{.13f,.23f,.25f,.43f});
     for (unsigned i=0;i<airfield.size();++i)
         line(airfield[i],airfield[(i+1u)%airfield.size()],{.39f,.64f,.69f,.67f},1.f);
     for (const auto& runway:airport::runways) {
-        fill(runway.pavement.corners(),{.59f,.69f,.70f,.9f});
+        fill(airport::worldCorners(runway.pavement),{.59f,.69f,.70f,.9f});
         const float z=runway.pavement.center().z;
-        line({runway.pavement.west,0,z},{runway.pavement.east,0,z},{.68f,.78f,.80f,.76f},1.7f);
+        line(airport::toWorld({runway.pavement.west,0,z}),airport::toWorld({runway.pavement.east,0,z}),
+            {.68f,.78f,.80f,.76f},1.7f);
     }
-    for (const auto& way:airport::taxiways) fill(way.corners(),{.35f,.48f,.48f,.88f});
-    for (const auto& apron:airport::aprons) fill(apron.corners(),{.25f,.39f,.42f,.90f});
+    for (const auto& way:airport::taxiways) fill(airport::worldCorners(way),{.35f,.48f,.48f,.88f});
+    for (const auto& apron:airport::aprons) fill(airport::worldCorners(apron),{.25f,.39f,.42f,.90f});
     for (const auto& building:{airport::terminalA,airport::terminalB,airport::cargoHall})
-        fill(building.corners(),{.43f,.65f,.71f,.96f});
-    for (const auto& garage:airport::garages) fill(garage.building.corners(),{.43f,.65f,.71f,.96f});
+        fill(airport::worldCorners(building),{.43f,.65f,.71f,.96f});
+    for (const auto& garage:airport::garages) fill(airport::worldCorners(garage.building),{.43f,.65f,.71f,.96f});
 
     const auto& river=city.river();
     for (std::size_t i=1;i<river.size();++i) {
@@ -215,13 +216,17 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     constexpr std::array streetOrder{StreetKind::Orchard,StreetKind::Local,StreetKind::Avenue,StreetKind::Bridge,StreetKind::Drag};
     if (streetDetail) {
         for (const auto kind:streetOrder) for (const auto& street:city.streets()) {
-            if (street.kind!=kind || !streetVisible(street)) continue;
+            if (street.kind!=kind || !streetVisible(street) || street.access!=CityStreet::AirportAccess::Public) continue;
             ribbon(street,street.halfWidth+street.sidewalk,mapFootway);
         }
     }
     for (const auto kind:streetOrder) {
         for (const auto& street:city.streets()) {
             if (street.kind!=kind || !streetVisible(street)) continue;
+            if (street.access!=CityStreet::AirportAccess::Public) {
+                if (streetDetail) ribbon(street,street.halfWidth,{.24f,.30f,.32f,.58f});
+                continue;
+            }
             if (streetDetail) {
                 ribbon(street,street.halfWidth,mapRoad(street.kind));
                 continue;

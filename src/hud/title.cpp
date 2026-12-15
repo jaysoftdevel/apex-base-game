@@ -6,7 +6,7 @@
 namespace relay {
 using namespace hud_detail;
 
-Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& focus,const BodyStyle& look) {
+Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& focus) {
     // Keep the text readable against the live car shot and its changing highlights.
     if (!titleShade_.value) {
         constexpr unsigned width=256;
@@ -43,7 +43,6 @@ Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& foc
     label(car.name,947,560,size,white,Display);
     renderer_.rect(947,601,276,1,rule);
     label(car.drivetrain,947,612,11,muted,Mono);
-    right(ratingLine(careerCarRating(state.model,state.tune,look)),1223,610,12,lime,Mono);
     if (!state.status.empty()) label(state.status,53,639,13,warning);
     footer("ENTER  OPEN    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT");
     return buttons(rows,{51,288,350,31},36.f,input,focus);

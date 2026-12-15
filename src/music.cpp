@@ -11,7 +11,9 @@
 #include <jsd/asset_package.hpp>
 #include <jsd/pcm_audio.hpp>
 #include <mutex>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -198,8 +200,10 @@ struct MusicPlayer::Stream {
         unsigned trackRevision,queueRevision;
     };
     struct Cursor {
-        std::size_t track{};
+        std::vector<std::size_t> order;
+        std::size_t index{};
         unsigned revision{};
+        std::size_t track() const { return order[index]; }
     };
     struct Decoder {
         std::optional<VorbisTrack> song;
@@ -210,6 +214,12 @@ struct MusicPlayer::Stream {
     Stream(std::filesystem::path root,unsigned rate)
         : folder(std::move(root)),stations(readStations(folder)),cursors(stations.size()),decoders(stations.size()),
           sampleRate(rate),fade(1.f/(.083f*float(rate))) {
+        for (std::size_t i=0;i<cursors.size();++i) {
+            auto& order=cursors[i].order;
+            order.resize(stations[i].tracks.size());
+            std::iota(order.begin(),order.end(),std::size_t{0});
+            std::shuffle(order.begin(),order.end(),radioRandom);
+        }
         limiter.configure(rate);
         worker=std::thread([this] { streamAudio(); });
     }
@@ -233,7 +243,7 @@ struct MusicPlayer::Stream {
 
     Selection selectedTrack() const {
         const auto& cursor=cursors[station];
-        return {station,cursor.track,cursor.revision,radioRevision.load(std::memory_order_relaxed)};
+        return {station,cursor.track(),cursor.revision,radioRevision.load(std::memory_order_relaxed)};
     }
 
     RadioInfo info() {
@@ -253,35 +263,57 @@ struct MusicPlayer::Stream {
     }
 
     RadioInfo change(bool changeStation) {
+        RadioInfo result;
         {
             const std::lock_guard lock(mutex);
             if (stations.empty()) return {};
-            if (changeStation) station=(station+1u)%stations.size();
-            else advance(station);
+            if (changeStation) {
+                station=(station+1u)%stations.size();
+                ++cursors[station].revision;
+            } else {
+                const auto played=playingSong.load(std::memory_order_relaxed);
+                const auto audible=unsigned(played);
+                if (unsigned(played>>32)==radioRevision.load(std::memory_order_relaxed) &&
+                    audible && audible-1u!=cursors[station].track()) {
+                    // The worker has already queued the next song; start it from the beginning.
+                    ++cursors[station].revision;
+                } else advance(station);
+            }
             radioRevision.fetch_add(1u,std::memory_order_release);
             ++signalCount;
+            result=labels();
         }
         ready.notify_one();
-        return info();
+        return result;
     }
 
     RadioInfo labels() const {
         if (stations.empty()) return {};
         const auto& current=stations[station];
-        return {current.name,current.tracks[cursors[station].track].second};
+        return {current.name,current.tracks[cursors[station].track()].second};
     }
 
     void advance(std::size_t id) {
         auto& current=cursors[id];
-        current.track=(current.track+1u)%stations[id].tracks.size();
+        if (++current.index==current.order.size()) {
+            const auto previous=current.order.back();
+            std::shuffle(current.order.begin(),current.order.end(),radioRandom);
+            if (current.order.size()>1u && current.order.front()==previous) {
+                const auto last=current.order.size()-1u;
+                std::uniform_int_distribution<std::size_t> next(1u,last);
+                std::swap(current.order.front(),current.order[next(radioRandom)]);
+            }
+            current.index=0;
+        }
         ++current.revision;
     }
 
-    bool advanceAutomatically(const Selection& played) {
+    std::optional<Selection> advanceAutomatically(const Selection& played) {
         const std::lock_guard lock(mutex);
-        if (cursors[played.station].revision!=played.trackRevision) return false;
+        if (station!=played.station || cursors[station].revision!=played.trackRevision ||
+            radioRevision.load(std::memory_order_relaxed)!=played.queueRevision) return std::nullopt;
         advance(played.station);
-        return station==played.station;
+        return selectedTrack();
     }
 
     void streamAudio() {
@@ -323,7 +355,9 @@ struct MusicPlayer::Stream {
             decoder.failed=false;
         }
         if (decoder.failed) return;
-        for (std::size_t attempt=0;attempt<tracks.size();++attempt) {
+        // A shuffle boundary can repeat a failed file from earlier in the old
+        // order. Give every file in the next complete order a chance to open.
+        for (std::size_t attempt=0;attempt<2u*tracks.size();++attempt) {
             try {
                 if (!decoder.song) decoder.song.emplace(tracks[track.track].first,sampleRate);
                 bool ended=false;
@@ -334,9 +368,10 @@ struct MusicPlayer::Stream {
                 std::clog<<"Apex Relay radio track "<<tracks[track.track].second
                     <<" unavailable ("<<error.what()<<")\n";
                 decoder.song.reset();
-                if (!advanceAutomatically(track)) return;
-                track.track=(track.track+1u)%tracks.size();
-                decoder.revision=++track.trackRevision;
+                const auto next=advanceAutomatically(track);
+                if (!next) return;
+                track=*next;
+                decoder.revision=track.trackRevision;
             }
         }
         decoder.failed=true;
@@ -345,6 +380,7 @@ struct MusicPlayer::Stream {
     const std::filesystem::path folder;
     const std::vector<Station> stations;
     std::vector<Cursor> cursors;
+    std::mt19937 radioRandom{std::random_device{}()};
     std::vector<Decoder> decoders;
     const unsigned sampleRate;
     const float fade;

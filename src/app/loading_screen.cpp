@@ -61,7 +61,7 @@ void LoadingScreen::update(std::string_view phase,float completion,bool force) {
     if (!force && !phaseChanged && percent==lastPercent_ && opening==lastOpening_ &&
         platform_.width==lastWidth_ && platform_.height==lastHeight_) return;
 
-    const std::string label=cancelable_?std::string(phase)+"  /  Esc to cancel":std::string(phase);
+    const std::string label=cancelable_?std::string(phase)+"  /  Esc or B to cancel":std::string(phase);
     shell_.presentLoading(label,percent,{backdrop_.width,backdrop_.height,0u,backdrop_.rgba},opening);
     lastPhase_=phase;
     lastPercent_=percent;

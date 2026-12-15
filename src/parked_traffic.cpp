@@ -39,10 +39,11 @@ ParkedTraffic populateParking(std::span<const ParkingBay> bays,jsd::PhysicsWorld
         Color{.044f,.058f,.067f,1.f},Color{.678f,.681f,.644f,1.f},Color{.083f,.188f,.295f,1.f}};
     std::map<std::pair<int,int>,std::vector<jsd::StaticBox>> tiles;
     for (const auto& bay:bays) {
+        if (airport::contains(bay.position)) continue;
         const unsigned roll=hash(bay.seed^0xf679a54du);
         if (roll%100u>=(bay.sheltered?56u:48u)) continue;
         const auto& models=AmbientTraffic::spawnModels;
-        const auto model=models[hash(roll)%models.size()];
+        const auto model=models[hash(roll)%(models.size()-1u)]; // Standard car bays are too short for the lorry.
         const auto& spec=carSpec(model);
         if (spec.length+.34f>bay.length || spec.width+.13f>bay.width) continue;
 

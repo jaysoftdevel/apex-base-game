@@ -7,7 +7,7 @@ namespace relay {
 
 void Scene::drawAirport(const WorldArt& world,const scene_detail::ViewBounds& view,const OutdoorLight& outdoor,float limit) {
     drawAircraft(world,view,outdoor,limit);
-    if (!world.airportBoom.value || !airport::boundary.contains(view.origin,limit)) return;
+    if (!world.airportBoom.value || !airport::contains(view.origin,limit)) return;
 
     gfx::Material boom{};
     boom.roughness=.38f;
@@ -19,6 +19,13 @@ void Scene::drawAirport(const WorldArt& world,const scene_detail::ViewBounds& vi
         const float lift=outdoor.race?outdoor.race->airportGateLift(index,outdoor.alpha):0.f;
         const auto pose=rf::compose(gate.center(lift),gate.rotation(lift),airport::boomHalfExtent(gate)*2.f);
         scene_detail::submit(renderer_,world.airportBoom,boom,pose,0x6172706761746500ull+index);
+        const float stop=1.f-scene_detail::smooth(.55f,.81f,lift);
+        if (stop>.01f) {
+            const float height=1.22f*stop;
+            const auto post=gate.center(0.f)+V3{0,height*.5f-1.05f,0};
+            const auto block=rf::compose(post,gate.rotation(0.f),{.48f,height,gate.length+.36f});
+            scene_detail::submit(renderer_,world.airportBoom,boom,block,0x617270626c6f6300ull+index);
+        }
         const auto pos=gate.hinge+V3{0,.23f,0}-gate.approach*.42f;
         const Color state=lift>.79f?Color{.15f,1.3f,.23f,1}:Color{1.8f,.08f,.025f,1};
         lightSprites_.push_back({pos,{},state,.24f,0,0,.15f,0,gfx::ParticleStyle::Light,{}});

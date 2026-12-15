@@ -259,6 +259,9 @@ void Game::capture(const std::filesystem::path& out) {
             keyboard.poll(false,true,false).frontView ||
             rf::distance(render(1.f/60.f,{}).position,center)>2.f)
             throw std::runtime_error("Focus loss did not clear C and restore the cockpit");
+        focus.window.event=sdl::windowFocusGained;
+        if (SDL_PushEvent(&focus)!=1) throw std::runtime_error("Could not restore focus after the look-back test");
+        keyboard.poll(false,true,false);
         view_=CameraView::Chase;
         scene_.cameraCut();
         std::cout<<"C look-back, release, map and focus loss verified\n";

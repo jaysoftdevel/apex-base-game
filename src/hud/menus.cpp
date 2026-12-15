@@ -122,7 +122,7 @@ Choice Interface::debugWeatherMenu(const WorldWeather& weather,const UiInput& in
 Choice Interface::menu(Screen screen,const MenuState& m,const Championship& series,const Race* race,
                        const UiInput& input,int& focus,const EventLeaderboard* records,const RecordedRun* result,
                        std::string_view recordsStatus,const BodyStyle& look,const GarageSite* site) {
-    if (screen==Screen::Title) return titleMenu(m,input,focus,look);
+    if (screen==Screen::Title) return titleMenu(m,input,focus);
     const auto& spec=carSpec(m.model);
     std::vector<Button> rows;
     const bool modelSelector=screen==Screen::Garage && m.carModelSelection();
@@ -237,13 +237,13 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             {{"Throttle","W / UP","RIGHT TRIGGER"}},{{"Brake / reverse","S / DOWN","LEFT TRIGGER"}},
             {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"NOS (fitted and charged)","SHIFT","LEFT-STICK CLICK"}},
             {{"Gear down / up","Q / E","LB / RB"}},
-            {{"Pull back / orbit camera","MIDDLE MOUSE / DRAG",""}},{{"Automatic / manual","SHIFT+T","Y"}},{{"Change camera","V","RIGHT STICK"}},
-            {{"Look back (hold)","C",""}},
-            {{"Horn (hold)","F",""}},
-            {{"Reset / service car","R","BACK"}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
-            {{"Toggle car lights","L",""}},
+            {{"Orbit showroom camera","MIDDLE MOUSE / DRAG","RIGHT STICK"}},{{"Automatic / manual","SHIFT+T","Y"}},{{"Change camera","V","RIGHT-STICK CLICK"}},
+            {{"Look back (hold)","C","RIGHT STICK DOWN"}},
+            {{"Horn (hold)","F","RIGHT STICK UP"}},
+            {{"Reset / service car","R","VIEW / BACK (TAP)"}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
+            {{"Toggle car lights","L","D-PAD UP"}},
             {{"Toggle FPS counter","F3",""}},{{"Capture screenshot","F12",""}},{{"Pause","ESC","START"}},
-            {{"Toggle radio","T",""}},{{"Next song / station","+ / #",""}},{{"Mute / unmute radio","-",""}}
+            {{"Toggle radio","T","VIEW + D-PAD UP"}},{{"Next song / station","+ / #","VIEW + D-PAD L/R"}},{{"Mute / unmute radio","-","VIEW + D-PAD DOWN"}}
         }};
         label("KEYBOARD",283,142,12,lime,Mono);
         label("CONTROLLER",458,142,12,lime,Mono);
@@ -252,7 +252,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             const bool inactive=m.audio.radio==0u && i>=keys.size()-3u;
             label(keys[i][0],62,y-1,17,inactive?muted:white);
             label(inactive?"DISABLED IN AUDIO":keys[i][1],283,y+1,13,muted,Mono);
-            label(keys[i][2],458,y+1,13,muted,Mono);
+            if (!inactive) label(keys[i][2],458,y+1,13,muted,Mono);
             renderer_.rect(61,y+19.f,571,1,{rule.r,rule.g,rule.b,.44f});
         }
         panel({674,120,557,163},ink,lime);
@@ -263,6 +263,11 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         panel({674,302,557,100},ink,lime);
         label("Reversing",695,317,25,white,Display);
         label("After stopping, release and hold the brake again.",695,356,17,muted);
+        panel({674,420,557,143},ink,lime);
+        label("Controller navigation",695,434,25,white,Display);
+        label("D-pad or left stick to select. A confirms, B goes back.",695,471,16,muted);
+        label("Map: right stick pans, LB / RB zoom, Y filters, X travels.",695,499,16,muted);
+        label("Showroom: triggers zoom, hold right-stick click to pan.",695,527,16,muted);
         rows={{"Back",""}};
         list={61,616,570,34};
         footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  BACK");

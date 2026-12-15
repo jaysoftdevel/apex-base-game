@@ -93,6 +93,7 @@ add_library(relay-simulation STATIC
     src/race/grid.cpp
     src/race/indicators.cpp
     src/race/roadside.cpp
+    src/race/recovery.cpp
     src/race/airport_access.cpp
     src/race/progress.cpp)
 target_link_libraries(relay-simulation PUBLIC relay-vehicles)

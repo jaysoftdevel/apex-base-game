@@ -68,6 +68,11 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
     : Race(venue,model,tune,laps,grid,freeDrive,mode,nullptr,rules) {}
 Race::Race(const OpenWorld& map,CarClass model,Tune tune,V3 ground,V3 forward)
     : Race(map.district(ground),model,tune,1,initialGrid(),true,RaceGrid::Solo,&map,{}) {
+    if (airport::contains(ground)) {
+        const auto publicRoad=map.recoveryPoint(ground,forward);
+        ground=publicRoad.first;
+        forward=publicRoad.second;
+    }
     racers.front().vehicle.place(world_,ground,forward);
 }
 Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,bool freeDrive,RaceGrid mode,
@@ -318,55 +323,6 @@ void Race::rescue(Racer& racer,bool automatic) {
     racer.caution=3.f+float(racer.consecutiveRescues)*.55f;
     ++racer.consecutiveRescues;
 }
-bool Race::resetPlayer() {
-    auto& player=racers.front();
-    if (freeDrive_) {
-        auto& car=player.vehicle;
-        if (!persistentCondition_) {
-            car.damage={};
-            car.bodyDirt=car.bodyWetness=0.f;
-            for (auto& wheel:car.wheels) wheel.soil=0.f;
-            if (!openWorld_) car.fuel=car.spec().tank*.45f;
-            else if (car.fuel<=.001f) car.fuel=2.f;
-            car.nitrousKg=car.setup.nitrousCapacity;
-        }
-        if (openWorld_) {
-            const auto [position,forward]=openWorld_->recoveryPoint(car.state.position,
-                rf::transformVector(car.pose(1.f),{0,0,1}));
-            car.place(world_,position,forward);
-            player.input={};
-            ++player.recoveries;
-            return true;
-        }
-        placeReset(player,player.progress.projection.s-3.f,player.gridLane);
-        return true;
-    }
-    if (finished_ || player.progress.done() || countdown_>0.f) return false;
-    const float gate=track.gateDistance(player.progress.passed);
-    const float farthest=std::min(player.progress.distance-5.f,gate-7.f);
-    for (float shift:{0.f,6.f,12.f,18.f,26.f,36.f}) {
-        const float distance=farthest-shift;
-        // Never place the player ahead of their validated distance or on the next checkpoint plane.
-        const float margin=std::min(4.1f,track.halfWidth()-1.5f);
-        const auto where=track.at(distance);
-        for (const float lane:{0.f,2.35f,-2.35f,margin,-margin}) {
-            const V3 position=track.lane(distance,lane,player.vehicle.spec().ride);
-            const auto occupied=std::any_of(racers.begin()+1,racers.end(),[&](const Racer& racer) {
-                const auto& car=racer.vehicle;
-                const V3 relative=car.state.position-position;
-                const float frontSpace=(player.vehicle.spec().length+car.spec().length)*.5f+1.5f;
-                const float sideSpace=(player.vehicle.spec().width+car.spec().width)*.5f+.75f;
-                return std::abs(relative.y)<2.5f && std::abs(rf::dot(relative,where.tangent))<frontSpace &&
-                       std::abs(rf::dot(relative,where.side))<sideSpace;
-            });
-            if (occupied) continue;
-            placeReset(player,distance,lane);
-            return true;
-        }
-    }
-    return false;
-}
-
 void Race::tick(float dt,const Control& input,bool demo) {
     if (finished_ && racers.front().progress.finish<=0.f)
         return;
@@ -384,6 +340,15 @@ void Race::tick(float dt,const Control& input,bool demo) {
         world_.step(dt);
         player.vehicle.finishTick(world_);
         traffic_.finishTick(world_);
+        if (airport::contains(player.vehicle.state.position)) {
+            auto prior=player.vehicle.previous;
+            if (airport::contains(prior.position)) resetPlayer();
+            else {
+                prior.velocity={};
+                prior.angularVelocity={};
+                player.vehicle.restoreMotion(world_,prior);
+            }
+        }
         collisions(dt);
         updateDebris(dt);
         settleRoadsideSigns(dt);

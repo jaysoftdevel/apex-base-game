@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <tuple>
 
 namespace relay {
 
@@ -24,13 +25,13 @@ struct Lane {
     Travel travel;
     float limit;
     std::vector<LanePoint> points;
-    std::vector<unsigned> next;
+    std::vector<unsigned> next,publicNext;
     unsigned previous=noLane, junction=noLane;
     float stopLineAhead{};
     bool signalled{},alternate{},overnightFlash{};
     unsigned priority{};
     int turnSignal{};
-    bool spawnable=true;
+    bool spawnable=true,freightOnly{};
     const CityStreet* street{};
     float turnSpeedCap=std::numeric_limits<float>::max();
     std::vector<SpeedLimitChange> speedChanges;
@@ -96,12 +97,17 @@ constexpr auto specialTrafficModels=[] {
         if (model!=careerStarterCar) models[next++]=model;
     return models;
 }();
-constexpr std::array localTrafficWeights{4u,4u,4u,2u,1u,2u,2u};
+constexpr std::array localTrafficWeights{4u,3u,3u,2u,1u,2u,2u,2u};
 constexpr unsigned trafficSlots=20;
 static_assert(localTrafficWeights.size()==AmbientTraffic::spawnModels.size());
 
 float blend(float t) { return t*t*(3.f-2.f*t); }
 float rightTurn(V3 incoming,V3 outgoing) { return rf::dot(rf::cross(incoming,up),outgoing); }
+int turnDirection(V3 incoming,V3 outgoing) {
+    const float angle=std::atan2(rightTurn(incoming,outgoing),rf::dot(incoming,outgoing));
+    if (std::abs(angle)<.32f) return 0;
+    return angle>0.f?1:-1;
+}
 
 struct TrafficNetwork {
     std::vector<Lane> lanes;
@@ -114,7 +120,9 @@ struct TrafficNetwork {
         addHighways(city.highway(),streets);
         removeRoutesToDeadEnds();
         for (unsigned i=0;i<lanes.size();++i) {
-            const auto& lane=lanes[i];
+            auto& lane=lanes[i];
+            for (const auto next:lane.next)
+                if (!lanes[next].freightOnly) lane.publicNext.push_back(next);
             if (!lane.spawnable || lane.next.empty()) continue;
             const float stride=lane.travel==Travel::Highway?34.f:20.f;
             for (float station=10.f+unit(i)*6.f;station<lane.length()-9.f;station+=stride) {
@@ -159,8 +167,9 @@ struct TrafficNetwork {
 
     void addStreet(const CityLayout& city,unsigned id,StreetLanes& directions) {
         const auto& street=city.streets()[id];
+        if (street.access==CityStreet::AirportAccess::Closed) return;
         for (const bool forward:{false,true}) {
-            if (street.rampDirection && forward!=(street.rampDirection>0)) continue;
+            if (street.travelDirection() && forward!=(street.travelDirection()>0)) continue;
             const unsigned origin=street.junctions[!forward],destination=street.junctions[forward];
             const auto& marks=approachMarkings(city,id,!forward);
             const auto& target=city.junctions()[destination];
@@ -179,8 +188,9 @@ struct TrafficNetwork {
                 spec.signalled=marks.signalled;
                 spec.alternate=marks.alternate;
                 spec.overnightFlash=marks.overnightFlash;
-                spec.priority=street.rampDirection?0u:unsigned(street.lanesPerDirection());
-                spec.spawnable=track==street.lanesPerDirection()-1 || (id+track)%3u==0u;
+                spec.priority=streetApproachPriority(street);
+                spec.freightOnly=street.access==CityStreet::AirportAccess::Freight;
+                spec.spawnable=!spec.freightOnly && (track==street.lanesPerDirection()-1 || (id+track)%3u==0u);
                 const float offset=street.laneCenter(forward,track);
                 sample(lane,start,end,2.1f,[&](float distance) {
                     const float station=forward?distance:street.length-distance;
@@ -222,6 +232,7 @@ struct TrafficNetwork {
                 const V3 start=from.at(from.length()),forward=from.heading(from.length());
                 const float speed=from.limitAt(from.length(),1.f);
                 const bool overnightFlash=from.overnightFlash;
+                const bool freightOnly=from.freightOnly;
                 for (unsigned exit:node.streets) {
                     // Ambient routes follow through streets. A dead-end stub has no guaranteed turning bulb.
                     if (exit==entry) continue;
@@ -230,19 +241,20 @@ struct TrafficNetwork {
                     if (departures.empty()) continue;
                     const V3 exitHeading=lanes[departures.front()].heading(0.f);
                     const auto last=unsigned(departures.size()-1);
-                    const float turn=rightTurn(forward,exitHeading);
-                    const bool right=turn>.46f,left=turn<-.46f;
-                    if (node.streets.size()>2u && ((left && i>0) || (right && i+1<approaches.size()))) continue;
+                    const int turn=node.streets.size()>2u?turnDirection(forward,exitHeading):0;
+                    const bool right=turn>0,left=turn<0;
+                    if ((left && i>0) || (right && i+1<approaches.size())) continue;
                     const auto target=departures[right?last:left?0u:std::min(i,last)];
                     const V3 end=lanes[target].at(0.f);
                     const float span=rf::flatDistance(start,end);
                     const float control=span*(right?.43f:.31f);
                     const bool turning=rf::dot(forward,exitHeading)<.9f;
                     const unsigned link=add(Travel::Junction,std::min(speed,lanes[target].limit));
+                    lanes[link].freightOnly=freightOnly || lanes[target].freightOnly;
                     if (turning) lanes[link].turnSpeedCap=right?6.2f:8.1f;
                     lanes[link].junction=index;
                     lanes[link].overnightFlash=overnightFlash;
-                    lanes[link].turnSignal=right?1:left?-1:0;
+                    lanes[link].turnSignal=turn;
                     lanes[link].spawnable=false;
                     lanes[link].next.push_back(target);
                     sample(link,0.f,1.f,1.f/std::max(6.f,std::ceil((span+control)/1.15f)),[&](float t) {
@@ -435,12 +447,16 @@ const TrafficNetwork& network() {
     return model;
 }
 
-unsigned destination(const Lane& lane,unsigned serial) {
-    if (lane.next.empty()) return noLane;
+unsigned destination(const TrafficNetwork& graph,const Lane& lane,unsigned serial,bool freight) {
+    const auto& choices=freight?lane.next:lane.publicNext;
+    if (choices.empty()) return noLane;
     const unsigned chance=mixBits(serial);
-    if (lane.travel==Travel::Highway && lane.next.size()>1)
-        return lane.next[chance%5u==0u?1u+(chance/5u)%(lane.next.size()-1u):0u];
-    return lane.next[chance%lane.next.size()];
+    if (lane.travel==Travel::Highway && choices.size()>1)
+        return choices[chance%5u==0u?1u+(chance/5u)%(choices.size()-1u):0u];
+    if (freight && !lane.freightOnly && chance%4u!=0u)
+        for (const auto next:choices)
+            if (graph.lanes[next].freightOnly) return next;
+    return choices[chance%choices.size()];
 }
 
 Quat rotation(V3 direction) {
@@ -485,7 +501,7 @@ CarClass AmbientTraffic::modelFor(unsigned seed) {
 }
 
 float AmbientTraffic::cruiseFactor(unsigned driver) {
-    return rf::mix(.8f,1.2f,unit(driver*19u));
+    return rf::mix(.8f,1.f,unit(driver*19u));
 }
 
 unsigned AmbientTraffic::occupantsFor(CarClass model,unsigned seed) {
@@ -499,7 +515,16 @@ unsigned AmbientTraffic::occupantsFor(CarClass model,unsigned seed) {
 
 TrafficCar::TrafficCar(jsd::PhysicsWorld& world,CarClass model,Color color,unsigned serial):
     vehicle(world,model,{},color,carSpec(model).tank*.58f),id(serial),
-    occupiedSeats(AmbientTraffic::occupantsFor(model,serial)) {}
+    occupiedSeats(AmbientTraffic::occupantsFor(model,serial)),
+    airportDelivery((model==CarClass::GritlineVan || model==CarClass::GritlineLorry) &&
+        unit(serial^0x5c680fb3u)<(model==CarClass::GritlineLorry?.67f:.32f)) {
+    if (airportDelivery) vehicle.color={.075f,.265f,.329f,1.f};
+}
+
+unsigned TrafficCar::litIndicators() const {
+    // The car faces +Z. Driver's right is the negative-X optic bank.
+    return turnSignal && indicatorPhase<.41f?1u<<unsigned(turnSignal<0):0u;
+}
 
 void TrafficCar::respondToImpact(float severity) {
     recovering=std::max(recovering,rf::mix(.42f,2.1f,rf::clamp(severity)));
@@ -572,7 +597,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         const auto highway=city.highway().contact(observer,.35f);
         const bool onHighway=highway && observer.y-highway->height<2.1f;
         const float localReach=onHighway?320.f:257.f;
-        const float reach=onHighway?466.f:327.f;
+        const float reach=onHighway?560.f:387.f;
         tailVisibilityReach_=reach-18.f;
         unsigned horizonCars=0u;
         std::erase_if(cars_,[&](const auto& car) {
@@ -639,7 +664,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
             auto& car=cars_.emplace_back(world,model,color,serial);
             car.lane=choice->lane;
             car.station=choice->station;
-            car.next=destination(lane,serial);
+            car.next=destination(graph,lane,serial,car.airportDelivery);
             auto& vehicle=car.vehicle;
             const auto heading=lane.heading(car.station);
             vehicle.place(world,choice->position,heading);
@@ -674,8 +699,9 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
             car.lane=car.next;
             const auto& next=graph.lanes[car.lane];
             car.station=next.project(position,0.f);
-            car.next=destination(next,car.id*61u+car.lane*2131u);
+            car.next=destination(graph,next,car.id*61u+car.lane*2131u,car.airportDelivery);
             car.wait=0.f;
+            car.junctionGrant=false;
             planTime_=0.f;
         }
         const auto& active=graph.lanes[car.lane];
@@ -721,22 +747,40 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         if (car.laneError>1.3f || alignment<.75f) desired=std::min(desired,4.2f);
         if (car.recovering>0.f || obstructed) desired=0.f;
         const bool stopping=desired<.22f;
-        const float brake=stopping?1.f:rf::clamp((speed-desired-.20f)*.38f);
-        const float throttle=stopping?0.f:rf::clamp((desired-speed)*.23f+.13f,0.f,.72f)*(1.f-brake);
+        const float limit=lane.limitAt(car.station,1.f);
+        const float brake=stopping?1.f:rf::clamp(std::max((speed-desired-.20f)*.38f,(speed-limit)*.5f));
+        const float throttle=stopping || speed>=limit-.15f?0.f:
+            rf::clamp((desired-speed)*.23f+.13f,0.f,.72f)*(1.f-brake);
         vehicle.apply(world,terrain,{.throttle=throttle,.brake=brake,
             .steer=obstructed || car.recovering>0.f?0.f:steer,.holdAtRest=stopping},dt,weather.wind);
 
-        car.turnSignal=lane.turnSignal;
-        if (car.next!=noLane && remaining<std::max(16.f,speed*2.15f)) {
-            const auto nextSignal=graph.lanes[car.next].turnSignal;
-            if (nextSignal) car.turnSignal=nextSignal;
-        }
-        if (!car.turnSignal && car.recovering<=0.f) car.indicator.update(vehicle,dt,lane.street);
+        int signal=lane.turnSignal;
+        if (!signal && car.next!=noLane && remaining<std::max(16.f,speed*2.15f))
+            signal=graph.lanes[car.next].turnSignal;
+        if (obstructed || car.recovering>0.f) signal=0;
+        car.indicatorPhase=signal==car.turnSignal && signal?std::fmod(car.indicatorPhase+dt,.80f):0.f;
+        car.turnSignal=signal;
     }
 }
 
 void AmbientTraffic::finishTick(jsd::PhysicsWorld& world) {
     for (auto& car:cars_) car.vehicle.finishTick(world);
+    const auto trespassing=[](const TrafficCar& car,V3 position) {
+        return airport::contains(position) && (!car.airportDelivery || airport::toLocal(position).z>=airport::airsideFenceZ);
+    };
+    for (auto& car:cars_) {
+        if (!trespassing(car,car.vehicle.state.position)) continue;
+        auto prior=car.vehicle.previous;
+        if (trespassing(car,prior.position)) continue;
+        prior.velocity={};
+        prior.angularVelocity={};
+        car.vehicle.restoreMotion(world,prior);
+    }
+    std::erase_if(cars_,[&](const auto& car) {
+        if (!trespassing(car,car.vehicle.state.position)) return false;
+        world.remove(car.vehicle.body);
+        return true;
+    });
 }
 
 void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
@@ -797,8 +841,7 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
             return false;
         if (remaining>28.f) return true;
         const auto forward=incoming.heading(incoming.length());
-        const auto turnHeading=connector.heading(connector.length());
-        const bool turnsAcrossTraffic=rightTurn(forward,turnHeading)<-.46f || rf::dot(forward,turnHeading)<-.8f;
+        const bool turnsAcrossTraffic=connector.turnSignal<0;
         for (unsigned j=0;j<count;++j) {
             if (j==i) continue;
             const auto& other=cars_[j];
@@ -813,8 +856,7 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
             const auto otherHeading=otherLane.heading(otherLane.length());
             const bool oncoming=rf::dot(forward,otherHeading)<-.78f;
             const auto& otherRoute=graph.lanes[other.next];
-            const auto exitHeading=otherRoute.heading(otherRoute.length());
-            const bool otherCrosses=rightTurn(otherHeading,exitHeading)<-.46f || rf::dot(otherHeading,exitHeading)<-.8f;
+            const bool otherCrosses=otherRoute.turnSignal<0;
             if (oncoming && turnsAcrossTraffic && !otherCrosses) return false;
             if (oncoming && !turnsAcrossTraffic && otherCrosses) continue;
             if (!signalActive(incoming,weather)) {
@@ -850,6 +892,36 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
         blockedByPlayer=obstructs(playerGround) || obstructs(future);
         return !blockedByPlayer;
     };
+    // Decide from the same traffic snapshot, then grant at most one new crossing per
+    // junction. A car already crossing is protected by junctionClear until it exits.
+    constexpr float junctionApproach=28.f;
+    std::array<bool,maxCars> clearToCross{},playerInCrossing{},junctionGrant{};
+    std::array<unsigned,maxCars> candidates{};
+    unsigned candidateCount=0;
+    for (unsigned i=0;i<count;++i) {
+        const auto& car=cars_[i];
+        if (car.next==noLane || graph.lanes[car.next].travel!=Travel::Junction) continue;
+        const auto& approach=graph.lanes[car.lane];
+        const float remaining=approach.length()-car.station;
+        clearToCross[i]=junctionClear(i,approach,graph.lanes[car.next],remaining,playerInCrossing[i]);
+        if (!clearToCross[i] || remaining>junctionApproach) continue;
+        unsigned slot=0;
+        while (slot<candidateCount && graph.lanes[cars_[candidates[slot]].lane].junction!=approach.junction) ++slot;
+        if (slot==candidateCount) {
+            candidates[candidateCount++]=i;
+            continue;
+        }
+        const unsigned queued=candidates[slot];
+        const auto& other=cars_[queued];
+        const auto& otherLane=graph.lanes[other.lane];
+        const auto rank=[&](unsigned index,const Lane& lane) {
+            const auto& waiting=cars_[index];
+            const float arrival=(lane.length()-waiting.station)/std::max(2.f,oldSpeeds[index]);
+            return std::tuple{!waiting.junctionGrant,arrival-std::min(waiting.wait,4.f),waiting.id};
+        };
+        if (rank(i,approach)<rank(queued,otherLane)) candidates[slot]=i;
+    }
+    for (unsigned i=0;i<candidateCount;++i) junctionGrant[candidates[i]]=true;
     const auto pathSpeed=[&](const Lane& lane,float station,float driverFactor) {
         const float look=5.f;
         const auto in=lane.heading(station-look),out=lane.heading(station+look);
@@ -906,7 +978,9 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
             }
         }
         car.enterNext=car.next!=noLane;
-        bool playerAtJunction=false,waitingAtSignal=false;
+        const bool playerAtJunction=playerInCrossing[i];
+        car.junctionGrant=junctionGrant[i];
+        bool waitingAtSignal=false;
         float speed=pathSpeed(lane,car.station+3.4f,pace);
         // See enough of the bend to brake from the higher motorway and perimeter limits.
         const float brakingLook=std::max(33.f,oldSpeeds[i]*oldSpeeds[i]/(2.f*gripBrake));
@@ -919,7 +993,7 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
             const auto& next=graph.lanes[car.next];
             const float nextSpeed=pathSpeed(next,2.4f,pace);
             if (next.travel==Travel::Junction) {
-                car.enterNext=junctionClear(i,lane,next,remaining,playerAtJunction);
+                car.enterNext=clearToCross[i] && (remaining>junctionApproach || car.junctionGrant);
                 waitingAtSignal=signalActive(lane,weather) && remaining<18.f &&
                     signalAspect(weather.seconds,lane.junction,lane.alternate)!=SignalAspect::Green;
             }

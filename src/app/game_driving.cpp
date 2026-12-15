@@ -218,7 +218,13 @@ void Game::tickResults(float dt) {
 bool Game::resetCar() {
     if (!race_) return false;
     const bool empty=race_->racers.front().vehicle.fuel<=.001f;
-    if (!race_->resetPlayer()) return false;
+    if (!race_->resetPlayer()) {
+        if (race_->freeDrive() || (race_->countdown()<=0.f && !race_->finished() && !race_->racers.front().progress.done())) {
+            fuelNotice_="NO CLEAR RESET POINT";
+            fuelNoticeTime_=2.5f;
+        }
+        return false;
+    }
     audio_.resetListener();
     fuelNoticeTime_=0.f;
     if (empty && race_->openWorld() && !menu_.careerMode) {

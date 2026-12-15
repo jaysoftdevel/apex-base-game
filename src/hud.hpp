@@ -168,7 +168,7 @@ private:
     void header(std::string_view eyebrow,std::string_view heading);
     void standings(const Championship&,float x,float y,float width);
     void recordSummary(Rect,const EventLeaderboard*,const RecordedRun* result=nullptr);
-    Choice titleMenu(const MenuState&,const UiInput&,int& focus,const BodyStyle& look);
+    Choice titleMenu(const MenuState&,const UiInput&,int& focus);
     void footer(std::string_view);
     gfx::Renderer& renderer_;
     std::array<Font,3> fonts_{};

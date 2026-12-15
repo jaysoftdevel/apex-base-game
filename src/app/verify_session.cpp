@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "loading_screen.hpp"
+#include "music.hpp"
 #include "performance_trace.hpp"
 #include "scene/view_bounds.hpp"
 #include "scene/draw_helpers.hpp"
@@ -9,9 +10,118 @@
 #include <jsd/assets.hpp>
 #include <jsd/project.hpp>
 #include <sstream>
+#include <set>
 #include <vector>
 
+extern "C" {
+int SDL_JoystickAttachVirtual(int type,int axes,int buttons,int hats);
+int SDL_JoystickDetachVirtual(int index);
+SDL_Joystick* SDL_JoystickOpen(int index);
+void SDL_JoystickClose(SDL_Joystick*);
+int SDL_JoystickSetVirtualAxis(SDL_Joystick*,int,short);
+int SDL_JoystickSetVirtualButton(SDL_Joystick*,int,U8);
+}
+
 namespace relay::app {
+
+namespace {
+void verifyController(Controls& controls) {
+    using namespace vl::sdl::pad;
+    if (SDL_NumJoysticks()>0) return; // Keep existing controllers selected on a physical test machine.
+    constexpr int virtualGameController=1;
+    SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS","1");
+    const auto require=[](bool condition,const char* message) {
+        if (!condition) throw std::runtime_error(message);
+    };
+    struct VirtualPad {
+        int index=SDL_JoystickAttachVirtual(virtualGameController,6,15,0);
+        SDL_Joystick* joystick=index>=0?SDL_JoystickOpen(index):nullptr;
+        ~VirtualPad() {
+            if (index>=0) SDL_JoystickDetachVirtual(index);
+            if (joystick) SDL_JoystickClose(joystick);
+        }
+    } pad;
+    require(pad.joystick && SDL_IsGameController(pad.index),"Could not attach a mapped virtual gamepad");
+    controls.poll(false,true,false);
+    const auto setButton=[&](int button,bool down) {
+        require(SDL_JoystickSetVirtualButton(pad.joystick,button,U8(down))==0,"Virtual pad button write failed");
+    };
+    const auto setAxis=[&](int axis,short value) {
+        require(SDL_JoystickSetVirtualAxis(pad.joystick,axis,value)==0,"Virtual pad axis write failed");
+    };
+    setAxis(rightTrigger,27200);
+    setAxis(leftX,-21000);
+    auto input=controls.poll(false,true,false);
+    require(input.gas>.84f && input.steer>.50f && !input.ui.accept && !input.ui.back,
+        "Controller axes failed to drive or were interpreted as button presses");
+    setAxis(rightTrigger,-32768);
+    setAxis(leftX,0);
+    setButton(start,true);
+    require(controls.poll(false,true,false).ui.back,"Start did not pause");
+    setButton(start,false);
+    setButton(sdl::controllerBack,true);
+    require(!controls.poll(false,true,false).recover,"View must wait for any radio chord");
+    setButton(up,true);
+    require(controls.poll(false,true,false).radioToggle,"View and D-pad Up did not control the radio");
+    setButton(up,false);
+    setButton(sdl::controllerBack,false);
+    require(!controls.poll(false,true,false).recover,"A radio chord also reset the vehicle");
+    setButton(sdl::controllerBack,true);
+    controls.poll(false,true,false);
+    setButton(sdl::controllerBack,false);
+    require(controls.poll(false,true,false).recover,"A View tap did not reset the car");
+
+    setButton(down,true);
+    require(controls.poll(false,true,false).map,"D-pad Down did not open the map");
+    setButton(down,false);
+    setButton(y,true);
+    setButton(rightShoulder,true);
+    setAxis(rightX,19000);
+    input=controls.poll(false,false,true);
+    require(input.ui.tab==1 && input.ui.mapZoom==1 && input.ui.mapPanX<0.f &&
+        !input.transmission && !input.shift,"Map input leaked into the driving controls");
+
+    setAxis(leftTrigger,29000);
+    require(controls.poll(false,true,false).brake>.89f,"Controller left trigger did not brake");
+    require(SDL_JoystickDetachVirtual(pad.index)==0,"Could not disconnect the virtual gamepad");
+    pad.index=-1;
+    input=controls.poll(false,true,false);
+    require(input.brake==0.f && input.gas==0.f && input.steer==0.f,"Unplugging a controller left driving input active");
+    std::cout<<"SDL controller axes, driving buttons, radio chord, map and hot-unplug verified\n";
+}
+
+void verifyRadioShuffle(const std::filesystem::path& data) {
+    const auto root=data/"radio-shuffle-fixture";
+    std::filesystem::create_directory(root);
+    constexpr unsigned trackCount=7u;
+    std::ofstream(root/"stations.txt")<<"first.txt|STATION ONE\nsecond.txt|STATION TWO\n";
+    for (const auto station:{"first","second"}) {
+        std::ofstream playlist(root/(std::string(station)+".txt"));
+        for (unsigned i=0;i<trackCount;++i) {
+            const auto title=std::string(station)+std::to_string(i);
+            playlist<<title<<".ogg|"<<title<<'\n';
+            std::ofstream(root/(title+".ogg")).put(' ');
+        }
+    }
+    MusicPlayer radio(root,48000u); // Playback stays off; the catalogue still uses the real station cursors.
+    const auto first=radio.radioInfo();
+    const auto second=radio.nextStation();
+    if (first.station==second.station || second.track.empty() || radio.nextStation().track!=first.track)
+        throw std::runtime_error("Switching stations did not preserve each shuffle position");
+    auto current=first;
+    for (unsigned round=0;round<3u;++round) {
+        std::set<std::string> seen;
+        for (unsigned i=0;i<trackCount;++i) {
+            if (current.station!=first.station || !seen.insert(current.track).second)
+                throw std::runtime_error("A station repeated a track before completing a shuffle");
+            auto next=radio.nextTrack();
+            if (next.track==current.track) throw std::runtime_error("A shuffle immediately replayed the last track");
+            current=std::move(next);
+        }
+    }
+    std::cout<<"Independent station shuffles and repeat-free cycle boundaries verified\n";
+}
+}
 
 void Game::verifySession() {
     const auto require=[](bool condition,const char* message) {
@@ -22,6 +132,8 @@ void Game::verifySession() {
     require(menu_.model==selected,"The default model was not the Daybreak 20");
     constexpr auto chargerIndex=unsigned(UpgradePart::Supercharger);
     Controls mouse(platform_);
+    verifyController(mouse);
+    verifyRadioShuffle(persistence_);
     const auto loadKey=[&](int scancode) {
         SDL_Event key{};
         key.key.type=vl::sdl::keyDown;
@@ -173,9 +285,9 @@ void Game::verifySession() {
         const auto clean=jsd::loadImage(files->path());
         const auto withHud=renderer_.captureRgba();
         require(clean.width==withHud.width && clean.height==withHud.height,"Free-drive HUD capture changed size");
-        const auto clearCorner=[&](int left,int right) {
+        const auto hasOverlay=[&](int left,int right,int top,int bottom) {
             const int x0=left*clean.width/1280,x1=right*clean.width/1280;
-            const int y0=29*clean.height/720,y1=90*clean.height/720;
+            const int y0=top*clean.height/720,y1=bottom*clean.height/720;
             unsigned affected=0;
             for (int y=y0;y<y1;++y) for (int x=x0;x<x1;++x) {
                 const auto pixel=(std::size_t(y)*clean.width+x)*4u;
@@ -185,11 +297,11 @@ void Game::verifySession() {
                     break;
                 }
             }
-            return affected*50u<=unsigned((x1-x0)*(y1-y0));
+            return affected*50u>unsigned((x1-x0)*(y1-y0));
         };
-        require(clearCorner(38,297) && clearCorner(1011,1243),"Free-drive HUD covers the cleared top corners");
+        require(hasOverlay(1055,1244,9,30),"The top-right radio panel is missing or leaked into the clean screenshot");
         screenshotToastTime_=0.f;
-        std::cout<<"Free-drive HUD corners are clear\n";
+        std::cout<<"Free-drive radio stays out of the clean screenshot\n";
     }
     {
         const auto& home=cityLayout().facility(Facility::Safehouse);

@@ -175,6 +175,27 @@ const RoadsideSign* Race::roadsideProp(unsigned appearance) const {
     return index==noProp?nullptr:&roadsideSigns_[index];
 }
 
+bool Race::roadsideSpawnClear(V3 center,V3 halfExtent,V3 forward) const {
+    const auto right=rf::cross(forward,V3{0.f,1.f,0.f});
+    const float reach=std::hypot(halfExtent.x,halfExtent.z)+2.f;
+    const auto [firstX,firstZ]=tileAt(center-V3{reach,0.f,reach});
+    const auto [lastX,lastZ]=tileAt(center+V3{reach,0.f,reach});
+    for (int x=firstX;x<=lastX;++x) for (int z=firstZ;z<=lastZ;++z) {
+        const auto tile=roadsideSignTiles_.find({x,z});
+        if (tile==roadsideSignTiles_.end()) continue;
+        for (const auto i:tile->second) {
+            const auto& prop=roadsideSigns_[i];
+            if (prop.body!=jsd::Body{}) continue; // Active fixtures are tested by the physics sweep.
+            const auto delta=prop.cachedState.position-center;
+            const float radius=std::hypot(prop.halfExtent.x,prop.halfExtent.z);
+            if (std::abs(delta.y)<halfExtent.y+prop.halfExtent.y &&
+                std::abs(rf::dot(delta,right))<halfExtent.x+radius &&
+                std::abs(rf::dot(delta,forward))<halfExtent.z+radius) return false;
+        }
+    }
+    return true;
+}
+
 jsd::BodyState Race::roadsideState(const RoadsideSign& prop,float alpha) const {
     return prop.body==jsd::Body{}?prop.cachedState:world_.interpolatedState(prop.body,alpha);
 }

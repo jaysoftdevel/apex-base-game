@@ -24,7 +24,7 @@ FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
                      "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt")
 TRAFFIC_VARIANTS = ("gritline-compact", "gritline-sedan", "gritline-wagon", "gritline-roadster",
-                    "gritline-van", "gritline-pickup")
+                    "gritline-van", "gritline-pickup", "gritline-lorry")
 GRITLINE_VEHICLES = ("gritline-16", *TRAFFIC_VARIANTS)
 VEHICLES = ("daybreak-20", *GRITLINE_VEHICLES, *IMPORTED_VEHICLES)
 GENERATED_VEHICLE_MAPS = {

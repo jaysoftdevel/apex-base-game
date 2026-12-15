@@ -4,6 +4,15 @@
 
 namespace relay {
 
+airport::AirTrafficFrame Race::airTraffic() const {
+    auto traffic=airport::airTraffic(airTrafficClock(),airportSeed_);
+    for (auto& flight:std::span(traffic.aircraft).first(traffic.count)) {
+        flight.position=airport::toWorld(flight.position);
+        flight.heading=airport::worldDirection(flight.heading);
+    }
+    return traffic;
+}
+
 void Race::addAirportGates(const WorldArt& city) {
     if (!city.airportBoom.value) return;
     const auto barriers=airport::entryBarriers();
@@ -13,6 +22,10 @@ void Race::addAirportGates(const WorldArt& city) {
         const auto& arm=barriers[index];
         gate.body=world_.box({.position=arm.center(0.f),.halfExtent=airport::boomHalfExtent(arm),
             .rotation=arm.rotation(0.f),.friction=.44f,.restitution=.02f,.motion=jsd::MotionType::Kinematic});
+        // The checkpoint also has a retracting vehicle stop below the boom.
+        gate.blocker=world_.box({.position=arm.center(0.f)-V3{0.f,.44f,0.f},
+            .halfExtent={.24f,.61f,arm.length*.5f+.18f},.rotation=arm.rotation(0.f),
+            .friction=.65f,.restitution=.03f,.dynamic=false});
     }
 }
 
@@ -33,12 +46,9 @@ void Race::updateAirportGates(float dt) {
             gate.previousLift=0.f;
             continue;
         }
-        const auto approaching=[&](const Vehicle& vehicle) {
-            return arm.requestsAccess(vehicle.state.position,
-                std::abs(vehicle.longitudinalSpeed()),gate.lift);
-        };
-        const bool open=approaching(player) || std::ranges::any_of(traffic_.cars(),[&](const TrafficCar& car) {
-            return approaching(car.vehicle);
+        const bool open=std::ranges::any_of(traffic_.cars(),[&](const TrafficCar& car) {
+            return car.airportDelivery && arm.requestsAccess(car.vehicle.state.position,
+                std::abs(car.vehicle.longitudinalSpeed()),gate.lift);
         });
         gate.hold=open?1.7f:std::max(0.f,gate.hold-dt);
         gate.previousLift=gate.lift;
@@ -47,6 +57,11 @@ void Race::updateAirportGates(float dt) {
         if (gate.lift==target) continue;
         gate.lift=next;
         world_.moveKinematic(gate.body,arm.center(next),arm.rotation(next),dt,{.block=false});
+        const bool passage=gate.passageOpen?next>.62f:next>.81f;
+        if (passage!=gate.passageOpen) {
+            gate.passageOpen=passage;
+            world_.teleport(gate.blocker,arm.center(0.f)-V3{0.f,passage?4.0f:.44f,0.f},arm.rotation(0.f));
+        }
     }
 }
 

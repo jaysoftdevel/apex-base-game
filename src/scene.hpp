@@ -145,6 +145,7 @@ private:
         int edge{};
         float distance{};
         int prefetchEdge{};
+        int prepareEdge{};
         float prefetchDistance{};
     };
     CityStreamingStats cityStreamingStats_{};

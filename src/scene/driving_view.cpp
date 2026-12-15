@@ -343,7 +343,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float trafficTailReach=race.trafficTailVisibilityReach();
     constexpr float racerHeadReach=428.f,trafficHeadReach=338.f;
     const bool nightOptics=tailNight>.008f || npcHeadlights>.04f;
-    const float npcTailLampGain=rf::mix(1.f,1.56f,tailNight);
+    const float npcTailLampGain=rf::mix(1.f,2.4f,tailNight);
     constexpr unsigned farDetail=vehicleMeshLods-1u;
     const float reflectionReach=rf::mix(62.f,103.f,lighting.rearRoadFilm);
     const unsigned reflectionBudget=std::array{1u,2u,3u,4u}[options_.localLights];
@@ -453,10 +453,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.headlampGain=trafficHeadlampGain*lightFade;
         look.tailLampGain=npcTailLampGain*lightFade;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
-        if (traffic.turnSignal &&
-            std::fmod(weather.seconds*1.35+double(traffic.id%7u)*.061,1.)<.48)
-            look.indicators=1u<<unsigned(traffic.turnSignal>0);
-        else if (!traffic.turnSignal) look.indicators=traffic.indicator.lit();
+        look.indicators=traffic.litIndicators();
         const auto lod=art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry,&vehicleStructures);
         drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcHeadlights*lightFade,
             lighting.night,trafficHeadReach,false);

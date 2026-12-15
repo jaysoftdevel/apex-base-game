@@ -157,6 +157,29 @@ void Scene::primeCityView(const gfx::Camera& camera) {
 namespace {
 V3 planar(V3 v) { return {v.x,0.f,v.z}; }
 
+struct StreetContinuation {
+    const CityStreet* road{};
+    bool forward{};
+};
+
+StreetContinuation continuation(const CityLayout& city,const CityStreet& road,bool forward) {
+    const auto junction=road.junctions[forward];
+    const auto heading=road.heading(forward?road.length:0.f,forward);
+    StreetContinuation next;
+    float best=.18f;
+    for (const auto id:city.junctions()[junction].streets) {
+        const auto& candidate=city.streets()[id];
+        const bool exitsForward=candidate.junctions[0]==junction;
+        if (&candidate==&road || candidate.access!=CityStreet::AirportAccess::Public ||
+            (candidate.travelDirection() && exitsForward!=(candidate.travelDirection()>0))) continue;
+        const float alignment=rf::dot(heading,candidate.heading(exitsForward?0.f:candidate.length,exitsForward));
+        if (alignment<=best) continue;
+        best=alignment;
+        next={&candidate,exitsForward};
+    }
+    return next;
+}
+
 void traceRoadAhead(std::span<V3> output,V3 car,V3 heading,float reach,const Navigation* navigation) {
     output.front()=car;
     const auto sample=[&](auto&& pointAt) {
@@ -205,11 +228,27 @@ void traceRoadAhead(std::span<V3> output,V3 car,V3 heading,float reach,const Nav
         const auto where=road->project(car);
         const float direction=rf::dot(rf::normalized(planar(road->tangent(where.along))),heading);
         if (std::abs(direction)>.65f) {
+            StreetContinuation leg{road,direction>0.f};
+            float start=std::clamp(where.along,0.f,road->length),completed=0.f;
+            const float distanceFromCenter=std::abs(where.offset);
             sample([&](float travel) {
-                const float along=where.along+std::copysign(travel,direction);
-                const float station=std::clamp(along,0.f,road->length);
-                auto point=road->at(station,where.offset);
-                return point+rf::normalized(planar(road->tangent(station)))*(along-station);
+                for (;;) {
+                    const auto& street=*leg.road;
+                    const float remaining=travel-completed;
+                    const float available=leg.forward?street.length-start:start;
+                    const float sign=leg.forward?1.f:-1.f;
+                    const float offset=&street==road?where.offset:
+                        sign*std::min(distanceFromCenter,street.halfWidth-.5f);
+                    if (remaining<=available) return street.at(start+remaining*sign,offset);
+                    const auto next=continuation(layout,street,leg.forward);
+                    if (!next.road) {
+                        const float end=leg.forward?street.length:0.f;
+                        return street.at(end,offset)+street.heading(end,leg.forward)*(remaining-available);
+                    }
+                    completed+=available;
+                    leg=next;
+                    start=leg.forward?0.f:leg.road->length;
+                }
             });
             return;
         }
@@ -348,7 +387,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         auto& current=textureDemand(texture);
         edge=std::min(edge,fullEdge);
         if (!current.edge) {
-            if (!current.prefetchEdge) pendingWorldTextures_.push_back(texture);
+            if (!current.prepareEdge) pendingWorldTextures_.push_back(texture);
             current.edge=edge;
             current.distance=distance;
         } else {
@@ -356,25 +395,21 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             current.distance=std::min(current.distance,distance);
         }
     };
-    const auto prefetchTexture=[&](gfx::TextureId texture,int edge,float rank,unsigned& slots) {
+    const auto prefetchTexture=[&](gfx::TextureId texture,int edge,float rank,unsigned& slots,int refinement=0) {
         if (!texture.value) return;
         auto& current=textureDemand(texture);
         edge=std::min(edge,fullEdge);
-        if (edge<=current.edge || edge<current.prefetchEdge) return;
-        if (edge==current.prefetchEdge) {
-            current.prefetchDistance=std::min(current.prefetchDistance,rank);
-            return;
-        }
-        if (!slots && !current.prefetchEdge) return;
-        // Already-resident speculative maps must not become unevictable when
-        // a visible material needs the renderer's working set.
-        if (renderer_.textureMipReady(texture,edge)) return;
-        if (!current.prefetchEdge) {
+        const int prepare=std::min(std::max(edge,refinement),fullEdge);
+        if (prepare<=current.edge || renderer_.textureMipReady(texture,prepare)) return;
+        if (!current.prepareEdge) {
+            if (!slots) return;
             --slots;
             if (!current.edge) pendingWorldTextures_.push_back(texture);
-        }
-        current.prefetchEdge=edge;
-        current.prefetchDistance=rank;
+            current.prefetchDistance=rank;
+        } else current.prefetchDistance=std::min(current.prefetchDistance,rank);
+        current.prepareEdge=std::max(current.prepareEdge,prepare);
+        if (edge>current.edge && !renderer_.textureMipReady(texture,edge))
+            current.prefetchEdge=std::max(current.prefetchEdge,edge);
     };
     if (outdoor) {
         const auto detailRanges=richMaterials?std::array{110.f,175.f,288.f,388.f}:
@@ -484,7 +519,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             const auto rank=22.f+item.rank;
             for (const auto color:item.tile->colorTextures)
                 prefetchTexture(color,renderer_.textureMipReady(color,previewEdge)?refinement:previewEdge,
-                    rank,facadeTextures);
+                    rank,facadeTextures,refinement);
             if (outdoor->fixtures>.01f)
                 for (const auto emission:item.tile->emissionTextures)
                     prefetchTexture(emission,windowTextureEdge(item.predicted,refinement),rank+6.f,facadeTextures);
@@ -1100,25 +1135,35 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     }
     for (const auto texture:pendingWorldTextures_) {
         auto& demand=worldTextureDemands_[texture.value];
-        // A ready visible mip can be refined within the reserved look-ahead budget.
         const bool present=!demand.edge || renderer_.textureMipReady(texture,demand.edge);
         if (outdoor && demand.edge) {
             ++cityStreamingStats_.visibleTextureRequests;
             if (!present) ++cityStreamingStats_.visibleMipsPending;
         }
-        const bool refine=demand.prefetchEdge>demand.edge &&
-            present;
-        if (refine) {
+        // A ready visible mip can be refined within the reserved look-ahead budget.
+        if (!present || demand.prefetchEdge<=demand.edge) {
+            demand.prefetchEdge=0;
+            if (demand.edge) renderer_.requestTexture(texture,demand.edge,demand.distance);
+        }
+    }
+    for (const auto texture:pendingWorldTextures_) {
+        auto& demand=worldTextureDemands_[texture.value];
+        if (demand.prefetchEdge) {
             if (outdoor) ++cityStreamingStats_.lookAheadTextureRequests;
             renderer_.requestTexture(texture,demand.prefetchEdge,demand.prefetchDistance,gfx::TexturePriority::LookAhead);
-        } else if (demand.edge) renderer_.requestTexture(texture,demand.edge,demand.distance);
+        }
+        // The CPU can prepare upcoming refinements while a coarse visible mip
+        // waits for its GPU budget. Preparation alone cannot promote a texture.
+        if (demand.prepareEdge>demand.edge)
+            renderer_.prepareTexture(texture,demand.prepareEdge,demand.prefetchDistance,gfx::TexturePriority::LookAhead);
         demand.edge=0;
         demand.prefetchEdge=0;
+        demand.prepareEdge=0;
     }
     pendingWorldTextures_.clear();
     const unsigned localFixtureBudget=outdoor?std::array{1u,2u,4u,6u}[options_.localLights]:
         std::array{0u,4u,8u,12u}[options_.localLights];
-    const bool airportForeground=outdoor && airport::boundary.contains(eye,90.f);
+    const bool airportForeground=outdoor && airport::contains(eye,90.f);
     const unsigned fixtureBudget=airportForeground?std::max(3u,localFixtureBudget):localFixtureBudget;
     if (outdoor) {
         const float signRange=std::min(limit,228.f);
@@ -1229,7 +1274,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     if (economyLamps) {
         for (const auto index:world.fuelLights) considerFixture(world.lights[index],true);
         for (const auto index:world.hotelEntranceLights) considerFixture(world.lights[index],false);
-        if (airport::boundary.contains(anchor,84.f))
+        if (airport::contains(anchor,84.f))
             for (const auto index:world.airportFixtureLights) considerFixture(world.lights[index],true);
     } else {
         const float reach=outdoor?84.f:16.f;

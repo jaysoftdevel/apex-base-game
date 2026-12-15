@@ -5,6 +5,7 @@
 #include "racing_line.hpp"
 #include "parked_traffic.hpp"
 #include "traffic.hpp"
+#include "lane_indicator.hpp"
 #include "world_weather.hpp"
 #include <filesystem>
 #include <map>
@@ -174,7 +175,7 @@ public:
     float airportGateLift(unsigned index,float alpha) const;
     void setAirTrafficClock(double seconds,unsigned seed) { airportClock_=seconds; airportSeed_=seed; }
     double airTrafficClock() const { return airportClock_>=0.?airportClock_:weather().seconds; }
-    airport::AirTrafficFrame airTraffic() const { return airport::airTraffic(airTrafficClock(),airportSeed_); }
+    airport::AirTrafficFrame airTraffic() const;
     const ParkedTraffic& parkedTraffic() const { return parking_; }
     Order order() const;
     RivalIntervals rivalIntervals(const Order&) const;
@@ -237,6 +238,7 @@ private:
     void releaseRoadsideSigns(float dt);
     void settleRoadsideSigns(float dt);
     void collideRoadside(RoadsideSign&,const jsd::Contact&,bool vehicleContact);
+    bool roadsideSpawnClear(V3 center,V3 halfExtent,V3 forward) const;
     void transferBarrierImpact(const jsd::Contact&,V3 direction);
     void emitRoadsideImpact(RoadsideSign&,V3 position,V3 normal,float joules,bool broke);
     static float roadsideStrikeSpeed(const RoadsideSign&,float closingSpeed);
@@ -245,8 +247,9 @@ private:
     AmbientTraffic traffic_;
     ParkedTraffic parking_;
     struct AirportGate {
-        jsd::Body body{};
+        jsd::Body body{},blocker{};
         float previousLift{},lift{},hold{};
+        bool passageOpen{};
     };
     std::array<AirportGate,airport::entryBarrierCount> airportGates_;
     double airportClock_=-1.;

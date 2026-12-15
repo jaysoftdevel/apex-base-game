@@ -12,9 +12,9 @@ constexpr Color rearRed{1.f,.042f,.018f,1.f};
 
 void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float pixelsAtOneMetre,float night,float reach) {
     if (rear.distance<=18.f || rear.distance>=reach) return;
-    const float relative=rear.distance/365.f;
+    const float relative=rear.distance/rf::mix(365.f,480.f,night);
     const float rangeFade=1.f-smooth(reach*.76f,reach,rear.distance);
-    const float signal=.57f*rear.running*night+rear.brake*rf::mix(.43f,.74f,night);
+    const float signal=.84f*rear.running*night+rear.brake*rf::mix(.43f,.82f,night);
     const float emission=signal*rear.visibility*rangeFade/(1.f+relative*relative);
     if (emission<.003f) return;
     const float appearance=smooth(18.f,54.f,rear.distance);
@@ -38,7 +38,7 @@ void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float p
         const float unresolved=1.f-smooth(.72f,1.9f,size*.51f*pixelsAtOneMetre/depth);
         const float strength=emission*output*facing*appearance*std::max(unresolved,geometryHandoff);
         if (strength<.003f) continue;
-        auto core=colored(rearRed,1.48f+1.16f*rear.brake);
+        auto core=colored(rearRed,rf::mix(1.48f,1.90f,night)+1.16f*rear.brake);
         core.a=std::min(strength,.68f);
         lightSprites_.push_back({surface+normal*.025f,{},core,size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
     }

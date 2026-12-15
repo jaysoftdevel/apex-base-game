@@ -1,13 +1,13 @@
 #pragma once
 
 #include "vehicle.hpp"
-#include "lane_indicator.hpp"
 #include "road_markings.hpp"
 #include <array>
 #include <span>
 
 namespace relay {
 class CityLayout;
+struct CityStreet;
 struct WeatherFrame;
 
 
@@ -16,9 +16,10 @@ struct TrafficCar {
     Vehicle vehicle;
     unsigned id;
     unsigned occupiedSeats=1u;
+    bool airportDelivery{};
     const CityStreet* routeStreet{};
     int turnSignal{};
-    LaneIndicator indicator{};
+    unsigned litIndicators() const;
     float lightFadeSeconds{};
     float impactCooldown{},scrapeCooldown{};
     void respondToImpact(float severity);
@@ -31,8 +32,9 @@ private:
     unsigned hornSequence{};
     float station{},wait{},targetSpeed{},hornCooldown{},recovering{},laneError{};
     float playerWait{},playerHornTime{};
+    float indicatorPhase{};
     bool enterNext{},sawCrossing{},hornPending{},impactHorn{};
-    bool blockedByPlayer{};
+    bool blockedByPlayer{},junctionGrant{};
 };
 
 struct TrafficHorn {
@@ -46,7 +48,8 @@ public:
     static constexpr unsigned maxCars=48;
     static unsigned targetPopulation(bool motorway,float urbanDensity,float hours);
     static constexpr std::array spawnModels{careerStarterCar,CarClass::GritlineCompact,CarClass::GritlineSedan,
-        CarClass::GritlineWagon,CarClass::GritlineRoadster,CarClass::GritlineVan,CarClass::GritlinePickup};
+        CarClass::GritlineWagon,CarClass::GritlineRoadster,CarClass::GritlineVan,CarClass::GritlinePickup,
+        CarClass::GritlineLorry};
     static CarClass modelFor(unsigned seed);
     static unsigned occupantsFor(CarClass model,unsigned seed);
     static float cruiseFactor(unsigned driver);

@@ -331,10 +331,10 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         draw(water[0],water[3],mapShore,1.0f);
         draw(water[1],water[2],mapShore,1.0f);
     }
-    if (airport::boundary.contains(center,range)) {
+    if (airport::contains(center,range)) {
         const auto mark=[&](const airport::Rectangle& area,Color color) {
-            if (!area.contains(center,range)) return;
-            auto corners=area.corners();
+            if (!area.contains(airport::toLocal(center),range)) return;
+            auto corners=airport::worldCorners(area);
             for (auto& vertex:corners) vertex=plot(vertex);
             minimapFill(renderer_,corners,mx,my,mr-3.8f,color);
         };
@@ -599,7 +599,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const auto streetName=upper(road);
     const auto surfaceName=upper(surfaceSpec(surface).name);
     const auto localDistrict=minimapDistrict_.update(playerPosition);
-    const auto districtName=open && airport::boundary.contains(playerPosition)?"GLASSPORT AIRPORT":localDistrict;
+    const auto districtName=open && airport::contains(playerPosition)?"GLASSPORT AIRPORT":localDistrict;
     label(districtName,mx-measure(districtName,13.f,Mono)*.5f,478.f,13.f,{.75f,.91f,.96f,1},Mono);
     label(streetName,mx-measure(streetName,12.f,Mono)*.5f,656.f,12.f,white,Mono);
     label(surfaceName,mx-measure(surfaceName,10.f,Mono)*.5f,673.f,10.f,{.65f,.75f,.80f,1},Mono);

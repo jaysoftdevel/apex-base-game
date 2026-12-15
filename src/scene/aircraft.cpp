@@ -80,20 +80,20 @@ void Scene::drawAircraft(const WorldArt& world,const scene_detail::ViewBounds& v
         }
     }
 
-    if (!airport::boundary.contains(view.origin,600.f)) return;
+    if (!airport::contains(view.origin,600.f)) return;
     gfx::Material metal{};
     metal.roughness=.49f;
     metal.metallic=.29f;
     for (unsigned index=0;index<airport::stands.size();++index) {
         const auto& stand=airport::stands[index];
         const auto hinge=stand.bridgeHinge();
-        if (!view.sees(hinge,{10.f,4.f,5.f},640.f)) continue;
+        if (!view.sees(airport::toWorld(hinge),{10.f,4.f,10.f},640.f)) continue;
         const float reach=rf::mix(airport::bridgeRetracted,hinge.x-stand.door().x-.09f,traffic.jetways[index]);
         auto center=hinge+V3{-reach*.5f,1.12f,0};
-        const auto basis=rf::compose(center,{}, {reach,1.f,1.f});
+        const auto basis=airport::worldFrame()*rf::compose(center,{}, {reach,1.f,1.f});
         scene_detail::submit(renderer_,world.jetwaySleeve,metal,basis,0x4a45545700000000ull+index);
         const Color state=traffic.jetways[index]>.98f?Color{.065f,1.72f,.28f,1}:Color{1.24f,.49f,.037f,1};
-        sprite(Mat4::identity(),center+V3{-reach*.46f,.82f,1.24f},state,.19f,.60f);
+        sprite(Mat4::identity(),airport::toWorld(center+V3{-reach*.46f,.82f,1.24f}),state,.19f,.60f);
     }
 }
 
