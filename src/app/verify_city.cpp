@@ -72,6 +72,15 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     act({int(DriverSkill::Skilled)});
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
+    unsigned motorwayPaintBatches=0;
+    for (const auto& batch:worldArt.batches) {
+        if (!batch.motorwayPaint) continue;
+        ++motorwayPaintBatches;
+        require(batch.mesh.value && !batch.streamed && renderer_.requestMesh(batch.mesh,0.f),
+            "A motorway marking was published without a resident render mesh");
+    }
+    require(motorwayPaintBatches>0,"Glassport is missing motorway paint");
+    std::cout<<motorwayPaintBatches<<" motorway paint batches resident with the deck\n";
     const auto fixtures=race_->roadsideSigns();
     std::vector<bool> matched(worldArt.roadsideSigns.size());
     std::vector<bool> taggedBatches(worldArt.batches.size());

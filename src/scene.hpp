@@ -33,6 +33,12 @@ public:
     void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
     void streamCity(float dt);
     std::size_t pendingCityClusters() const { return cityBuild_?cityBuild_->pendingClusters():0; }
+    struct CityStreamingStats {
+        unsigned visibleTextureRequests{}, visibleMipsPending{}, lookAheadTextureRequests{};
+        unsigned buildingTilesDetailed{}, buildingTilesWaiting{};
+        float horizonMetres{}, predictionMetres{};
+    };
+    const CityStreamingStats& cityStreamingStats() const { return cityStreamingStats_; }
     bool cityReady() const { return bool(city_); }
     const WorldArt& cityArt() const { return *city_; }
     gfx::Camera garage(float time,bool title,bool centered=false,
@@ -88,7 +94,7 @@ private:
         unsigned lod{}, index{};
         float distance=1.e6f, brake{}, running{}, visibility{};
     };
-    void addNpcRearGlow(const RearLights&,V3 eye,float night,float reach);
+    void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,float night,float reach);
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);
     void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
     void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
@@ -138,11 +144,8 @@ private:
         float distance{};
         int prefetchEdge{};
         float prefetchDistance{};
-        int residentEdge{};
-        uint64_t inspectedFrame{};
-        int lastPreviewEdge{};
-        uint64_t lastPreviewFrame{};
     };
+    CityStreamingStats cityStreamingStats_{};
     uint64_t worldTextureFrame_{};
     std::vector<WorldTextureDemand> worldTextureDemands_;
     std::vector<gfx::TextureId> pendingWorldTextures_;
@@ -157,7 +160,7 @@ private:
         V3 position{}, direction{};
     } cityTextureScan_;
     struct RoadReadAhead {
-        static constexpr std::size_t sampleCount=15;
+        static constexpr std::size_t sampleCount=25;
         struct MeshRequest { unsigned batch; float arrival; };
         std::array<V3,sampleCount> points{};
         std::array<MeshRequest,48> meshes{};

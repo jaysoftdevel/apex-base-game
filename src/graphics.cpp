@@ -266,7 +266,7 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     if (preset==GraphicsPreset::Minimal) {
         s=gfx::GraphicsSettings::minimal();
         s.renderScale=.50f;
-        s.viewDistance=1000.f;
+        s.viewDistance=cityMinimumViewDistance;
         s.sharpening=0.f;
         options.materialDetail=options.terrainDetail=options.clutter=options.particles=options.localLights=options.geometry=0;
         options.clutterRange=25;
@@ -281,7 +281,7 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
         s.antiAliasing=fast?A::SMAA:A::FXAA;
         s.renderScale=fast?.90f:software?.60f:.75f;
         s.upscaler=gfx::Upscaler::Spatial;
-        s.viewDistance=fast?1200.f:1000.f;
+        s.viewDistance=fast?1200.f:cityMinimumViewDistance;
         s.textureQuality=fast?gfx::TextureQuality::Medium:gfx::TextureQuality::Low;
         s.anisotropy=fast?8:software?2:4;
         s.shadows=software?Q::Off:Q::Low;
@@ -509,7 +509,7 @@ bool changeGraphics(F field,GraphicsOptions& options,int direction) {
     case F::TextureFiltering: select(s.anisotropy,std::array{1,2,4,8,16}); break;
     case F::MaterialDetail: cycle(options.materialDetail,4); break;
     case F::SurfaceDetail: options.decals=!options.decals; break;
-    case F::ViewDistance: slider(s.viewDistance,25.,gfx::minimumViewDistance,gfx::maximumViewDistance); break;
+    case F::ViewDistance: slider(s.viewDistance,25.,cityMinimumViewDistance,gfx::maximumViewDistance); break;
     case F::TerrainDetail: cycle(options.terrainDetail,4); break;
     case F::GroundClutter: cycle(options.clutter,4); break;
     case F::ClutterRange: {

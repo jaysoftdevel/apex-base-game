@@ -32,7 +32,7 @@ void Game::capture(const std::filesystem::path& out) {
         if (fresh.menu.preset!=GraphicsPreset::Performance || fresh.menu.graphics!=graphics(GraphicsPreset::Performance))
             throw std::runtime_error("A fresh profile did not start in Performance mode");
         for (const auto preset:graphicsPresets) {
-            if (graphics(preset).renderer.viewDistance<1000.f)
+            if (graphics(preset).renderer.viewDistance<cityMinimumViewDistance)
                 throw std::runtime_error("A stock graphics preset draws less than 1000 metres");
         }
         const auto path=profile/"preferences.txt";
@@ -160,7 +160,7 @@ void Game::capture(const std::filesystem::path& out) {
     range.renderer.viewDistance=gfx::maximumViewDistance;
     if (!changeGraphics(Field::RenderScale,range,-1) || range.renderer.renderScale!=2.f ||
         !changeGraphics(Field::RenderScale,range,1) || range.renderer.renderScale!=.50f ||
-        !changeGraphics(Field::ViewDistance,range,1) || range.renderer.viewDistance!=gfx::minimumViewDistance ||
+        !changeGraphics(Field::ViewDistance,range,1) || range.renderer.viewDistance!=cityMinimumViewDistance ||
         !changeGraphics(Field::ViewDistance,range,-1) || range.renderer.viewDistance!=gfx::maximumViewDistance)
         throw std::runtime_error("Numeric graphics controls failed to wrap in both directions");
     const auto originalPreset=menu_.preset;

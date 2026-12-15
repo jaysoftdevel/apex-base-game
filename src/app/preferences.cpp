@@ -3,6 +3,7 @@
 #include "legacy_vehicle_limits.hpp"
 #include "sdl_game.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <iomanip>
@@ -242,6 +243,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
                 [&](PresetRevision revision){ return m.graphics==previous(revision); }))
             m.graphics=updated;
     }
+    m.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,m.graphics.renderer.viewDistance);
     result.adaptivePerformance=storedPreset==unsigned(GraphicsPreset::Performance) && isPerformancePreset(m.graphics);
     m.preset=result.adaptivePerformance?GraphicsPreset::Performance:matchGraphicsPreset(m.graphics,m.graphicsTier);
     for (unsigned i=0;i<carCount;++i)

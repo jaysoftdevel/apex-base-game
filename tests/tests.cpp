@@ -1358,6 +1358,7 @@ void ambientTraffic() {
                 "Overnight signal heads disagree or skip the dark part of the flash");
         }
     }
+    bool distantMotorwayTraffic=false;
     const auto check=[&](V3 ground,V3 forward,bool expressway) {
         Race race(map,CarClass::ToyotaCorolla,{},ground,forward);
         unsigned moving=0,stoppedAtRed=0;
@@ -1385,6 +1386,11 @@ void ambientTraffic() {
                     if (expressway && vehicle.speed>12.f) {
                         ++moving;
                         ++motorwayTraffic[elevated->offset>0.f];
+                        const float distance=rf::flatDistance(ground,position);
+                        const auto offset=position-ground;
+                        if (distance>334.f && distance<race.trafficTailVisibilityReach() &&
+                            rf::dot(offset,forward)>.5f*distance && rf::dot(offset,direction)>.5f*distance)
+                            distantMotorwayTraffic=true;
                     }
                     continue;
                 }
@@ -1425,6 +1431,8 @@ void ambientTraffic() {
         const auto station=motorways[i].at(motorways[i].length()*stationFractions[i]);
         check(station.at(-Highway::laneCenter(1)),rf::cross(station.right,{0,1,0}),true);
     }
+    require(distantMotorwayTraffic,
+        "No ambient car was traveling away within the new motorway taillight sightline beyond 334 metres");
 }
 void boundaryAndRivals() {
     for (auto venue:seriesVenues) {

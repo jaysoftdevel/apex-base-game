@@ -29,7 +29,7 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     environment.contactShadows=false;
     const auto& graphics=renderer_.settings().effective;
     camera.farPlane=std::max({camera.farPlane,streetLampVisibility,
-        buildingViewDistance(graphics.viewDistance,options_.materialDetail>=3)});
+        buildingViewDistance(std::max(cityMinimumViewDistance,graphics.viewDistance),options_.materialDetail>=3)});
     const ViewBounds view(camera,aspect_);
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,

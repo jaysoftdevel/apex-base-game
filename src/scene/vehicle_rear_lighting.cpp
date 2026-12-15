@@ -1,5 +1,6 @@
 #include "scene.hpp"
 #include "draw_helpers.hpp"
+#include "view_bounds.hpp"
 
 namespace relay {
 
@@ -9,12 +10,15 @@ namespace {
 constexpr Color rearRed{1.f,.042f,.018f,1.f};
 }
 
-void Scene::addNpcRearGlow(const RearLights& rear,V3 eye,float night,float reach) {
-    const float relative=rear.distance/235.f;
-    const float fade=smooth(66.f,144.f,rear.distance)*(1.f-smooth(reach*.84f,reach,rear.distance));
-    const float signal=.32f*rear.running*night+rear.brake*rf::mix(.34f,.59f,night);
-    const float emission=signal*rear.visibility*fade/(1.f+relative*relative);
+void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float pixelsAtOneMetre,float night,float reach) {
+    if (rear.distance<=18.f || rear.distance>=reach) return;
+    const float relative=rear.distance/365.f;
+    const float rangeFade=1.f-smooth(reach*.76f,reach,rear.distance);
+    const float signal=.57f*rear.running*night+rear.brake*rf::mix(.43f,.74f,night);
+    const float emission=signal*rear.visibility*rangeFade/(1.f+relative*relative);
     if (emission<.003f) return;
+    const float appearance=smooth(18.f,54.f,rear.distance);
+    const float geometryHandoff=smooth(96.f,148.f,rear.distance);
     const auto& art=*rear.art;
     const auto& damage=*rear.damage;
     for (unsigned side=0;side<2;++side) {
@@ -23,12 +27,19 @@ void Scene::addNpcRearGlow(const RearLights& rear,V3 eye,float night,float reach
         const auto& lens=art.lamp(VehicleLampKind::Tail,side,rear.lod);
         const auto surface=rf::transformPoint(rear.pose,art.deformedPoint(damage,lens.position));
         const auto normal=rf::normalized(rf::transformVector(rear.pose,lens.normal));
-        const float facing=smooth(.11f,.68f,rf::dot(normal,rf::normalized(eye-surface)));
-        const float strength=emission*output*facing;
+        const auto sightLine=surface-view.origin;
+        const float depth=rf::dot(sightLine,view.forward);
+        if (depth<=.06f) continue;
+        const float facing=smooth(.07f,.64f,rf::dot(normal,rf::normalized(sightLine*-1.f)));
+        const float radius=lens.radius();
+        const float size=std::clamp(1.37f*std::sqrt(radius*rf::length(lens.span)),.045f,.148f);
+        // The small emitter takes over as the physical lens becomes subpixel.
+        // The renderer integrates that emitter across the pixel footprint.
+        const float unresolved=1.f-smooth(.72f,1.9f,size*.51f*pixelsAtOneMetre/depth);
+        const float strength=emission*output*facing*appearance*std::max(unresolved,geometryHandoff);
         if (strength<.003f) continue;
-        auto core=colored(rearRed,1.92f+1.24f*rear.brake);
-        core.a=std::min(strength,.72f);
-        const float size=std::clamp(rf::length(lens.span)*.58f,.038f,.099f);
+        auto core=colored(rearRed,1.48f+1.16f*rear.brake);
+        core.a=std::min(strength,.68f);
         lightSprites_.push_back({surface+normal*.025f,{},core,size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
     }
 }

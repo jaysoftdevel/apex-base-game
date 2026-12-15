@@ -16,6 +16,7 @@ constexpr unsigned noLane=std::numeric_limits<unsigned>::max();
 constexpr V3 up{0,1,0};
 constexpr float spawnCell=64.f;
 constexpr float brakeResponse=.45f;
+constexpr unsigned horizonTrafficSlots=4u;
 enum class Travel { Street, Junction, Highway, Ramp, Accelerate, Decelerate, MergeIn, MergeOut };
 struct LanePoint { V3 position; float station; };
 struct SpeedLimitChange { float station, speed; };
@@ -570,36 +571,50 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         if (initial) cars_.reserve(maxCars);
         const auto highway=city.highway().contact(observer,.35f);
         const bool onHighway=highway && observer.y-highway->height<2.1f;
-        const float reach=onHighway?320.f:257.f;
+        const float localReach=onHighway?320.f:257.f;
+        const float reach=onHighway?466.f:327.f;
+        tailVisibilityReach_=reach-18.f;
+        unsigned horizonCars=0u;
         std::erase_if(cars_,[&](const auto& car) {
             const auto position=car.vehicle.state.position;
-            if (position.y>-21.f && rf::flatDistance(position,observer)<reach) return false;
+            if (position.y>-21.f) {
+                const float distance=rf::flatDistance(position,observer);
+                if (distance<localReach) return false;
+                if (distance<reach && horizonCars<horizonTrafficSlots) {
+                    ++horizonCars;
+                    return false;
+                }
+            }
             world.remove(car.vehicle.body);
             return true;
         });
         spawnTime_=.36f;
         const unsigned population=targetPopulation(onHighway,city.urbanDensity(observer),weather.hours);
-        const float outer=onHighway?257.f:226.f;
-        const auto [lowX,lowZ]=cell(observer-V3{outer,0,outer});
-        const auto [highX,highZ]=cell(observer+V3{outer,0,outer});
         constexpr std::array<Color,7> colors{{{.82f,.83f,.84f,1},{.12f,.15f,.19f,1},{.20f,.30f,.44f,1},
             {.48f,.11f,.08f,1},{.56f,.59f,.61f,1},{.26f,.37f,.32f,1},{.60f,.53f,.43f,1}}};
-        // Sample only the local spatial index. Spawn outside the normal draw radius after the first frame.
-        for (unsigned i=0;i<(initial?16u:4u) && cars_.size()<population;++i) {
-            const unsigned serial=++spawnSerial_;
+        const auto playerNose=rf::transformVector(player.pose(1.f),{0,0,1});
+        const auto observerHeading=rf::normalized(V3{playerNose.x,0.f,playerNose.z});
+        const auto chooseSpawn=[&](unsigned serial,bool horizon) {
+            const float outer=horizon?(onHighway?410.f:289.f):(onHighway?257.f:226.f);
+            const float inner=horizon?localReach+8.f:(initial?(onHighway?43.f:38.f):161.f);
+            const auto [lowX,lowZ]=cell(observer-V3{outer,0,outer});
+            const auto [highX,highZ]=cell(observer+V3{outer,0,outer});
             const SpawnPoint* choice=nullptr;
             float best=-1.f;
             for (int x=lowX;x<=highX;++x) for (int z=lowZ;z<=highZ;++z) {
                 const auto found=graph.spawns.find({x,z});
                 if (found==graph.spawns.end()) continue;
                 for (const auto& spawn:found->second) {
-                    const float distance=rf::flatDistance(observer,spawn.position);
-                    if (distance<(initial?(onHighway?43.f:38.f):161.f) || distance>outer) continue;
-                    if (std::abs(observer.y-spawn.position.y)>12.f) continue;
+                    const auto relative=spawn.position-observer;
+                    if (std::abs(relative.y)>12.f) continue;
                     const auto travel=graph.lanes[spawn.lane].travel;
+                    if (horizon && travel!=(onHighway?Travel::Highway:Travel::Street)) continue;
+                    const float squared=relative.x*relative.x+relative.z*relative.z;
+                    if (squared<inner*inner || squared>outer*outer) continue;
+                    if (horizon && rf::dot(relative,observerHeading)<std::sqrt(squared)*.43f) continue;
                     const bool highwaySpawn=travel==Travel::Highway || travel==Travel::Ramp;
                     const float score=unit(serial*431u+spawn.lane*103u+unsigned(spawn.station)*83u)*.88f+
-                        (highwaySpawn==onHighway?.24f:0.f)+(initial?1.f-distance/outer:0.f);
+                        (highwaySpawn==onHighway?.24f:0.f)+(initial?1.f-std::sqrt(squared)/outer:0.f);
                     if (score<=best) continue;
                     const auto occupied=std::any_of(cars_.begin(),cars_.end(),[&](const auto& car) {
                         if (car.lane==spawn.lane && std::abs(car.station-spawn.station)<38.f) return true;
@@ -609,6 +624,14 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
                     if (!occupied) { choice=&spawn; best=score; }
                 }
             }
+            return choice;
+        };
+        // Share the existing vehicle cap. Reserve one spawn attempt for a
+        // distant view only when the horizon has a free slot.
+        for (unsigned i=0;i<(initial?16u:4u) && cars_.size()<population;++i) {
+            const unsigned serial=++spawnSerial_;
+            const SpawnPoint* choice=i==0u && !initial && horizonCars<horizonTrafficSlots?chooseSpawn(serial,true):nullptr;
+            if (!choice) choice=chooseSpawn(serial,false);
             if (!choice) break;
             const auto& lane=graph.lanes[choice->lane];
             const auto model=modelFor(serial*1291u+choice->lane*9871u);

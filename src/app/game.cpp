@@ -2,6 +2,7 @@
 #include "city_preload.hpp"
 #include "display.hpp"
 
+#include <algorithm>
 #include <iostream>
 
 namespace relay::app {
@@ -62,6 +63,7 @@ void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
     setGraphics();
 }
 void Game::setGraphics() {
+    menu_.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,menu_.graphics.renderer.viewDistance);
     menu_.preset=matchGraphicsPreset(menu_.graphics,menu_.graphicsTier);
     auto settings=menu_.graphics.renderer;
     adaptiveTemporalScale_=interactiveTuning_ && menu_.preset==GraphicsPreset::Max &&

@@ -54,6 +54,7 @@ public:
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt);
     void finishTick(jsd::PhysicsWorld&);
     std::span<const TrafficCar> cars() const { return cars_; }
+    float tailVisibilityReach() const { return tailVisibilityReach_; }
     TrafficCar* find(jsd::Body);
     std::vector<TrafficHorn> takeHorns();
 private:
@@ -61,5 +62,6 @@ private:
     std::vector<TrafficCar> cars_;
     unsigned spawnSerial_{};
     float spawnTime_{},planTime_{};
+    float tailVisibilityReach_=309.f;
 };
 }

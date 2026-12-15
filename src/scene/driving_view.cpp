@@ -339,8 +339,11 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float npcHeadlights=smooth(.12f,.58f,lighting.beamPower);
     const float tailNight=1.f-smooth(-.13f,.065f,weather.sunDirection().y);
     constexpr float racerBodyReach=168.f,trafficBodyReach=154.f;
-    constexpr float racerTailReach=330.f,trafficTailReach=252.f;
+    constexpr float racerTailReach=470.f;
+    const float trafficTailReach=race.trafficTailVisibilityReach();
     constexpr float racerHeadReach=428.f,trafficHeadReach=338.f;
+    const bool nightOptics=tailNight>.008f || npcHeadlights>.04f;
+    const float npcTailLampGain=rf::mix(1.f,1.56f,tailNight);
     constexpr unsigned farDetail=vehicleMeshLods-1u;
     const float reflectionReach=rf::mix(62.f,103.f,lighting.rearRoadFilm);
     const unsigned reflectionBudget=std::array{1u,2u,3u,4u}[options_.localLights];
@@ -354,7 +357,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             (vehicle.damage.missing(CrashPart::LeftTaillight) && vehicle.damage.missing(CrashPart::RightTaillight))) return;
         const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
             smooth(.06f,.88f,vehicle.brake),npcHeadlights,visibility};
-        addNpcRearGlow(rear,camera.position,tailNight,reach);
+        addNpcRearGlow(rear,viewBounds,pixelsAtOneMetre,tailNight,reach);
         if (lighting.rearRoadFilm<=0.f || distance>=reflectionReach) return;
         const auto area=rf::transformPoint(pose,{0.f,-.62f,-6.5f});
         if (!viewBounds.sees(area,{5.5f,3.8f,12.f},reflectionReach+12.f)) return;
@@ -377,7 +380,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const V3 center=rf::transformPoint(pose,{});
         const V3 delta=center-camera.position;
         const float squared=rf::dot(delta,delta);
-        const float reach=i && (tailNight>0.f || npcHeadlights>.04f)?racerHeadReach:racerBodyReach;
+        const float reach=i && nightOptics?std::max(racerHeadReach,racerTailReach):racerBodyReach;
         if (squared>reach*reach) continue;
         const float distance=std::sqrt(squared);
         if (i && squared>15.f*15.f &&
@@ -400,7 +403,10 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             vehicle.spoilerDeployment,i!=0u || !bumperOnly || filmCamera};
         const auto id=(1ull<<46)+i*256u;
         look.indicators=distance<108.f?race.litIndicators(i):0u;
-        if (i) look.headlampGain=trafficHeadlampGain;
+        if (i) {
+            look.headlampGain=trafficHeadlampGain;
+            look.tailLampGain=npcTailLampGain;
+        }
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
         drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,headlight,
             lighting.night,racerHeadReach,i==0u);
@@ -423,7 +429,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const auto pose=vehicle.pose(alpha);
         const auto center=rf::transformPoint(pose,{});
         const float distance=rf::distance(center,camera.position);
-        const float reach=(tailNight>0.f || npcHeadlights>.04f)?trafficHeadReach:trafficBodyReach;
+        const float reach=nightOptics?std::max(trafficHeadReach,trafficTailReach):trafficBodyReach;
         if (distance>reach) continue;
         const unsigned index=fieldSize+traffic.id;
         const float lightFade=smooth(0.f,.7f,traffic.lightFadeSeconds);
@@ -445,6 +451,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             vehicle.bodyWetness,vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment};
         look.headlampGain=trafficHeadlampGain*lightFade;
+        look.tailLampGain=npcTailLampGain*lightFade;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
         if (traffic.turnSignal &&
             std::fmod(weather.seconds*1.35+double(traffic.id%7u)*.061,1.)<.48)

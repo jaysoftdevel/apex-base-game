@@ -10,6 +10,7 @@ namespace gfx = rf::gfx;
 
 // The four IDs are shared with older preferences. The gaps belonged to retired presets.
 enum class GraphicsPreset { Minimal=0, Performance=1, High=3, Max=4, Custom=8 };
+inline constexpr float cityMinimumViewDistance=1000.f;
 inline constexpr std::array graphicsPresets{
     GraphicsPreset::Minimal,GraphicsPreset::Performance,GraphicsPreset::High,GraphicsPreset::Max
 };

@@ -202,6 +202,7 @@ public:
     const RoadsideSign* roadsideProp(unsigned appearance) const;
     jsd::BodyState roadsideState(const RoadsideSign&,float alpha) const;
     std::span<const TrafficCar> traffic() const { return traffic_.cars(); }
+    float trafficTailVisibilityReach() const { return traffic_.tailVisibilityReach(); }
     std::vector<TrafficHorn> takeTrafficHorns() { return traffic_.takeHorns(); }
 
     Track track;
