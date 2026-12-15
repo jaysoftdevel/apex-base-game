@@ -12,6 +12,7 @@ from git_publish import MODULES, config, guard_worktree, head, read, write
 
 BASE = Path(__file__).resolve().parents[1]
 HEADS = "refs/heads/"
+DEFAULT_PUSH_BRANCH = "main"
 
 
 @dataclass
@@ -150,14 +151,9 @@ class Push:
 
 
 def push_target(repo, branch):
-    if repo.pin:
-        return "origin", HEADS + branch
-    if not repo.branch:
+    if not repo.pin and not repo.branch:
         raise RuntimeError(f"{repo.name}: the collector needs a branch for push, or use push-submodules")
-    upstream, ref = pull_target(repo)
-    remote = (config(repo.path, f"branch.{repo.branch}.pushRemote")
-              or config(repo.path, "remote.pushDefault") or upstream)
-    return remote, ref if remote == upstream else HEADS + repo.branch
+    return "origin", HEADS + (branch if repo.pin else DEFAULT_PUSH_BRANCH)
 
 
 def push_url(repo, remote):
@@ -178,15 +174,12 @@ def remote_tip(repo, url, ref):
 
 def prepare_push(repo, branch):
     remote, ref = push_target(repo, branch)
-    if remote == ".":
-        raise RuntimeError(f"{repo.name}: configure a push remote outside this repository")
     check_target(repo, remote, ref, push=True)
     url = push_url(repo, remote)
-    print(f"Fetching {repo.name} from {remote}", flush=True)
-    write(repo.path, "fetch", "--no-recurse-submodules", "--", remote)
+    print(f"Checking {repo.name} at {remote}:{ref[len(HEADS):]}", flush=True)
     tip = remote_tip(repo, url, ref)
     if tip:
-        # A single-branch fetch or a separate push URL can omit the target ref.
+        # Fetch the destination directly so a stale single-branch refspec cannot block it.
         tip = fetch_tip(repo, url, ref)
         if not ancestor(repo, tip, repo.revision):
             if read(repo.path, "rev-parse", "--is-shallow-repository") == "true":
@@ -410,7 +403,8 @@ def main():
     push = subcommands.add_parser("push", help="fetch, push and verify the submodules and collector")
     push_submodules = subcommands.add_parser("push-submodules", help="fetch, push and verify only submodules")
     for command in (push, push_submodules):
-        command.add_argument("--branch", default="man", help="submodule destination on origin (default: man)")
+        command.add_argument("--branch", default=DEFAULT_PUSH_BRANCH,
+                             help=f"submodule destination on origin (default: {DEFAULT_PUSH_BRANCH})")
         command.add_argument("--dry-run", action="store_true", help="fetch and check all destinations without pushing")
     publish = subcommands.add_parser("publish-baseline", help="check or replace the six origin main branches")
     publish.add_argument("--apply", action="store_true", help="force-push main after checking each remote branch")

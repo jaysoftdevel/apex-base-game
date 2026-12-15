@@ -10,7 +10,7 @@ Run the collector's `git-all.sh` on Linux or `git-all.bat` on Windows. Both take
 | Push submodules only | `.\git-all.bat push-submodules` | `./git-all.sh push-submodules` |
 | Open all repositories in Git Cola | `.\git-all.bat cola` | `./git-all.sh cola` |
 
-Use `--branch main` with either push command to publish submodules to `origin/main`, the branch configured in the Apex repository manifest. The push default is the literal branch `origin/man`, which Git creates if it is missing. The collector uses its configured push destination.
+Both push commands default to `origin/main` for every submodule. The collector also pushes to `origin/main` regardless of its local branch or upstream settings. Use `--branch` to select a different submodule destination explicitly.
 
 ## Commit and push
 
