@@ -57,6 +57,10 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         if (choice.row>=0) act(choice);
         return {};
     }
+    if (race_ && screen_==Screen::Race) {
+        airTrafficTime_+=double(std::max(0.f,dt));
+        race_->setAirTrafficClock(airTrafficTime_,airTrafficSeed_);
+    }
     screenshotToastTime_=std::max(0.f,screenshotToastTime_-dt);
     radioToastTime_=std::max(0.f,radioToastTime_-dt);
     if (screen_==Screen::Race && mapOpen_) {
@@ -67,9 +71,10 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         const auto position=vehicle.state.position;
         ui_.setUnits(menu_.units);
         const auto heading=rf::transformVector(vehicle.pose(1.f),{0,0,1});
+        const auto airTraffic=race_->airTraffic();
         const auto target=ui_.worldMap(layout_,position,heading,race_->freeDrive()?std::nullopt:std::optional(race_->track.venue()),
             directions,input.ui,mapFocus_,mapView_,scene_.cityArt(),careerCarRating(vehicle.model,activeTune_).raceClass,
-            menu_.careerMode?&career_:nullptr);
+            menu_.careerMode?&career_:nullptr,airTraffic.planes());
         if (directions) {
             if (target.clear) directions->clear();
             else if (target.waypoint && !target.fastTravel && routeAvailable(*target.waypoint))

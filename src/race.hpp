@@ -1,5 +1,6 @@
 #pragma once
 
+#include "airport/air_traffic.hpp"
 #include "career.hpp"
 #include "racing_line.hpp"
 #include "parked_traffic.hpp"
@@ -171,6 +172,9 @@ public:
     void addPromenade(const PromenadeGround&);
     void addCityScenery(const WorldArt&);
     float airportGateLift(unsigned index,float alpha) const;
+    void setAirTrafficClock(double seconds,unsigned seed) { airportClock_=seconds; airportSeed_=seed; }
+    double airTrafficClock() const { return airportClock_>=0.?airportClock_:weather().seconds; }
+    airport::AirTrafficFrame airTraffic() const { return airport::airTraffic(airTrafficClock(),airportSeed_); }
     const ParkedTraffic& parkedTraffic() const { return parking_; }
     Order order() const;
     RivalIntervals rivalIntervals(const Order&) const;
@@ -244,7 +248,9 @@ private:
         jsd::Body body{};
         float previousLift{},lift{},hold{};
     };
-    std::array<AirportGate,2> airportGates_;
+    std::array<AirportGate,airport::entryBarrierCount> airportGates_;
+    double airportClock_=-1.;
+    unsigned airportSeed_=0x5ca7u;
     std::vector<RaceImpact> impacts_;
     std::vector<RoadsideImpact> roadsideImpacts_;
     std::vector<Debris> debris_;

@@ -199,6 +199,8 @@ private:
     bool benchmarkSync_{};
     jsd::FixedStep step_{1./120.,16};
     WorldWeather weather_{std::random_device{}()};
+    double airTrafficTime_{};
+    unsigned airTrafficSeed_=std::random_device{}();
     Screen screen_=Screen::Title, subReturn_=Screen::Title, garageReturn_=Screen::Title;
     CameraView view_=CameraView::Chase;
     CarClass activeModel_=productionCar;

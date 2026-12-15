@@ -1,5 +1,6 @@
 #pragma once
 
+#include "airport/air_traffic.hpp"
 #include "race.hpp"
 #include "career_workshops.hpp"
 
@@ -85,6 +86,7 @@ struct MapChoice {
     bool clear{};
 };
 struct MapView {
+    static constexpr unsigned categoryCount=4,areaCount=3;
     static constexpr float left=48.f,top=124.f,width=768.f,height=522.f;
     static bool contains(float x,float y,float inset=0.f) {
         return x>=left+inset && x<left+width-inset && y>=top+inset && y<top+height-inset;
@@ -92,6 +94,9 @@ struct MapView {
     V3 center{};
     float zoom=1.f;
     int listOffset{};
+    unsigned category{},area{};
+    std::optional<V3> distanceOrigin;
+    std::vector<float> distances;
     bool ready{};
 };
 
@@ -132,7 +137,8 @@ public:
     void setUnits(UnitSystem units) { units_=units; }
     void setCompactDrivingHud(bool value) { compactDrivingHud_=value; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
-                      const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr);
+                      const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr,
+                      std::span<const airport::Aircraft> flights={});
     void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,CareerCarRating,std::string_view message={},
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
                  float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);

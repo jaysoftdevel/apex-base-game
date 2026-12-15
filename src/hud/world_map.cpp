@@ -11,7 +11,7 @@ using namespace hud_detail;
 
 MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std::optional<Venue> activeRoute,
                               const Navigation* navigation,const UiInput& input,int& focus,MapView& view,
-                              const WorldArt& art,unsigned carClass,const Career* career) {
+                              const WorldArt& art,unsigned carClass,const Career* career,std::span<const airport::Aircraft> flights) {
     header("GLASSPORT","City map");
     const unsigned driverLevel=career?career->level():careerMaximumLevel;
     constexpr Rect outline{MapView::left,MapView::top,MapView::width,MapView::height};
@@ -23,7 +23,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     for (int row=0;row<18;++row) {
         const float p=float(row)/17.f;
         renderer_.rect(outline.x+8.f,outline.y+9.f+float(row)*28.f,outline.w-16.f,28.2f,
-            {rf::mix(.056f,.032f,p),rf::mix(.089f,.058f,p),rf::mix(.088f,.063f,p),1});
+            {rf::mix(.062f,.044f,p),rf::mix(.099f,.074f,p),rf::mix(.103f,.085f,p),1});
     }
 
     const auto& city=cityLayout();
@@ -156,15 +156,16 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
     for (const auto& way:airport::taxiways) fill(way.corners(),{.35f,.48f,.48f,.88f});
     for (const auto& apron:airport::aprons) fill(apron.corners(),{.25f,.39f,.42f,.90f});
-    for (const auto& building:{airport::terminalA,airport::terminalB,airport::parking,airport::cargoHall})
+    for (const auto& building:{airport::terminalA,airport::terminalB,airport::cargoHall})
         fill(building.corners(),{.43f,.65f,.71f,.96f});
+    for (const auto& garage:airport::garages) fill(garage.building.corners(),{.43f,.65f,.71f,.96f});
 
     const auto& river=city.river();
     for (std::size_t i=1;i<river.size();++i) {
         fill({city.riverBank(i-1,-1.f),city.riverBank(i,-1.f),city.riverBank(i,1.f),city.riverBank(i-1,1.f)},mapWater);
     }
     for (std::size_t i=1;i<river.size();++i) for (float side:{-1.f,1.f})
-        line(city.riverBank(i-1,side),city.riverBank(i,side),{.29f,.62f,.76f,.42f},1.07f);
+        line(city.riverBank(i-1,side),city.riverBank(i,side),mapShore,1.07f);
     std::vector<V3> bank;
     for (const auto p:city.lake()) bank.push_back(project(p));
     fillRegion(bank,mapWater);
@@ -248,58 +249,97 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
     traceHighways(city.highway(),scale,locate(outline.x,outline.y+outline.h),
         locate(outline.x+outline.w,outline.y),fill);
-    const auto selected=activeRoute.value_or(world.district(position));
     const auto& places=world.waypoints();
     const auto target=navigation?navigation->target():std::optional<Waypoint>{};
-    const auto eventVisible=[&](Venue venue) { return activeRoute==venue || raceUnlocked(venue,carClass,driverLevel); };
     const auto waypointVisible=[&](const Waypoint& place) {
         return (activeRoute && place.event==activeRoute) || mapWaypointVisible(place,carClass,driverLevel);
     };
     const Waypoint* mapTarget=target && waypointVisible(*target)?&*target:nullptr;
-    const auto selectedPlace=[&](const Waypoint& place) {
-        return mapTarget && samePlace(place,*mapTarget);
-    };
-    constexpr float listX=847.f,listY=171.f,listWidth=372.f,rowStep=26.6f,rowHeight=25.f;
-    const int count=int(places.size());
+    const auto selectedPlace=[&](const Waypoint& place) { return mapTarget && samePlace(place,*mapTarget); };
+    constexpr float listX=847.f,listY=244.f,listWidth=372.f,rowStep=32.f,rowHeight=30.f;
+    constexpr int visible=8;
+    const int count=static_cast<int>(places.size());
     const auto safehouse=std::ranges::find_if(places,[](const Waypoint& place) {
         return place.facility==Facility::Safehouse;
     });
-    const int homeIndex=int(safehouse-places.begin());
-    const int pinnedRows=homeIndex<count?1:0;
+    auto filtersChanged=false;
+    const auto setFilter=[&](unsigned& value,unsigned next) {
+        if (next==value) return;
+        value=next;
+        filtersChanged=true;
+    };
+    const auto cycle=[](unsigned first,int delta,unsigned count) {
+        return unsigned((int(first)+delta+int(count))%int(count));
+    };
+    if (input.tab) setFilter(view.category,cycle(view.category,input.tab,MapView::categoryCount));
+    if (input.adjust) setFilter(view.area,cycle(view.area,input.adjust,MapView::areaCount));
+    const auto filterButton=[&](float x,float y,float width,std::string_view text,Color tint,bool selected) {
+        const bool over=pointsAt(input,x,y,width,23.f);
+        renderer_.roundedRect(x,y,width,23.f,5.f,
+            over?Color{.115f,.192f,.236f,1}:selected?Color{.095f,.156f,.196f,1}:Color{.036f,.065f,.092f,1});
+        if (selected) renderer_.rect(x+7.f,y+21.f,width-14.f,1.3f,tint);
+        label(text,x+(width-measure(text,11.f,Regular))*.5f,y+4.4f,11.f,selected?tint:muted);
+        return input.click && over;
+    };
+    constexpr std::array categories{"All","Races","Services","Landmarks"};
+    constexpr std::array categoryColors{Color{.87f,.95f,1.f,1},eventMapColor,serviceMapColor,landmarkMapColor};
+    constexpr std::array areas{"All areas","City","Outskirts"};
+    const auto categoryX=[&](unsigned index) { return listX+94.f*float(index); };
+    const auto areaX=[&](unsigned index) { return listX+76.f*float(index); };
+    if (input.click) {
+        for (unsigned i=0;i<categories.size();++i)
+            if (pointsAt(input,categoryX(i),164.f,90.f,23.f)) setFilter(view.category,i);
+        for (unsigned i=0;i<areas.size();++i)
+            if (pointsAt(input,areaX(i),194.f,72.f,23.f)) setFilter(view.area,i);
+    }
+    for (unsigned i=0;i<categories.size();++i)
+        filterButton(categoryX(i),164.f,90.f,categories[i],categoryColors[i],view.category==i);
+    for (unsigned i=0;i<areas.size();++i)
+        filterButton(areaX(i),194.f,72.f,areas[i],{.78f,.91f,.99f,1},view.area==i);
+    const bool goHome=navigation && safehouse!=places.end() &&
+        filterButton(1119.f,194.f,100.f,"Safehouse",serviceMapColor,selectedPlace(*safehouse));
+    if (filtersChanged) view.listOffset=0;
+
+    if (!view.distanceOrigin || rf::distance(*view.distanceOrigin,position)>.25f || view.distances.size()!=places.size()) {
+        view.distanceOrigin=position;
+        view.distances=routeDistances(city,position,places);
+    }
     const auto listed=[&](int index) {
         const auto& place=places[index];
-        return place.facility==Facility::Safehouse?index==homeIndex:waypointVisible(place);
+        if (!waypointVisible(place)) return false;
+        const unsigned category=place.event?1u:place.destination?3u:2u;
+        if (view.category && view.category!=category) return false;
+        if (!view.area) return true;
+        const bool downtown=city.insideBeltway(place.position);
+        return view.area==1u?downtown:!downtown;
     };
     std::vector<int> placeIndices;
-    placeIndices.reserve(places.size()+1);
-    if (pinnedRows) placeIndices.push_back(homeIndex);
-    for (int i=0;i<count;++i) if (i!=homeIndex && listed(i)) placeIndices.push_back(i);
-    if (target) placeIndices.push_back(count);
-    const int rows=int(placeIndices.size());
-    auto current=std::ranges::find(placeIndices,focus);
-    if (current==placeIndices.end()) {
-        current=focus<0?placeIndices.begin():
-            std::lower_bound(placeIndices.begin()+pinnedRows,placeIndices.end(),focus);
-    }
-    int focusedRow=std::min(int(current-placeIndices.begin()),rows-1);
-    constexpr int visible=12;
+    placeIndices.reserve(places.size());
+    for (int i=0;i<count;++i) if (listed(i)) placeIndices.push_back(i);
+    std::ranges::sort(placeIndices,[&](int a,int b) {
+        if (view.distances[a]!=view.distances[b]) return view.distances[a]<view.distances[b];
+        return a<b;
+    });
+    const int rows=static_cast<int>(placeIndices.size());
     const int maxOffset=std::max(0,rows-visible);
-    if (rows>0 && input.navigate) focusedRow=(focusedRow+input.navigate+rows)%rows;
     view.listOffset=std::clamp(view.listOffset,0,maxOffset);
+    const auto current=std::ranges::find(placeIndices,focus);
+    int focusedRow=current==placeIndices.end()?view.listOffset:static_cast<int>(current-placeIndices.begin());
     const bool scrolling=rows>0 && input.zoomAtCursor && input.mapZoom && pointsAt(input,listX,listY,listWidth,rowStep*visible);
     if (scrolling) {
         view.listOffset=std::clamp(view.listOffset-input.mapZoom,0,maxOffset);
-        if (focusedRow>=pinnedRows)
-            focusedRow=std::clamp(focusedRow,view.listOffset+pinnedRows,std::min(rows-1,view.listOffset+visible-1));
-    } else if (focusedRow>=pinnedRows && (focusedRow<view.listOffset+pinnedRows || focusedRow>=view.listOffset+visible)) {
-        view.listOffset=std::clamp(focusedRow-visible/2,0,maxOffset);
+        focusedRow=std::clamp(focusedRow,view.listOffset,std::min(rows-1,view.listOffset+visible-1));
+    } else if (rows>0) {
+        if (input.navigate) focusedRow=(focusedRow+input.navigate+rows)%rows;
+        if (focusedRow<view.listOffset || focusedRow>=view.listOffset+visible)
+            view.listOffset=std::clamp(focusedRow-visible/2,0,maxOffset);
     }
     const int shown=std::min(rows-view.listOffset,visible);
-    const auto rowAt=[&](int slot) { return slot<pinnedRows?slot:slot+view.listOffset; };
+    const auto rowAt=[&](int slot) { return slot+view.listOffset; };
     if (input.moved || input.click) for (int slot=0;slot<shown;++slot) {
         if (pointsAt(input,listX,listY+rowStep*slot,listWidth,rowHeight)) focusedRow=rowAt(slot);
     }
-    focus=focusedRow>=0?placeIndices[focusedRow]:-1;
+    focus=rows>0?placeIndices[focusedRow]:-1;
     const auto styleColor=[](Color color,float opacity) {
         color.a=opacity;
         return color;
@@ -315,19 +355,15 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         line(previous,course.at(course.length()).position,color,weight);
     };
     const auto inspectedEvent=focus>=0 && focus<count?places[focus].event:std::optional<Venue>{};
-    for (const auto& event:world.events()) {
-        if (!eventVisible(event.venue) || event.venue==selected || event.venue==inspectedEvent) continue;
-        trace(world.track(event.venue),styleColor(trackInfo(event.venue).accent,.19f),1.16f);
-    }
     const auto raceRoute=[&](Venue venue,bool active) {
         const auto& course=world.track(venue);
         const auto color=trackInfo(venue).accent;
         trace(course,styleColor(color,active?.12f:.08f),7.6f);
         trace(course,styleColor(color,active?.83f:.53f),active?2.15f:1.7f);
     };
-    if (inspectedEvent && *inspectedEvent!=selected) raceRoute(*inspectedEvent,true);
-    if (eventVisible(selected)) raceRoute(selected,!target || activeRoute.has_value());
-    if (target && (target->ramp || waypointVisible(*target))) {
+    if (inspectedEvent && inspectedEvent!=activeRoute) raceRoute(*inspectedEvent,false);
+    if (activeRoute) raceRoute(*activeRoute,true);
+    if (navigation && target && (target->ramp || waypointVisible(*target))) {
         const auto path=navigation->path();
         constexpr std::pair<float,float> routeStrokes[]={{11.f,.16f},{7.1f,.32f},{3.f,.99f}};
         for (const auto& [width,opacity]:routeStrokes) {
@@ -415,6 +451,26 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         const auto marker=project(mapTarget->position);
         if (MapView::contains(marker.x,marker.z,22.f)) placeBadge(renderer_,marker,placeSign(*mapTarget),1.f,false,true);
     }
+    constexpr Color airContact{.56f,.92f,.97f,.96f};
+    std::array<V3,12> airLabels{};
+    unsigned contacts=0;
+    for (const auto& flight:flights) {
+        if (!flight.airborne()) continue;
+        const auto screen=project(flight.position);
+        if (!MapView::contains(screen.x,screen.z,19.f)) continue;
+        const auto direction=project(flight.position+flight.heading)-screen;
+        airRadarIcon(renderer_,screen,direction,7.3f,airContact);
+        const float width=measure(flight.callsign(),10.f,Mono)+7.f;
+        V3 tag{screen.x-width*.5f,0,screen.z+9.5f};
+        if (!MapView::contains(tag.x,tag.z,13.f) || !MapView::contains(tag.x+width,tag.z,13.f)) continue;
+        if (std::ranges::any_of(std::span(airLabels).first(contacts),[&](V3 used) {
+                return std::abs(used.x-tag.x)<width && std::abs(used.z-tag.z)<13.f;
+            })) continue;
+        if (contacts>=airLabels.size()) break;
+        airLabels[contacts++]=tag;
+        renderer_.roundedRect(tag.x,tag.z,width,13.f,2.7f,{.025f,.055f,.077f,.87f});
+        label(flight.callsign(),tag.x+3.5f,tag.z+.15f,10.f,airContact,Mono);
+    }
     const V3 car=project(position);
 
     const float x=rf::clamp(car.x,outline.x+22.f,outline.x+outline.w-22.f);
@@ -459,54 +515,70 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         if (!street.rampDirection) {
             const auto name=upper(street.name);
             const float w=measure(name,11,Mono)+21.f;
-            renderer_.roundedRect(790.f-w,599.f,w,27.f,6.f,{.026f,.063f,.114f,.94f});
-            right(name,780,606,11,muted,Mono);
+            renderer_.roundedRect(790.f-w,570.f,w,27.f,6.f,{.026f,.063f,.114f,.94f});
+            right(name,780,577,11,muted,Mono);
         }
     }
 
     label("Destinations",850,135,21,white,Display);
     const auto eligibility="CAR CLASS "+std::to_string(carClass)+(career?"  /  DRIVER LEVEL "+std::to_string(driverLevel):"");
-    right(eligibility,1216,142,10.5f,routeColor,Mono);
-    renderer_.rect(164.f,615.f,16.f,10.f,metropolitanMapColor);
-    label("METROPOLITAN AREA",187.f,612.f,11,muted,Mono);
-    if (!art.mapRecreation.empty()) {
-        renderer_.rect(327.f,615.f,16.f,10.f,mapPark);
-        label("PARKS",350.f,612.f,11,muted,Mono);
+    right(eligibility,1219,142,10.5f,routeColor,Mono);
+    label("DESTINATION",855.f,225.f,10.5f,muted,Mono);
+    right("ROAD DISTANCE",1210.f,225.f,10.5f,muted,Mono);
+
+    renderer_.roundedRect(155.f,604.f,630.f,26.f,5.f,{.026f,.049f,.077f,.98f});
+    const auto legend=[&](float x,std::string_view text,Color color,bool line) {
+        if (line) renderer_.line(x,617.f,x+17.f,617.f,color,2.4f);
+        else renderer_.rect(x,613.f,15.f,8.f,color);
+        label(text,x+22.f,610.f,10.2f,muted,Mono);
+    };
+    legend(168.f,"BELTWAY",beltwayMapColor,true);
+    legend(272.f,"MOTORWAY",crossTownMapColor,true);
+    legend(380.f,"STREET",streetColor(StreetKind::Avenue),true);
+    legend(476.f,"WATER",mapWater,false);
+    legend(570.f,"PARK",mapPark,false);
+    legend(663.f,"ROUTE",routeColor,true);
+
+    if (target) {
+        const bool clearHit=pointsAt(input,847.f,503.f,95.f,19.f);
+        label("Clear route",854.f,506.f,11.f,clearHit?white:routeColor,Regular);
+        action.clear|=input.click && clearHit;
     }
-    renderer_.line(662.f,620.f,684.f,620.f,beltwayMapColor,3.0f);
-    label("BELTWAY",691.f,612.f,11,beltwayMapColor,Mono);
-    if (!activeRoute && rows>visible) right("SCROLL FOR MORE",1217,504,10.5f,muted,Mono);
-    if (activeRoute) right("RACE IN PROGRESS",1217,504,10.5f,trackInfo(*activeRoute).accent,Mono);
+    if (activeRoute) right("RACE IN PROGRESS",1217.f,506.f,10.5f,trackInfo(*activeRoute).accent,Mono);
+    else if (rows>visible) right(std::to_string(view.listOffset+1)+"-"+std::to_string(view.listOffset+shown)+" / "+
+        std::to_string(rows),1217.f,506.f,10.5f,muted,Mono);
+    if (rows==0) label("No destinations match these filters",857.f,259.f,13.f,muted);
     for (int slot=0;slot<shown;++slot) {
         const int index=placeIndices[rowAt(slot)];
         const bool focused=index==focus;
         const float top=listY+slot*rowStep;
         renderer_.roundedRect(listX,top,listWidth,rowHeight,5.f,
-            focused?Color{.088f,.162f,.224f,1}:Color{.026f,.047f,.075f,1});
+            focused?Color{.084f,.150f,.190f,1}:Color{.027f,.049f,.073f,1});
         const bool pressed=(input.accept && focused) || (input.click && pointsAt(input,listX,top,listWidth,rowHeight));
-        if (index==count) {
-            label("Clear waypoint",listX+36.f,top+4.f,14.1f,focused?white:muted);
-            action.clear|=pressed;
-            continue;
-        }
         const auto& place=places[index];
         const auto sign=placeSign(place);
         const bool active=selectedPlace(place) || (activeRoute && place.event==activeRoute);
         if (focused || active) renderer_.rect(listX+1.f,top+4.f,2.3f,rowHeight-8.f,sign.color);
-        placeIcon(renderer_,sign.icon,listX+18.f,top+12.5f,.79f,sign.color);
-        label(place.name,listX+36.f,top+4.f,14.1f,focused || active?white:muted);
-        right(active?(activeRoute?"ACTIVE":"ROUTE SET"):upper(sign.type),1210.f,top+7.f,9.5f,
-            focused || active?sign.color:faint,Mono);
+        placeIcon(renderer_,sign.icon,listX+18.f,top+14.5f,.79f,sign.color);
+        const float size=std::min(13.7f,13.7f*236.f/std::max(1.f,measure(place.name,13.7f,Regular)));
+        label(place.name,listX+36.f,top+2.f,size,focused || active?white:muted);
+        label(upper(sign.type),listX+36.f,top+16.5f,9.3f,sign.color,Mono);
+        const float distance=view.distances[index];
+        const auto distanceLabel=std::isfinite(distance)?routeDistance(distance,units_):"NO ROUTE";
+        right(distanceLabel,1210.f,top+9.f,11.5f,focused || active?white:muted,Mono);
         if (navigation && pressed) action.waypoint=place;
     }
-
+    if (goHome) {
+        action.waypoint=*safehouse;
+        focus=static_cast<int>(safehouse-places.begin());
+    }
     constexpr Rect travel{858.f,602.f,350.f,28.f};
     const Waypoint* confirmed=action.waypoint?&*action.waypoint:mapTarget;
     const bool overTravel=navigation && confirmed && confirmed->event && pointsAt(input,travel.x,travel.y,travel.w,travel.h);
     const bool streetInspect=mapTarget && !mapTarget->event && !mapTarget->garage && !mapTarget->fuel &&
         !mapTarget->destination && overMap && nearest==pins.end();
-    const Waypoint* detail=overTravel?confirmed:mapTarget;
-    if (!overTravel && !streetInspect && focus>=0 && focus<count) detail=&places[focus];
+    const Waypoint* detail=overTravel || goHome?confirmed:mapTarget;
+    if (!overTravel && !goHome && !streetInspect && focus>=0 && focus<count) detail=&places[focus];
     if (!detail && !placeIndices.empty() && placeIndices.front()<count) detail=&places[placeIndices.front()];
     if (detail) {
         const auto sign=placeSign(*detail);
@@ -523,7 +595,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         if (detail->event) {
             if (selectedPlace(*detail) && navigation->unavailable())
                 right("NO ROAD ROUTE",1206,544,11,routeColor,Mono);
-            else right(trackDistance(world.track(*detail->event).length(),units_),1206,544,11,sign.color,Mono);
+            else right("COURSE "+trackDistance(world.track(*detail->event).length(),units_),1206,544,10.3f,sign.color,Mono);
             right(eventEntryLabel(*detail->event,career!=nullptr),1207,554,9.2f,
                 raceUnlocked(*detail->event,carClass,driverLevel)?sign.color:warning,Mono);
         } else if (selectedPlace(*detail)) {
@@ -559,8 +631,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             if (input.fastTravel || (input.click && overTravel)) action.fastTravel=detail->event;
         }
     }
-    footer(navigation?"ENTER / A  ROUTE    WHEEL / +/-  ZOOM    MIDDLE DRAG  PAN    HOME  CENTER    M / ESC / B  CLOSE":
-        "WHEEL / +/-  ZOOM    MIDDLE DRAG  PAN    HOME  CENTER    M / ESC / B  CLOSE");
+    footer(navigation?"ENTER / A  ROUTE    TAB  TYPE    LEFT / RIGHT  AREA    WHEEL  ZOOM / SCROLL    MIDDLE DRAG  PAN    ESC / B  CLOSE":
+        "TAB  TYPE    LEFT / RIGHT  AREA    WHEEL  ZOOM / SCROLL    MIDDLE DRAG  PAN    ESC / B  CLOSE");
     return action;
 }
 

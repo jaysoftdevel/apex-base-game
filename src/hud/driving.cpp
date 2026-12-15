@@ -542,6 +542,35 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             rivalMarker(i,false);
     if (rivals.ahead) rivalMarker(rivals.ahead->racer,true);
     if (rivals.behind) rivalMarker(rivals.behind->racer,true);
+    const auto trafficSky=race.airTraffic();
+    std::array<const airport::Aircraft*,2> contacts{};
+    std::array<float,2> distances{1900.f,1900.f};
+    for (const auto& flight:trafficSky.planes()) {
+        if (!flight.airborne()) continue;
+        const float distance=rf::flatDistance(center,flight.position);
+        const auto farthest=std::ranges::max_element(distances);
+        if (distance>=*farthest) continue;
+        contacts[std::size_t(farthest-distances.begin())]=&flight;
+        *farthest=distance;
+    }
+    const V3 radarOrigin{mx,0,my};
+    V3 previousLabel{-1000,0,-1000};
+    for (const auto* flight:contacts) {
+        if (!flight) continue;
+        const auto actual=plot(flight->position);
+        const auto offset=actual-radarOrigin;
+        const float distance=rf::length(offset);
+        const float rim=mr-23.f;
+        const V3 screen=radarOrigin+offset*(std::min(1.f,rim/std::max(.01f,distance)));
+        if (rf::flatDistance(screen,previousLabel)<23.f) continue;
+        previousLabel=screen;
+        const Color contact{.57f,.93f,1.f,distance>rim?.71f:1.f};
+        airRadarIcon(renderer_,screen,plot(flight->position+flight->heading)-actual,6.f,contact);
+        const float width=measure(flight->callsign(),9.f,Mono)+6.f;
+        renderer_.roundedRect(screen.x-width*.5f,screen.z+7.f,width,12.f,2.5f,{.02f,.06f,.084f,.89f});
+        label(flight->callsign(),screen.x-width*.5f+3.f,screen.z+7.13f,9.f,contact,Mono);
+    }
+
     const V3 marker=plot(playerPosition);
     const V3 d=marker-V3{mx,0,my};
     const V3 inside=V3{mx,0,my}+d*(std::min(1.f,(mr-11.f)/std::max(.01f,rf::length(d))));

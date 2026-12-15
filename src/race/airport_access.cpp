@@ -25,13 +25,14 @@ void Race::updateAirportGates(float dt) {
     if (airportGates_.front().body.value==jsd::Body{}.value) return;
     const auto barriers=airport::entryBarriers();
     const auto& player=racers.front().vehicle;
-    constexpr float activeRange=460.f;
-    if (rf::flatDistance(player.state.position,barriers.front().hinge)>activeRange &&
-        std::ranges::all_of(airportGates_,[](const auto& gate) { return gate.lift==0.f && gate.hold==0.f; }))
-        return;
+    constexpr float activeRange=490.f;
     for (unsigned index=0;index<barriers.size();++index) {
         const auto& arm=barriers[index];
         auto& gate=airportGates_[index];
+        if (gate.lift==0.f && gate.hold==0.f && rf::flatDistance(player.state.position,arm.hinge)>activeRange) {
+            gate.previousLift=0.f;
+            continue;
+        }
         const auto approaching=[&](const Vehicle& vehicle) {
             return arm.requestsAccess(vehicle.state.position,
                 std::abs(vehicle.longitudinalSpeed()),gate.lift);

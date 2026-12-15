@@ -110,8 +110,8 @@ Color mapRoad(StreetKind kind) {
 }
 Color streetColor(StreetKind kind) {
     switch (kind) {
-    case StreetKind::Local: return {.42f,.55f,.62f,.79f};
-    case StreetKind::Avenue: return {.63f,.76f,.83f,.95f};
+    case StreetKind::Local: return {.43f,.55f,.61f,.77f};
+    case StreetKind::Avenue: return {.72f,.79f,.85f,.95f};
     case StreetKind::Orchard: return {.49f,.57f,.47f,.68f};
     case StreetKind::Bridge: return {.85f,.80f,.66f,.98f};
     case StreetKind::Drag: return {.82f,.62f,.42f,.96f};
@@ -139,7 +139,7 @@ std::string_view mapWaypointName(const Waypoint& place) {
 }
 PlaceSign placeSign(const Waypoint& place) {
     if (place.event) {
-        constexpr std::array icons{PlaceIcon::Flag,PlaceIcon::Bridge,PlaceIcon::Bend,PlaceIcon::Chicane};
+        constexpr std::array icons{PlaceIcon::Flag,PlaceIcon::Bend,PlaceIcon::Chicane,PlaceIcon::Bridge,PlaceIcon::Flag};
         const auto& info=trackInfo(*place.event);
         return {icons[unsigned(info.type)],info.accent,info.kind,info.description};
     }
@@ -171,6 +171,9 @@ PlaceSign placeSign(const Waypoint& place) {
             "Follow Terminal Drive to the arrivals entrance and six-level parking garage."};
     case DestinationKind::Mall:
         return {PlaceIcon::Parking,{.55f,.81f,1.f,1},"Shopping mall","Drive inside the parking garage and use the ramps between decks."};
+    case DestinationKind::Observatory: case DestinationKind::Windmill:
+    case DestinationKind::RailViaduct: case DestinationKind::WaterTower:
+        return {PlaceIcon::Monument,landmarkMapColor,"Outskirts landmark","The route ends beside the landmark entrance."};
     case DestinationKind::MemorialArch: case DestinationKind::FoundersColumn:
     case DestinationKind::BeaconTower: case DestinationKind::TreatyPavilion:
         return {PlaceIcon::Monument,{1.f,.80f,.48f,1},"Historic landmark","The route ends beside the monument plaza."};
@@ -269,6 +272,20 @@ void placeBadge(gfx::Renderer& renderer,V3 point,const PlaceSign& sign,float sca
     disk(renderer,point.x,point.z,radius-1.2f*scale,{.046f,.09f,.139f,1});
     placeIcon(renderer,sign.icon,point.x,point.z,(hot || active?.94f:.84f)*scale,sign.color);
 }
+void airRadarIcon(gfx::Renderer& renderer,V3 screen,V3 heading,float size,Color color) {
+    const auto along=rf::normalized(heading)*size;
+    const V3 across{-along.z,0,along.x};
+    const auto stroke=[&](V3 p,V3 q) {
+        renderer.line(p.x,p.z,q.x,q.z,{.019f,.04f,.05f,.81f},2.9f);
+        renderer.line(p.x,p.z,q.x,q.z,color,1.30f);
+    };
+    stroke(screen-along*.70f,screen+along);
+    stroke(screen-across*.83f-along*.18f,screen+along*.32f);
+    stroke(screen+across*.83f-along*.18f,screen+along*.32f);
+    stroke(screen-across*.37f-along*.80f,screen-along*.56f);
+    stroke(screen+across*.37f-along*.80f,screen-along*.56f);
+}
+
 bool samePlace(const Waypoint& a,const Waypoint& b) {
     return a.facility==b.facility && a.fuel==b.fuel && a.event==b.event && a.ramp==b.ramp &&
         a.destination==b.destination &&

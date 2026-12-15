@@ -6,6 +6,7 @@
 namespace relay {
 
 void Scene::drawAirport(const WorldArt& world,const scene_detail::ViewBounds& view,const OutdoorLight& outdoor,float limit) {
+    drawAircraft(world,view,outdoor,limit);
     if (!world.airportBoom.value || !airport::boundary.contains(view.origin,limit)) return;
 
     gfx::Material boom{};
