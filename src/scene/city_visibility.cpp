@@ -18,12 +18,15 @@ using namespace scene_detail;
 void WorldArt::indexBatches() {
     facadeVisibility.build(unsigned(opaqueFacades.size()),[&](unsigned index) {
         const auto& face=opaqueFacades[index];
-        const float radius=(rf::length(face.horizontal)+rf::length(face.vertical))*.5f;
-        return rf::VisibilityBounds{face.corner+(face.horizontal+face.vertical)*.5f,{radius,radius,radius}};
+        const auto half=(face.horizontal+face.vertical)*.5f;
+        const auto extent=V3{std::abs(face.horizontal.x)+std::abs(face.vertical.x),
+            std::abs(face.horizontal.y)+std::abs(face.vertical.y),std::abs(face.horizontal.z)+std::abs(face.vertical.z)}*.5f;
+        return rf::VisibilityBounds{face.corner+half,extent};
     });
     lampVisibility.build(unsigned(streetLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[streetLights[index]]);
     });
+    balanceStreetLampPools(*this);
     walkwayLightVisibility.build(unsigned(walkwayLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[walkwayLights[index]]);
     });
@@ -578,7 +581,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             });
             submitAccent(std::span(paths).first(count),slots,7.f);
         }
-        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,lightSprites_);
+        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,outdoor->weather,lightSprites_);
     }
     const auto& shadowInfluences=streetShadows.volumes;
     const auto shadowCount=streetShadows.count;
@@ -595,7 +598,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         // A detailed wall is not an occluder while its simpler skyline shell
         // is on screen. The two representations can have different outlines.
         if (face.buildingLod==~0u || world.buildingLods[face.buildingLod].detailed)
-            occlusion.add(face,eye,limit,bounds.center,bounds.halfExtent.x);
+            occlusion.add(face,eye,limit,bounds.center,rf::length(bounds.halfExtent));
     });
     const uint64_t id=outdoor?200000u:700000u;
     const auto street=streetReflections(options_,settings);
@@ -682,14 +685,18 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         return false;
     };
     const float closeDetailRange=std::array{0.f,32.f,56.f,86.f}[std::min(options_.materialDetail,3u)];
+    const float architectureRange=architectureDetailRange(options_.geometry);
     constexpr V3 boundsPadding{.14f,.10f,.14f};
     constexpr int outside=rf::CullingFrustum::outside;
     struct CameraMasks { int viewport,guard; };
     const auto clipCamera=[&](const rf::VisibilityBounds& bounds,CameraMasks masks) {
         masks.viewport=viewport.clip(bounds,masks.viewport);
+        if (masks.viewport==outside) {
+            masks.guard=view.frustum.clip(bounds,masks.guard);
+            return masks;
+        }
         if (masks.viewport==0) masks.guard=0;
-        else if (masks.viewport==outside) masks.guard=view.frustum.clip(bounds,masks.guard);
-        if ((masks.viewport!=outside || masks.guard!=outside) && occlusion.hides(bounds))
+        if (occlusion.hides(bounds))
             return CameraMasks{outside,outside};
         return masks;
     };
@@ -703,6 +710,20 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             if (skyline==world.buildingLods[batch.buildingLod].detailed) return;
         }
         if (!displaced && broken(batch.roadsideSign)) return;
+        if (outdoor && batch.roadsideSign!=~0u) {
+            auto& prop=world.roadsideSigns[batch.roadsideSign];
+            if (prop.lod!=RoadsideLod::None) {
+                if (prop.lodFrame!=textureFrame) {
+                    // Resolve all parts of one prop together. Leave a small deadband
+                    // so camera bounce near the switch distance cannot alternate meshes.
+                    const float reach=roadsideDetailRange(prop.lod,options_.geometry)*(prop.proxySelected?.94f:1.04f);
+                    const auto p=relocation?rf::transformPoint(*relocation,prop.position):prop.position;
+                    prop.proxySelected=lightDistanceSquared(eye,p)>=reach*reach;
+                    prop.lodFrame=textureFrame;
+                }
+                if (prop.proxySelected!=batch.roadsideProxy) return;
+            }
+        }
         if (displaced && displaced->kind==RoadsideKind::BusShelter && batch.material.glassIOR>0.f) return;
         if (batch.terrainFallbackTile && world.fineTerrainTiles[batch.terrainFallbackTile-1u]) return;
         if (batch.layer==SceneryLayer::SurfaceDetail && !options_.decals) return;
@@ -713,16 +734,23 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const bool buildingSurface=outdoor && !skyline && (building || batch.buildingLod!=~0u ||
             batch.layer==SceneryLayer::ArchitectureDetail || batch.layer==SceneryLayer::CloseDetail);
         const float layerLimit=building?buildingLimit:limit;
-        const float range=batch.layer==SceneryLayer::Clutter?std::min(limit,clutterRange):
-            batch.layer==SceneryLayer::CloseDetail?std::min(limit,closeDetailRange):
-            vegetation?std::min(clutterRange,batch.detailRange*(options_.clutter==3u?1.f:.74f)):
-            batch.detailRange>0.f?std::min(layerLimit,batch.detailRange):layerLimit;
+        float range=batch.detailRange>0.f?std::min(layerLimit,batch.detailRange):layerLimit;
+        if (batch.layer==SceneryLayer::Clutter) range=std::min(range,clutterRange);
+        if (batch.layer==SceneryLayer::CloseDetail) range=std::min(range,closeDetailRange);
+        if (vegetation) range=std::min(clutterRange,range*(options_.clutter==3u?1.f:.74f));
+        if (outdoor && batch.layer==SceneryLayer::ArchitectureDetail) range=std::min(range,architectureRange);
         if (range<=0.f) return;
         const float radius=relocation?rf::length(batch.halfExtent):0.f;
         const auto extent=relocation?V3{radius,radius,radius}:batch.halfExtent;
         const auto center=relocation?rf::transformPoint(*relocation,batch.center):batch.center;
         const rf::VisibilityBounds bounds{center,extent+boundsPadding};
         const float squared=bounds.distanceSquared(eye);
+        if (outdoor && !building && !displaced && !batch.fixture && batch.roadsideSign==~0u &&
+            batch.reflection==ReflectiveSurface::None && squared>85.f*85.f) {
+            const float size=std::max({extent.x,extent.y,extent.z});
+            const float angularRadius=std::array{.0075f,.0045f,.0028f,.0016f}[options_.geometry];
+            if (size<3.f && size*size<angularRadius*angularRadius*squared) return;
+        }
         const float surfaceSquared=buildingSurface?buildingStreetDistanceSquared(eye,bounds):squared;
         const float rangeSquared=buildingSurface && batch.detailRange>0.f && !relocation?surfaceSquared:squared;
         masks=rangeSquared<range*range?clipCamera(bounds,masks):CameraMasks{outside,outside};
@@ -740,6 +768,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         if (batch.coarse.value) batch.fineSelected=fine>0.f && distance<fine*(batch.fineSelected?1.10f:1.f);
         const bool wantDetail=!batch.coarse.value || batch.fineSelected;
         const bool tileMeshReady=outdoor && batch.buildingLod!=~0u && batch.layer==SceneryLayer::Buildings;
+        if (!inView && !inProbe && !nearbyCaster) {
+            if (wantDetail && batch.streamed && !tileMeshReady) renderer_.requestMesh(batch.mesh,distance+28.f);
+            return;
+        }
         const bool resident=wantDetail && (!batch.streamed || tileMeshReady || renderer_.requestMesh(batch.mesh,
             distance+(inView?0.f:nearbyCaster?12.f:28.f)));
         const auto mesh=resident?batch.mesh:batch.coarse;
@@ -796,7 +828,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         }
         if (skyline) {
             auto material=batch.material;
-            material.emissive=colored(material.emissive,skylineWindowLight*windowLight());
+            const float contrast=rf::mix(.68f,.42f,smooth(170.f,1400.f,distance));
+            material.emissive=colored(material.emissive,skylineWindowLight*windowLight()*contrast);
             material.filterDistantEmission=true;
             if (skylineWindowLight<=0.f) material.emissiveTexture={};
             submit(material);
@@ -804,7 +837,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         }
         const float finishDistance=buildingSurface?surfaceDistance:distance;
         const float finishRange=buildingSurface && options_.materialDetail>=2u?materialRange*1.34f:materialRange;
-        const float materialFade=finishRange>0.f?1.f-smooth(finishRange*.84f,finishRange,finishDistance):0.f;
+        const float materialFade=finishRange>0.f?1.f-smooth(finishRange*(buildingSurface?.57f:.84f),finishRange,finishDistance):0.f;
         const bool detailedMaterial=materialFade>0.f;
         const int colorEdge=inView?textureEdge:std::min(textureEdge,256);
         const int surfaceEdge=inView?textureEdge:std::min(textureEdge,128);
@@ -828,7 +861,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         else if (outdoor && batch.fixture)
             material.emissive=colored(material.emissive,batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures);
         if (outdoor && batch.windowEmission) {
-            material.emissive=colored(material.emissive,windowLight());
+            const float contrast=rf::mix(.89f,.65f,smooth(73.f,342.f,finishDistance));
+            material.emissive=colored(material.emissive,windowLight()*contrast);
             material.filterDistantEmission=true;
         }
         if (batch.reflection==ReflectiveSurface::Asphalt && outdoor) {
@@ -864,6 +898,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             material.detail.roughness*=surfaceFade;
         }
         material.normalScale*=materialFade;
+        if (buildingSurface && source.alphaMode==gfx::AlphaMode::Opaque) {
+            // Converge to a matte shell finish before the geometry handoff.
+            // Resident color stays visible through the independent mip reveal.
+            const float facades=smooth(80.f,292.f,finishDistance);
+            material.roughness=rf::mix(material.roughness,std::max(.79f,material.roughness),facades);
+            material.clearcoat*=1.f-facades*.79f;
+            material.indirectSpecular*=1.f-facades*.52f;
+        }
         if (!detailedMaterial) {
             material.surface=gfx::SurfaceKind::Textured;
             material.normalTexture={};
@@ -951,7 +993,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                     (batch.layer==SceneryLayer::CloseDetail && !options_.materialDetail)) return;
                 const rf::VisibilityBounds part{batch.center,batch.halfExtent};
                 const float squared=part.distanceSquared(eye);
-                const float detailReach=batch.detailRange>0.f?std::min(range,batch.detailRange+96.f):range;
+                float detailReach=batch.detailRange>0.f?std::min(range,batch.detailRange+96.f):range;
+                if (batch.layer==SceneryLayer::ArchitectureDetail)
+                    detailReach=std::min(detailReach,architectureRange+96.f);
                 if (squared<inner*inner || squared>detailReach*detailReach || !guard.intersects(part)) return;
                 const bool ahead=viewport.intersects(part);
                 const int colorEdge=buildingsOnly?128:band==0?(ahead?256:128):band==1?128:64;

@@ -106,8 +106,8 @@ void Interface::screenshotToast(float opacity) {
     mono("Screenshot saved",565,75,14,{white.r,white.g,white.b,opacity});
 }
 
-void Interface::radioToast(std::string_view station,std::string_view track,float opacity) {
-    constexpr float x=456.f,y=110.f,w=368.f;
+void Interface::radioToast(std::string_view station,std::string_view track,float opacity,bool driving) {
+    const float x=driving?29.f:456.f,y=driving?398.f:110.f,w=driving?198.f:368.f;
     renderer_.roundedRect(x,y,w,track.empty()?35.f:56.f,7,{.025f,.043f,.054f,.94f*opacity});
     renderer_.roundedRect(x+6.f,y+9.f,6,17,2,{lime.r,lime.g,lime.b,opacity});
     const auto fitted=[&](std::string_view text,float size) {

@@ -1,6 +1,7 @@
 #include "traffic.hpp"
 #include "driver_fit.hpp"
 #include "road_rules.hpp"
+#include "traffic_spacing.hpp"
 #include "world_weather.hpp"
 
 #include <algorithm>
@@ -734,27 +735,38 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
     }
     const float wet=wetRoadFactor(weather);
     const float gripBrake=rf::mix(4.2f,2.7f,wet);
-    const auto entranceClear=[&](unsigned merge,unsigned i) {
+    const auto entranceClear=[&](unsigned merge,unsigned i,float remaining) {
         const auto& connector=graph.lanes[merge];
         const unsigned target=connector.next.front();
         const auto& lane=graph.lanes[target];
-        const float joinTime=connector.length()/std::max(11.f,oldSpeeds[i])+1.6f;
+        const float mergingSpeed=std::max(7.5f,std::min(lane.limitAt(0.f,cruiseFactor(cars_[i].id)),oldSpeeds[i]+3.4f));
+        const float joinTime=std::clamp((remaining+connector.length())/mergingSpeed,.22f,7.5f);
+        const float halfLength=cars_[i].vehicle.spec().length*.5f;
         for (unsigned j=0;j<count;++j) {
             if (j==i) continue;
             const auto& neighbor=cars_[j];
-            if (neighbor.lane==merge || (neighbor.lane==target && neighbor.station<20.f)) return false;
-            const float reach=oldSpeeds[j]*joinTime+10.f;
+            if (neighbor.lane==merge) return false;
+            const float clearance=halfLength+neighbor.vehicle.spec().length*.5f;
+            if (neighbor.lane==target) {
+                if (!trafficSpacing::mergeGapOpen(neighbor.station,oldSpeeds[j],mergingSpeed,joinTime,clearance,wet))
+                    return false;
+                continue;
+            }
+            const float reach=oldSpeeds[j]*(joinTime+1.6f)+clearance+5.f;
             float distance=0.f;
             for (unsigned before=lane.previous;before!=noLane && distance<reach;before=graph.lanes[before].previous) {
                 const auto& previous=graph.lanes[before];
                 distance+=previous.length();
-                if (before==neighbor.lane && distance-neighbor.station<reach) return false;
+                if (before!=neighbor.lane) continue;
+                if (!trafficSpacing::mergeGapOpen(neighbor.station-distance,oldSpeeds[j],mergingSpeed,joinTime,clearance,wet))
+                    return false;
+                break;
             }
         }
         const auto delta=observer-lane.at(0.f),forward=lane.heading(0.f);
-        const float along=rf::dot(delta,forward), speed=rf::dot(player.state.velocity,forward);
+        const float along=rf::dot(delta,forward), speed=std::max(0.f,rf::dot(player.state.velocity,forward));
         return std::abs(delta.y)>2.6f || std::abs(rf::dot(delta,rf::cross(forward,up)))>2.65f ||
-            along>20.f || along<-std::max(12.f,speed*joinTime+10.f);
+            trafficSpacing::mergeGapOpen(along,speed,mergingSpeed,joinTime,halfLength+player.spec().length*.5f,wet);
     };
     const auto junctionClear=[&](unsigned i,const Lane& incoming,const Lane& connector,float remaining,bool& blockedByPlayer) {
         const auto& car=cars_[i];
@@ -837,10 +849,7 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
         bool crossing=false;
         const auto follow=[&](float gap,float leaderSpeed) {
             if (gap<0.f) return;
-            const float available=std::max(0.f,gap-1.6f);
-            const float legalSpeed=available/std::max(1.05f,1.45f+wet);
-            const float brakingSpeed=std::sqrt(leaderSpeed*leaderSpeed+2.f*gripBrake*available);
-            headway=std::min({headway,legalSpeed,brakingSpeed});
+            headway=std::min(headway,trafficSpacing::followingSpeed(gap,oldSpeeds[i],leaderSpeed,gripBrake,wet));
         };
         const auto checkCrossing=[&](V3 position,V3 velocity,float length) {
             const auto delta=position-positions[i];
@@ -891,7 +900,7 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
                 waitingAtSignal=signalActive(lane,weather) && remaining<18.f &&
                     signalAspect(weather.seconds,lane.junction,lane.alternate)!=SignalAspect::Green;
             }
-            if (next.travel==Travel::MergeIn && remaining<92.f) car.enterNext=entranceClear(car.next,i);
+            if (next.travel==Travel::MergeIn && remaining<92.f) car.enterNext=entranceClear(car.next,i,remaining);
             if (nextSpeed<speed)
                 speed=std::min(speed,std::sqrt(nextSpeed*nextSpeed+2.f*gripBrake*std::max(0.f,remaining-2.f)));
         }
@@ -934,7 +943,7 @@ void AmbientTraffic::plan(const Vehicle& player,const WeatherFrame& weather) {
             if (gap<6.5f) {
                 follow(gap,0.f);
                 car.blockedByPlayer=!waitingAtSignal && oldSpeeds[i]<2.2f &&
-                    freeSpeed>std::max(0.f,gap-1.6f)/(1.45f+wet)+.55f;
+                    freeSpeed>trafficSpacing::followingSpeed(gap,oldSpeeds[i],0.f,gripBrake,wet)+.55f;
             }
         }
         car.targetSpeed=std::min(headway,speed);

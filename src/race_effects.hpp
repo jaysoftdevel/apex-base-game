@@ -35,7 +35,8 @@ private:
         bool dirty{};
     };
     void emit(unsigned count, V3 p, V3 velocity, gfx::ParticleStyle, Color, float size, float life,
-              float spread, float gravity,float drag,float stretch,float positionJitter=.22f);
+              float spread, float gravity,float drag,float stretch,float positionJitter=.22f,
+              std::optional<float> floor={});
     enum class TireMark { Rubber, Loose, Grass };
     struct MarkPoint {
         V3 center{}, across{}, normal{};
@@ -48,7 +49,7 @@ private:
     };
     void appendMark(const MarkPoint&,const MarkPoint&,TireMark);
     void sampleTires(const Vehicle&,std::span<TireTrail,4>,const WeatherFrame&,const PavingGrid*);
-    void roadsideParticles(const RoadsideImpact&);
+    void roadsideParticles(const RoadsideImpact&,std::optional<float> floor);
     void ageParticles(float dt);
     bool emitInterval(float dt);
     struct WheelSpray { float droplets{}, mist{}; };

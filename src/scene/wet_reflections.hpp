@@ -41,6 +41,12 @@ struct WetSurfaceFilm {
         // at distance without losing the rougher finish of road repairs.
         material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
             smoothFilm+.044f*impacts+.14f*footprint,.72f*asphalt);
+        // A damp road still darkens and collects direct highlights when
+        // the selected preset omits the detailed reflection passes.
+        if (street<=StreetReflections::Basic) {
+            material.albedo=colored(material.albedo,1.f-.19f*damp);
+            material.roughness=rf::mix(material.roughness,std::max(.44f,material.roughness-.22f),asphalt);
+        }
         material.normalScale*=1.f-asphalt*(.42f+.18f*footprint);
         material.detail.relief*=1.f-.66f*asphalt;
         material.detail.roughness*=1.f-.64f*asphalt;
@@ -51,6 +57,12 @@ struct WetSurfaceFilm {
         const float film=outdoors?paving:1.f;
         material.indirectSpecular=film*std::array{0.f,.35f,.77f,1.f}[unsigned(street)];
         material.clearcoat*=film;
+        if (outdoors && street<=StreetReflections::Basic) {
+            // Wet porous paving still absorbs diffuse light in the lightweight renderer.
+            const float absorption=film*(.055f+.09f*material.wetness);
+            material.albedo=colored(material.albedo,1.f-absorption);
+            material.roughness=rf::mix(material.roughness,std::max(.47f,material.roughness-.11f),film);
+        }
         material.wetness*=film;
         if (street==StreetReflections::Off) {
             material.wetness=material.clearcoat=0.f;

@@ -5,6 +5,7 @@
 #include "race/grid.hpp"
 #include "race_records.hpp"
 #include "road_rules.hpp"
+#include "traffic_spacing.hpp"
 #include "car_rating.hpp"
 #include "career_workshops.hpp"
 #include "career_access.hpp"
@@ -14,6 +15,7 @@
 #include "scene/city_shadows.hpp"
 #include "scene/street_lighting.hpp"
 #include "scene/view_bounds.hpp"
+#include "scene/wet_reflections.hpp"
 #include "city_benchmark.hpp"
 #include "city_survey.hpp"
 #include "driver_fit.hpp"
@@ -114,6 +116,22 @@ void sceneryVisibility() {
         scene_detail::buildingTextureEdge(40.f,low)==low &&
         scene_detail::buildingStreetDistanceSquared({5.f,1.f,0.f},{{0.f,142.f,0.f},{1.f,4.f,1.f}})==16.f,
         "Building textures must resolve up to the preset limit on close facades and roofs");
+    using scene_detail::architectureDetailRange;
+    using scene_detail::roadsideDetailRange;
+    require(architectureDetailRange(0)<architectureDetailRange(1) &&
+        architectureDetailRange(2)==145.f && architectureDetailRange(3)==145.f &&
+        roadsideDetailRange(RoadsideLod::Bench,0)<roadsideDetailRange(RoadsideLod::Bench,3) &&
+        roadsideDetailRange(RoadsideLod::Bin,0)<roadsideDetailRange(RoadsideLod::Bench,0) &&
+        roadsideDetailRange(RoadsideLod::Mast,3)==215.f,
+        "Roadside and facade detail distances must retain their preset and object ordering");
+    gfx::Material dryPaving{{.64f,.60f,.53f,1.f}};
+    dryPaving.wetness=.70f;
+    auto wetPaving=dryPaving;
+    scene_detail::WetSurfaceFilm(0.f,0.f).coatPaving(dryPaving,StreetReflections::Off,true,12.f);
+    scene_detail::WetSurfaceFilm(.81f,0.f).coatPaving(wetPaving,StreetReflections::Off,true,12.f);
+    require(wetPaving.albedo.r<dryPaving.albedo.r && wetPaving.roughness<dryPaving.roughness &&
+        wetPaving.clearcoat==0.f && wetPaving.indirectSpecular==0.f,
+        "Wet paving must render as damp with reflection passes disabled");
     constexpr float aspect=16.f/9.f;
     const gfx::Camera lampCamera{{0.f,1.3f,0.f},{0.f,0.f,1.f},60.f,.08f,std::nullopt};
     const scene_detail::ViewBounds guarded(lampCamera,aspect);
@@ -1193,6 +1211,16 @@ void weatherAndSignals() {
     }
 }
 void ambientTrafficFleet() {
+    using trafficSpacing::followingSpeed;
+    using trafficSpacing::mergeGapOpen;
+    require(followingSpeed(1.70f,5.f,0.f,3.8f,0.f)==0.f && followingSpeed(7.f,15.f,4.f,3.8f,0.f)<5.f,
+        "Traffic did not leave safe clearance to a stopped or slowing leader");
+    require(followingSpeed(52.f,25.f,25.f,4.f,0.f)>followingSpeed(52.f,25.f,25.f,2.7f,1.f),
+        "Traffic headway did not grow on wet roads");
+    require(!mergeGapOpen(-44.f,30.f,21.f,1.f,4.7f,0.f) &&
+        mergeGapOpen(-44.f,30.f,21.f,3.5f,4.7f,0.f) &&
+        !mergeGapOpen(7.f,0.f,21.f,1.f,4.7f,1.f),
+        "The merge must yield to a closing or stopped leader and accept cleared gaps");
     require(AmbientTraffic::targetPopulation(false,0.f,12.f)==14u &&
         AmbientTraffic::targetPopulation(false,1.f,12.f)==36u &&
         AmbientTraffic::targetPopulation(false,1.f,8.f)==48u &&

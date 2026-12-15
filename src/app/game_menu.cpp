@@ -310,6 +310,10 @@ void Game::act(Choice choice) {
             savePrefs();
         }
         if (row==SettingsTransmission) toggleTransmission();
+        if (row==SettingsHud) {
+            menu_.compactDrivingHud=!menu_.compactDrivingHud;
+            savePrefs();
+        }
         if (row==SettingsFps) toggleFps();
         if (row==SettingsBack) goBack();
         break;

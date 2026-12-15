@@ -567,82 +567,103 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const auto integrityColor=integrity<.50f?mixColor(critical,caution,integrity*2.f):mixColor(caution,healthy,integrity*2.f-1.f);
     const bool wrecked=integrity<=0.f,empty=v.fuel<=.001f;
     const std::string_view state=wrecked?"WRECKED":empty?(electric?"BATTERY EMPTY":"OUT OF FUEL"):integrity<.30f?"CRITICAL":integrity<.87f?"DAMAGED":"READY";
-    disk(renderer_,dialX,dialY+2.f,116.f,{.008f,.015f,.024f,.40f});
-    disk(renderer_,dialX,dialY,115.f,{.043f,.072f,.088f,.97f});
-    disk(renderer_,dialX,dialY,107.f,{.025f,.039f,.053f,.96f});
-    const auto dialArc=[&](float r,float a,float b,float thickness,Color from,Color to) {
-        renderer_.arc(dialX,dialY,r,a,b,thickness,from,to);
-    };
-    const auto dim=[](Color c) { return Color{c.r*.23f,c.g*.28f,c.b*.32f,.94f}; };
-    dialArc(110.f,first,middle,7.5f,dim(critical),dim(caution));
-    dialArc(110.f,middle,last,7.5f,dim(caution),dim(healthy));
-    if (integrity>0.f)
-        dialArc(110.f,first,rf::mix(first,last,integrity),7.5f,mixColor(dim(integrityColor),integrityColor,.62f),integrityColor);
-
-    const float maxRpm=std::ceil(v.spec().redline*.001f)*1000.f;
-    const auto angleForRpm=[&](float rpm) { return rf::mix(first,last,rf::clamp(rpm/maxRpm)); };
-    const float redLine=angleForRpm(v.spec().redline*.90f),needle=angleForRpm(v.rpm);
-    constexpr Color tick{.65f,.75f,.80f,1.f}, dimRpm{.156f,.218f,.256f,1.f};
-    dialArc(93.f,first,redLine,5.4f,dimRpm,dimRpm);
-    dialArc(93.f,redLine,last,5.4f,dim(critical),critical);
-    dialArc(93.f,first,std::min(needle,redLine),5.4f,routeColor,track.accent);
-    if (needle>redLine) dialArc(93.f,redLine,needle,5.4f,caution,critical);
-    for (int thousand=0;thousand<=int(maxRpm*.001f);++thousand) {
-        const float at=angleForRpm(float(thousand)*1000.f),c=std::cos(at),s=std::sin(at);
-        renderer_.line(dialX+c*83.f,dialY+s*83.f,dialX+c*88.f,dialY+s*88.f,tick,1.4f);
-        if (thousand%(electric?4:2)==0 || thousand==int(maxRpm*.001f)) {
-            const auto number=std::to_string(thousand);
-            label(number,dialX+c*74.f-measure(number,11.f,Mono)*.5f,dialY+s*74.f-7.f,11.f,tick,Mono);
-        }
-    }
-    const float pointerX=std::cos(needle),pointerY=std::sin(needle);
-    renderer_.line(dialX+pointerX*87.f,dialY+pointerY*87.f,dialX+pointerX*99.f,dialY+pointerY*99.f,white,2.15f);
-    const auto dialLabel=[&](std::string_view text,float y,float size,Color color,Face face=Mono) {
-        label(text,dialX-measure(text,size,face)*.5f,y,size,color,face);
-    };
-    dialLabel(electric?"MOTOR RPM x1000":"RPM x1000",470.f,10.5f,muted);
     const auto indicatedSpeed=std::to_string(std::clamp(int(std::round(units::speed(v.speed,units_))),0,550));
-    dialLabel(indicatedSpeed,485.f,58.f,white,Display);
-    dialLabel(std::string_view(units::speedSuffix(units_)).substr(1),548.f,11.f,muted);
-    capsule(dialX-20.f,567.f,40.f,31.f,8.f,{.104f,.166f,.19f,.95f});
-    dialLabel(electric && v.gear>0?"D":gearLabel(v.gear),565.f,25.f,track.accent,Display);
-    label(electric?"EV":v.automatic?"AUTO":"MAN",dialX+27.f,574.f,9.5f,muted,Mono);
-    if (!careerStatusVisible_) dialLabel("INTEGRITY  "+std::to_string(std::lround(integrity*100.f))+"%",603.f,11.f,integrityColor);
-    dialLabel(state,careerStatusVisible_?607.f:618.f,9.f,empty?warning:muted);
+    if (compactDrivingHud_) {
+        constexpr float left=1080.f,rightEdge=1252.f;
+        dashboard({left,576.f,rightEdge-left,112.f},integrityColor);
+        label(indicatedSpeed,left+12.f,581.f,39.f,white,Display);
+        right(std::string_view(units::speedSuffix(units_)).substr(1),rightEdge-52.f,607.f,9.f,muted,Mono);
+        right(electric && v.gear>0?"D":gearLabel(v.gear),rightEdge-12.f,585.f,27.f,track.accent,Display);
+        if (!careerStatusVisible_)
+            label(std::to_string(std::lround(integrity*100.f))+"%",left+12.f,633.f,12.f,integrityColor,Mono);
+        right(state,rightEdge-12.f,632.f,10.f,empty || wrecked?warning:muted,Mono);
+        const float rpm=rf::clamp(v.rpm/std::max(1.f,v.spec().redline));
+        meter(left+12.f,622.f,rightEdge-left-24.f,4.f,rpm,rpm>.94f?warning:track.accent);
+        const float fuel=rf::clamp(v.fuel/v.spec().tank);
+        label(electric?"BAT":"FUEL",left+12.f,655.f,9.f,muted,Mono);
+        meter(left+48.f,659.f,48.f,4.f,fuel,fuel<.22f?warning:Color{.49f,.73f,.81f,1});
+        if (v.hasNitrous()) {
+            label("NOS",left+106.f,655.f,9.f,muted,Mono);
+            meter(left+132.f,659.f,28.f,4.f,v.nitrousKg/v.setup.nitrousCapacity,
+                v.nitrousFlow>.03f?routeColor:Color{.50f,.73f,.91f,1});
+        }
+    } else {
+        disk(renderer_,dialX,dialY+2.f,116.f,{.008f,.015f,.024f,.40f});
+        disk(renderer_,dialX,dialY,115.f,{.043f,.072f,.088f,.97f});
+        disk(renderer_,dialX,dialY,107.f,{.025f,.039f,.053f,.96f});
+        const auto dialArc=[&](float r,float a,float b,float thickness,Color from,Color to) {
+            renderer_.arc(dialX,dialY,r,a,b,thickness,from,to);
+        };
+        const auto dim=[](Color c) { return Color{c.r*.23f,c.g*.28f,c.b*.32f,.94f}; };
+        dialArc(110.f,first,middle,7.5f,dim(critical),dim(caution));
+        dialArc(110.f,middle,last,7.5f,dim(caution),dim(healthy));
+        if (integrity>0.f)
+            dialArc(110.f,first,rf::mix(first,last,integrity),7.5f,mixColor(dim(integrityColor),integrityColor,.62f),integrityColor);
 
-    constexpr float fuelX=1002.f, width=250.f;
-    dashboard({fuelX,649.f,width,40.f},integrityColor);
-    const auto component=[&](float left,std::string_view name,std::string_view value,float pct) {
-        label(name,left,655.f,10.f,muted,Mono);
-        right(value,left+103.f,654.f,11.f,white,Mono);
-        meter(left,674.f,103.f,4.f,pct,pct<.22f?warning:Color{.49f,.73f,.81f,1});
-    };
-    const float fuel=rf::clamp(v.fuel/v.spec().tank),engine=rf::clamp(1.f-v.damage.engine);
-    component(fuelX+13.f,electric?"BATTERY":"FUEL",electric?decimal(v.fuel)+" kWh":fuelText(v.fuel,units_),fuel);
-    component(fuelX+134.f,electric?"MOTORS":"ENGINE",std::to_string(std::lround(engine*100.f))+"%",engine);
+        const float maxRpm=std::ceil(v.spec().redline*.001f)*1000.f;
+        const auto angleForRpm=[&](float rpm) { return rf::mix(first,last,rf::clamp(rpm/maxRpm)); };
+        const float redLine=angleForRpm(v.spec().redline*.90f),needle=angleForRpm(v.rpm);
+        constexpr Color tick{.65f,.75f,.80f,1.f}, dimRpm{.156f,.218f,.256f,1.f};
+        dialArc(93.f,first,redLine,5.4f,dimRpm,dimRpm);
+        dialArc(93.f,redLine,last,5.4f,dim(critical),critical);
+        dialArc(93.f,first,std::min(needle,redLine),5.4f,routeColor,track.accent);
+        if (needle>redLine) dialArc(93.f,redLine,needle,5.4f,caution,critical);
+        for (int thousand=0;thousand<=int(maxRpm*.001f);++thousand) {
+            const float at=angleForRpm(float(thousand)*1000.f),c=std::cos(at),s=std::sin(at);
+            renderer_.line(dialX+c*83.f,dialY+s*83.f,dialX+c*88.f,dialY+s*88.f,tick,1.4f);
+            if (thousand%(electric?4:2)==0 || thousand==int(maxRpm*.001f)) {
+                const auto number=std::to_string(thousand);
+                label(number,dialX+c*74.f-measure(number,11.f,Mono)*.5f,dialY+s*74.f-7.f,11.f,tick,Mono);
+            }
+        }
+        const float pointerX=std::cos(needle),pointerY=std::sin(needle);
+        renderer_.line(dialX+pointerX*87.f,dialY+pointerY*87.f,dialX+pointerX*99.f,dialY+pointerY*99.f,white,2.15f);
+        const auto dialLabel=[&](std::string_view text,float y,float size,Color color,Face face=Mono) {
+            label(text,dialX-measure(text,size,face)*.5f,y,size,color,face);
+        };
+        dialLabel(electric?"MOTOR RPM x1000":"RPM x1000",470.f,10.5f,muted);
+        dialLabel(indicatedSpeed,485.f,58.f,white,Display);
+        dialLabel(std::string_view(units::speedSuffix(units_)).substr(1),548.f,11.f,muted);
+        capsule(dialX-20.f,567.f,40.f,31.f,8.f,{.104f,.166f,.19f,.95f});
+        dialLabel(electric && v.gear>0?"D":gearLabel(v.gear),565.f,25.f,track.accent,Display);
+        label(electric?"EV":v.automatic?"AUTO":"MAN",dialX+27.f,574.f,9.5f,muted,Mono);
+        if (!careerStatusVisible_) dialLabel("INTEGRITY  "+std::to_string(std::lround(integrity*100.f))+"%",603.f,11.f,integrityColor);
+        dialLabel(state,careerStatusVisible_?607.f:618.f,9.f,empty?warning:muted);
 
-    constexpr float telemetry=821.f,telemetryWidth=164.f;
-    dashboard({telemetry,586.f,telemetryWidth,102.f},track.accent);
-    if (v.hasNitrous()) {
-        const float fill=rf::clamp(v.nitrousKg/v.setup.nitrousCapacity);
-        const Color active=v.nitrousFlow>.03f?routeColor:fill<.15f?warning:Color{.50f,.73f,.91f,1};
-        dashboard({telemetry,491.f,telemetryWidth,47.f},active);
-        label("NOS",telemetry+12.f,497.f,12.f,active,Mono);
-        right(decimal(units::mass(v.nitrousKg,units_),2)+" / "+decimal(units::mass(v.setup.nitrousCapacity,units_),2)+units::massSuffix(units_),
-            telemetry+telemetryWidth-12.f,497.f,10.f,white,Mono);
-        meter(telemetry+12.f,520.f,telemetryWidth-24.f,6.f,fill,active);
-    }
-    const bool lifting=v.downforce<=-5.f;
-    label(lifting?"LIFT":"DOWNFORCE",telemetry+12.f,596.f,10.f,muted,Mono);
-    right(decimal(units::force(std::abs(v.downforce),units_),units::imperial(units_)?0:2)+units::forceSuffix(units_),telemetry+telemetryWidth-13.f,594.f,13.f,lifting?warning:white,Mono);
-    label("TIRE GRIP",telemetry+12.f,620.f,10.f,muted,Mono);
-    for (unsigned wheel=0;wheel<v.wheels.size();++wheel) {
-        const auto& tire=v.wheels[wheel];
-        const float left=telemetry+12.f+float(wheel%2)*73.f,y=641.f+float(wheel/2)*20.f;
-        constexpr std::array<std::string_view,4> positions{"FL","FR","RL","RR"};
-        label(positions[wheel],left,y+1.f,9.f,muted,Mono);
-        const auto fill=tire.hydroplaning>.20f?Color{.36f,.74f,1.f,1}:tire.skid>.30f?warning:track.accent;
-        meter(left+18.f,y+5.f,47.f,4.f,tire.grounded?std::max(tire.gripUsed,tire.skid):0.f,fill);
+        constexpr float fuelX=1002.f, width=250.f;
+        dashboard({fuelX,649.f,width,40.f},integrityColor);
+        const auto component=[&](float left,std::string_view name,std::string_view value,float pct) {
+            label(name,left,655.f,10.f,muted,Mono);
+            right(value,left+103.f,654.f,11.f,white,Mono);
+            meter(left,674.f,103.f,4.f,pct,pct<.22f?warning:Color{.49f,.73f,.81f,1});
+        };
+        const float fuel=rf::clamp(v.fuel/v.spec().tank),engine=rf::clamp(1.f-v.damage.engine);
+        component(fuelX+13.f,electric?"BATTERY":"FUEL",electric?decimal(v.fuel)+" kWh":fuelText(v.fuel,units_),fuel);
+        component(fuelX+134.f,electric?"MOTORS":"ENGINE",std::to_string(std::lround(engine*100.f))+"%",engine);
+
+        constexpr float telemetry=821.f,telemetryWidth=164.f;
+        dashboard({telemetry,586.f,telemetryWidth,102.f},track.accent);
+        if (v.hasNitrous()) {
+            const float fill=rf::clamp(v.nitrousKg/v.setup.nitrousCapacity);
+            const Color active=v.nitrousFlow>.03f?routeColor:fill<.15f?warning:Color{.50f,.73f,.91f,1};
+            dashboard({telemetry,491.f,telemetryWidth,47.f},active);
+            label("NOS",telemetry+12.f,497.f,12.f,active,Mono);
+            right(decimal(units::mass(v.nitrousKg,units_),2)+" / "+decimal(units::mass(v.setup.nitrousCapacity,units_),2)+units::massSuffix(units_),
+                telemetry+telemetryWidth-12.f,497.f,10.f,white,Mono);
+            meter(telemetry+12.f,520.f,telemetryWidth-24.f,6.f,fill,active);
+        }
+        const bool lifting=v.downforce<=-5.f;
+        label(lifting?"LIFT":"DOWNFORCE",telemetry+12.f,596.f,10.f,muted,Mono);
+        right(decimal(units::force(std::abs(v.downforce),units_),units::imperial(units_)?0:2)+units::forceSuffix(units_),telemetry+telemetryWidth-13.f,594.f,13.f,lifting?warning:white,Mono);
+        label("TIRE GRIP",telemetry+12.f,620.f,10.f,muted,Mono);
+        for (unsigned wheel=0;wheel<v.wheels.size();++wheel) {
+            const auto& tire=v.wheels[wheel];
+            const float left=telemetry+12.f+float(wheel%2)*73.f,y=641.f+float(wheel/2)*20.f;
+            constexpr std::array<std::string_view,4> positions{"FL","FR","RL","RR"};
+            label(positions[wheel],left,y+1.f,9.f,muted,Mono);
+            const auto fill=tire.hydroplaning>.20f?Color{.36f,.74f,1.f,1}:tire.skid>.30f?warning:track.accent;
+            meter(left+18.f,y+5.f,47.f,4.f,tire.grounded?std::max(tire.gripUsed,tire.skid):0.f,fill);
+        }
     }
     const int angle=int(std::round(std::abs(v.sideslip)*180.f/rf::pi));
     std::string alert;
@@ -654,8 +675,9 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     else if (v.hasNitrous() && v.nitrousKg>0.f && v.nitrousFlow>.03f) { alert="NOS active"; alertColor=routeColor; }
     else if (v.hasNitrous() && v.nitrousKg>0.f && v.overdrive>.17f) alert="Overdrive";
     if (!alert.empty()) {
-        dashboard({telemetry,545.f,telemetryWidth,32.f},alertColor);
-        label(alert,telemetry+(telemetryWidth-measure(alert,12.5f,Display))*.5f,553.f,12.5f,alertColor,Display);
+        const float left=compactDrivingHud_?1080.f:821.f, width=compactDrivingHud_?172.f:164.f;
+        dashboard({left,545.f,width,26.f},alertColor);
+        label(alert,left+(width-measure(alert,12.5f,Display))*.5f,550.f,12.5f,alertColor,Display);
     }
     constexpr std::array<std::string_view,unsigned(CameraView::Count)> cameraNames{
         "Chase","Close chase","Hood","Cockpit","Front bumper","Far chase"};

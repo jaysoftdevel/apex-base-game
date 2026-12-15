@@ -34,6 +34,11 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
         options_.clouds,options_.haze);
+    // Let pavement radiance return softly onto walls and undersides using the
+    // existing hemisphere term. Wet pavement absorbs more diffuse fill.
+    const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,cityLayout().urbanDensity(car))*
+        rf::mix(1.f,.62f,weather.wetness);
+    environment.groundColor=blend(environment.groundColor,{.110f,.077f,.057f,1.f},pavementBounce);
     const bool capturesReflectionViews=!renderer_.capabilities().nativeDirect3D12;
     bool planarWater=false;
     if ((capturesReflectionViews || graphics.shadows!=gfx::Quality::Off) && graphics.reflections>=gfx::Quality::Medium &&

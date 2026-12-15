@@ -142,6 +142,7 @@ add_executable(apex-relay
     src/app/performance_trace.cpp
     src/app/preferences.cpp
     src/app/render_profile.cpp
+    src/app/route_profile.cpp
     src/app/renderer_check.cpp
     src/app/run.cpp
     src/app/verify_city.cpp

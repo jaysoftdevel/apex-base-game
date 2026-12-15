@@ -1,6 +1,7 @@
 #pragma once
 
 #include "view_bounds.hpp"
+#include "world_weather.hpp"
 
 #include <frontier/culling.hpp>
 #include <frontier/detail/light_bounds.hpp>
@@ -9,6 +10,8 @@
 namespace relay { class Race; }
 
 namespace relay::scene_detail {
+
+void balanceStreetLampPools(WorldArt& world);
 
 inline float lightDistanceSquared(rf::V3 a,rf::V3 b) {
     const auto delta=a-b;
@@ -46,5 +49,5 @@ struct StreetShadows {
 };
 
 StreetShadows drawStreetLights(gfx::Renderer&,const WorldArt&,const ViewBounds&,const Race*,
-    unsigned quality,float power,bool castShadows,std::vector<gfx::ParticleSprite>& glows);
+    unsigned quality,float power,bool castShadows,const WeatherFrame&,std::vector<gfx::ParticleSprite>& glows);
 }

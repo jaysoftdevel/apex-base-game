@@ -155,11 +155,12 @@ Preferences loadPreferences(const std::filesystem::path& path) {
             }
             in>>std::ws;
             // Put units first so older releases can still read them and skip the audio comment.
-            for (unsigned optionIndex=0;optionIndex<3u && in.peek()=='#';++optionIndex) {
+            for (unsigned optionIndex=0;optionIndex<4u && in.peek()=='#';++optionIndex) {
                 std::string option;
                 std::getline(in,option);
                 if (!option.empty() && option.back()=='\r') option.pop_back();
                 if (option=="# apex_relay_units=imperial") m.units=UnitSystem::Imperial;
+                if (option=="# apex_relay_hud=compact") m.compactDrivingHud=true;
                 constexpr std::string_view audioTag="# apex_relay_audio=";
                 if (option.starts_with(audioTag)) {
                     unsigned game{},radio{};
@@ -286,6 +287,7 @@ void writePreferences(const std::filesystem::path& file,const MenuState& m,
         for (std::size_t i=0;i<tuning.size();++i)
             out<<unsigned(i<body.size()?body[i].installed.paint:0u)<<' ';
         out<<'\n';
+        if (m.compactDrivingHud) out<<"# apex_relay_hud=compact\n";
     }
     gfx::writeSettings(out,g.renderer);
     if (std::filesystem::exists(file)) {

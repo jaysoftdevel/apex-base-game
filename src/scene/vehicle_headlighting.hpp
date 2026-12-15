@@ -1,12 +1,46 @@
 #pragma once
 
+#include "vehicle.hpp"
 #include "view_bounds.hpp"
+
+#include <span>
 
 namespace relay::scene_detail {
 
 inline constexpr float trafficLowBeamReach=118.f;
 inline constexpr float trafficHeadlampActivation=158.f;
 inline constexpr float trafficHeadlampGain=.48f;
+
+struct LowBeamSupport {
+    V3 normal{};
+    float weight{};
+};
+
+inline LowBeamSupport lowBeamSupport(std::span<const Wheel> wheels) {
+    if (wheels.size()!=4u) return {};
+    V3 normal{};
+    float axleWeight[2]{};
+    for (unsigned index=0;index<wheels.size();++index) {
+        const auto& wheel=wheels[index];
+        // Blend through lost contact and disregard steep kerb faces.
+        const float support=wheel.contactBlend*rf::clamp((wheel.normal.y-.55f)/.32f);
+        axleWeight[index/2u]+=support;
+        normal+=wheel.normal*support;
+    }
+    return {rf::normalized(normal),.94f*rf::clamp(std::min(axleWeight[0],axleWeight[1]))};
+}
+
+inline V3 lowBeamDirection(const Mat4& pose,V3 aim,LowBeamSupport support={}) {
+    const auto bodyForward=rf::normalized(rf::transformVector(pose,{0.f,0.f,1.f}));
+    const auto axis=rf::normalized(rf::transformVector(pose,aim));
+    const auto horizontal=rf::normalized(V3{axis.x,0.f,axis.z});
+    if (rf::dot(horizontal,horizontal)<.5f) return {0.f,-.012f,1.f};
+    const float grade=-rf::dot(support.normal,horizontal)/std::max(.55f,support.normal.y);
+    const float airborne=std::clamp(bodyForward.y*.65f,-.13f,.052f);
+    const float base=std::clamp(rf::mix(airborne,grade,support.weight),-.16f,.12f);
+    const float mount=std::clamp(axis.y-bodyForward.y,-.12f,.006f);
+    return rf::normalized(horizontal+V3{0.f,base+mount,0.f});
+}
 
 inline bool seesTrafficBeam(const ViewBounds& view,V3 center,const Mat4& pose,float distance) {
     if (distance>=trafficHeadlampActivation) return false;

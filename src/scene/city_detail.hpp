@@ -1,6 +1,7 @@
 #pragma once
 
 #include "geometry.hpp"
+#include "world_art.hpp"
 
 #include <frontier/culling.hpp>
 
@@ -28,6 +29,17 @@ inline constexpr int buildingTextureEdge(float metres,int fullEdge) {
 inline constexpr int windowTextureEdge(float metres,int edge) {
     const int limit=metres<150.f?edge:metres<340.f?512:metres<730.f?256:128;
     return std::min(edge,limit);
+}
+
+inline constexpr float architectureDetailRange(unsigned geometry) {
+    return std::array{64.f,98.f,145.f,145.f}[std::min(geometry,3u)];
+}
+
+inline constexpr float roadsideDetailRange(RoadsideLod lod,unsigned geometry) {
+    constexpr std::array<std::array<float,4>,unsigned(RoadsideLod::Count)> reaches{{
+        {},{88.f,118.f,166.f,215.f},{44.f,58.f,78.f,103.f},{31.f,44.f,61.f,84.f}
+    }};
+    return reaches[unsigned(lod)][std::min(geometry,3u)];
 }
 
 } // namespace relay::scene_detail

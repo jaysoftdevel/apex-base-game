@@ -49,8 +49,8 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
 
     // Diffuse sky light survives cloud cover. Wet ground absorbs more diffuse light
     // while the existing material pipeline handles the stronger grazing reflections.
-    const Color clearSky=blend({.021f,.034f,.054f,1.f},{.456f,.557f,.697f,1.f},day);
-    const Color cloudSky=blend({.020f,.026f,.035f,1.f},{.310f,.357f,.414f,1.f},day);
+    const Color clearSky=blend({.039f,.055f,.081f,1.f},{.456f,.557f,.697f,1.f},day);
+    const Color cloudSky=blend({.045f,.050f,.061f,1.f},{.310f,.357f,.414f,1.f},day);
     const float diffuseCloud=std::max(overcast,.70f*seaMist);
     const Color sky=blend(blend(clearSky,{.098f,.150f,.276f,1.f},twilight*.65f),cloudSky,diffuseCloud);
     const float cloudTwilight=diffuseCloud*smooth(-.32f,-.085f,altitude)*(1.f-smooth(.03f,.24f,altitude));
@@ -86,7 +86,7 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     const float verticalScale=graphics.fogHeightFalloff>0.f?
         std::max(1.f,hazeHeight*.12f/graphics.fogHeightFalloff):1.e5f;
     // Beer–Lambert extinction for the clear air plus rain or low coastal mist.
-    const float dryExtinction=.000088f+.00015f*overcast;
+    const float dryExtinction=rf::mix(.000143f,.000088f,day)+.00015f*overcast;
     const float weatherExtinction=std::max(.00305f*seaMist,.00077f*rain);
     const bool scattering=distanceHaze || graphics.volumetricFog!=gfx::Quality::Off;
     const Color airTint=blend({.39f,.49f,.66f,1.f},{.68f,.755f,.84f,1.f},day);

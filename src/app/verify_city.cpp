@@ -4,6 +4,7 @@
 #include <bit>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <numeric>
 #include <sstream>
 
@@ -51,6 +52,11 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             "Master, game and radio levels did not save independently");
         goBack();
         require(screen_==Screen::Settings,"The Audio menu did not return to Settings");
+        const bool previousHud=menu_.compactDrivingHud;
+        act({SettingsHud});
+        require(menu_.compactDrivingHud!=previousHud && loadPreferences(persistence_).menu.compactDrivingHud==menu_.compactDrivingHud,
+            "The compact driving HUD did not persist");
+        act({SettingsHud});
         menu_.audio=saved;
         syncAudioSettings();
         savePrefs();
@@ -563,6 +569,66 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         renderer_.validateFrame();
         renderer_.screenshot(out/("beltway-"+std::to_string(i)+".ppm"));
     }
+    {
+        auto optics=menu_.graphics;
+        optics.streetReflections=StreetReflections::Basic;
+        scene_.setGraphics(optics);
+        auto& car=race_->racers.front().vehicle;
+        const auto station=ring.at(.074f*ring.length());
+        const auto forward=rf::normalized(ring.at(station.distance+4.f).center-station.center);
+        const auto ground=station.at(-Highway::laneCenter(1));
+        car.place(race_->world(),ground,forward);
+        const auto eye=ground-forward*7.f+V3{0,2.4f,0};
+        const gfx::Camera camera{eye,rf::normalized(ground+forward*11.f+V3{0,.45f,0}-eye),52.f,.065f,std::nullopt};
+        const auto previousLights=race_->carLights;
+        race_->carLights=true;
+        struct OpticsState final : gfx::SceneObserver {
+            unsigned lowBeams{};
+            float roadFilm{},paintFilm{};
+            void lightSubmitted(const gfx::Light& light) override {
+                if (light.spotPattern==gfx::SpotPattern::LowBeam && light.intensity>0.f && light.direction.y<.03f)
+                    ++lowBeams;
+            }
+            void submitted(const gfx::Draw& draw) override {
+                if (!draw.drawInCamera) return;
+                if (draw.material.receivesTireDecals) roadFilm=std::max(roadFilm,draw.material.wetness);
+                if (draw.objectId>=(1ull<<46) && draw.objectId<(1ull<<46)+256u && draw.material.probeReflectionsOnly)
+                    paintFilm=std::max(paintFilm,draw.material.wetness);
+            }
+        } submitted;
+        const auto exposed=[&](BenchmarkSurface surface) {
+            auto condition=BenchmarkPass{GraphicsPreset::High,true,surface}.weather(122.);
+            condition.fog=.036f;
+            race_->setWeather(condition);
+            car.bodyWetness=.72f*condition.wetness;
+            scene_.cameraCut();
+            for (unsigned frame=0;frame<4;++frame) {
+                submitted={};
+                scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+                renderer_.end();
+            }
+            renderer_.validateFrame();
+            return std::pair{renderer_.captureRgba(),submitted};
+        };
+        renderer_.observe(&submitted);
+        const auto [dry,dryOptics]=exposed(BenchmarkSurface::Dry);
+        const auto [wet,wetOptics]=exposed(BenchmarkSurface::Wet);
+        renderer_.observe(nullptr);
+        require(dryOptics.lowBeams==2 && wetOptics.lowBeams==2,"The road-facing player low beams did not stay visible");
+        require(wetOptics.roadFilm>dryOptics.roadFilm+.1f && wetOptics.paintFilm>dryOptics.paintFilm+.1f,
+            "Wet weather did not reach the pavement and automotive paint finishes");
+        require(dry.width==wet.width && dry.height==wet.height,"Weather changed the internal capture size");
+        unsigned changed=0;
+        for (int y=dry.height/2;y<dry.height*9/10;++y) for (int x=dry.width/8;x<dry.width*7/8;++x) {
+            const std::size_t green=(std::size_t(y)*dry.width+x)*4u+1u;
+            changed+=std::abs(int(dry.rgba[green])-int(wet.rgba[green]))>=2;
+        }
+        require(changed>unsigned(dry.width*dry.height/250),"Dry and wet headlight response did not separate");
+        race_->carLights=previousLights;
+        car.bodyWetness=0.f;
+        scene_.setGraphics(menu_.graphics);
+        std::cout<<"Matched dry and wet motorway headlight, road and clear-coat frames verified\n";
+    }
     race_->setWeather(weather);
     auto& boostCar=race_->racers.front().vehicle;
     const float savedNitrous=boostCar.nitrousKg;
@@ -600,6 +666,12 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     const float framing=projectedScale(nitrous)/projectedScale(powered);
     require(rf::distance(nitrous.position,subject)+.35f<rf::distance(powered.position,subject) &&
         framing>.80f && framing<.97f,"Nitrous did not push in while keeping the car in frame");
+    const auto& spec=boostCar.spec();
+    const auto boostUp=rf::normalized(rf::cross(nitrous.direction,rf::cross(V3{0,1,0},nitrous.direction)));
+    const auto rearCorner=rf::transformPoint(boostCar.pose(1.f),{0.f,-spec.ride+.035f,-spec.length*.49f-spec.massCenter()});
+    const auto rearFromCamera=rearCorner-nitrous.position;
+    const float lowerEdge=rf::dot(rearFromCamera,nitrous.direction)*std::tan(nitrous.fovDegrees*rf::pi/360.f);
+    require(rf::dot(rearFromCamera,boostUp)>-.96f*lowerEdge,"Nitrous cropped the rear bumper");
     renderer_.screenshot(out/"nitrous-boost.ppm");
     boostCar.overdrive=boostCar.nitrousFlow=0.f;
     const auto easing=renderBoostView();
@@ -888,6 +960,19 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         require(!navigation_.target(),"A hidden ramp route could not be cleared");
         std::cout<<"Map class filter, raw waypoint IDs and hidden ramp routes verified\n";
     }
+    const auto& destinations=layout_.waypoints();
+    const auto eligible=[&](const Waypoint& destination) {
+        return destination.event && routeAvailable(destination);
+    };
+    const auto firstEvent=std::find_if(destinations.begin(),destinations.end(),eligible);
+    require(firstEvent!=destinations.end(),"The map travel fixture needs an eligible event");
+    const auto secondEvent=std::find_if(std::next(firstEvent),destinations.end(),eligible);
+    const auto lockedEvent=std::ranges::find_if(destinations,[&](const Waypoint& destination) {
+        return destination.event && !eligible(destination);
+    });
+    require(secondEvent!=destinations.end() && lockedEvent!=destinations.end(),
+        "The map travel fixture needs two eligible events and one locked event");
+    const auto firstVenue=*firstEvent->event, secondVenue=*secondEvent->event;
     {
         auto& car=race_->racers.front().vehicle;
         const auto originalPosition=car.state.position;
@@ -907,7 +992,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         };
         car.fuel=17.f;
         car.damage.body=.21f;
-        select(Venue::QuarterMile);
+        select(firstVenue);
         renderer_.screenshot(out/"map-fast-travel.ppm");
         Input click;
         click.ui.click=true;
@@ -922,13 +1007,13 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
                 rf::dot(rf::transformVector(player.pose(1.f),{0,0,1}),arrival.forward)>.99f &&
                 player.speed==0.f && player.fuel==17.f && player.damage.body==.21f;
         };
-        require(arrived(Venue::QuarterMile),"Fast Travel button failed to preserve the city car at the event");
+        require(arrived(firstVenue),"Fast Travel button failed to preserve the city car at the event");
         setMap(true);
-        select(Venue::HalfMile);
+        select(secondVenue);
         render(1.f/60.f,key(sdl::keyF,true,true),false);
-        require(arrived(Venue::HalfMile),"F did not travel to the selected event");
+        require(arrived(secondVenue),"F did not travel to the selected event");
         loadSession(false);
-        require(arrived(Venue::HalfMile),"Continue did not restore the fast-traveled car");
+        require(arrived(secondVenue),"Continue did not restore the fast-traveled car");
     }
     Input enter;
     enter.ui.accept=true;
@@ -945,18 +1030,21 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         renderer_.screenshot(out/("showroom-"+std::to_string(unsigned(site.tier()))+".ppm"));
         goBack();
     }
-    const auto& denied=layout_.event(Venue::HalfMile);
+    const auto& denied=layout_.event(*lockedEvent->event);
     race_->racers.front().vehicle.place(race_->world(),denied.position,denied.forward);
+    const auto* cityRace=race_.get();
+    require(layout_.nearbyEvent(race_->racers.front().vehicle.state.position)==lockedEvent->event,
+        "The locked race fixture is missing its entry point");
     tick(1.f/60.f,enter);
-    require(race_->openWorld() && fuelNoticeTime_>0.f,"A Street car entered a Pro/Elite event");
-    const auto& allowed=layout_.event(Venue::QuarterMile);
+    require(race_.get()==cityRace && race_->openWorld() && screen_==Screen::Race,"A car entered a locked event");
+    const auto& allowed=layout_.event(firstVenue);
     auto& cityCar=race_->racers.front().vehicle;
     cityCar.place(race_->world(),allowed.position,allowed.forward);
     cityCar.fuel=17.f;
     cityCar.damage.body=.21f;
     cityCar.damage.tires[2]=.32f;
     tick(1.f/60.f,enter);
-    require(!race_->openWorld() && race_->track.venue()==Venue::QuarterMile &&
+    require(!race_->openWorld() && race_->track.venue()==firstVenue &&
         race_->racers.front().vehicle.fuel==17.f && race_->racers.front().vehicle.damage.body==.21f,
         "Entering a race discarded the city car condition");
     for (int i=0;i<485;++i) race_->tick(1.f/120.f,{});

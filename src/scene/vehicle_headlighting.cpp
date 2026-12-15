@@ -14,36 +14,32 @@ V3 damagedDirection(const VehicleArt& art,const Damage& damage,V3 point,V3 defor
     return rf::dot(tangent,tangent)>.001f?rf::normalized(tangent):aim;
 }
 
-V3 lowBeamDirection(const Mat4& pose,V3 aim) {
-    const auto forward=rf::normalized(rf::transformVector(pose,aim));
-    // Keep the car's pitch on grades, but avoid pointing into the sky when it pitches hard over a bump.
-    const auto horizontal=rf::normalized(V3{forward.x,0.f,forward.z});
-    if (rf::dot(horizontal,horizontal)<.5f) return {0.f,-.004f,1.f};
-    return rf::normalized(horizontal+V3{0.f,std::clamp(forward.y,-.18f,.135f),0.f});
-}
-
 } // namespace
 
 void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
-                            const CityLighting& lighting) {
+                            const CityLighting& lighting,std::span<const Wheel> wheels) {
     const auto& damage=*look.damage;
     const float power=look.headlight*(1.f-damage.engine*.61f);
-    const float candela=rf::mix(6800.f,19200.f,lighting.night)*lighting.beamPower*power;
-    const float reach=rf::mix(98.f,156.f,lighting.night);
+    const float candela=13100.f*lighting.beamPower*power;
+    const float reach=rf::mix(105.f,156.f,lighting.beamPower);
+    const auto road=candela>1.f?lowBeamSupport(wheels):LowBeamSupport{};
     for (unsigned side=0;side<2u && candela>1.f;++side) {
         const float intact=art.lampOutput(damage,side,true,lod);
         if (intact<=0.f) continue;
         const auto& lens=art.lamp(VehicleLampKind::Head,side,lod);
         const auto deformed=art.deformedPoint(damage,lens.position);
         const auto position=rf::transformPoint(pose,deformed);
-        const float yaw=(side==0u?-1.f:1.f)*(.012f+.065f*(1.f-intact));
-        const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-.0025f-.10f*(1.f-intact),1.f});
-        auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim),candela*intact,reach,art.headlightTint());
+        const float yaw=(side==0u?-1.f:1.f)*(.009f+.065f*(1.f-intact));
+        const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-.011f-.10f*(1.f-intact),1.f});
+        const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,intact);
+        auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim,road),
+            candela*intact*cover.transmission,reach,art.headlightTint());
         lamp.shadowId=vehicleLightBase+side;
         lamp.sourceRadiusMetres=lens.radius();
         lamp.sourceSpan=rf::transformVector(pose,lens.span);
         lamp.sourceCrossSpan=rf::transformVector(pose,lens.crossSpan);
-        lamp.fogScattering=lighting.beamScattering;
+        lamp.fogScattering=lighting.beamScattering*(.62f+.48f*cover.surfaceHaze);
+        lamp.stableDirectLighting=true;
         renderer_.light(lamp);
     }
 
@@ -70,7 +66,7 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
     const float right=art.lampOutput(damage,1u,true,lod);
     const float strength=left+right;
     const float fade=1.f-smooth(trafficHeadlampActivation*.75f,trafficHeadlampActivation,distance);
-    const float candela=1125.f*strength*headlight*fade*(1.f-damage.engine*.61f);
+    const float candela=735.f*strength*headlight*fade*(1.f-damage.engine*.61f);
     if (candela<=1.f) return;
 
     const auto& leftLamp=art.lamp(VehicleLampKind::Head,0u,lod);
@@ -78,34 +74,47 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
     const auto center=(leftLamp.position*left+rightLamp.position*right)*(1.f/strength);
     const auto position=rf::transformPoint(pose,art.deformedPoint(damage,center));
     // Keep the two visible lenses, with one simplified projector shared by both.
-    auto spill=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,{0.f,-.0025f,1.f}),candela,
+    auto spill=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,{0.f,-.012f,1.f}),candela,
         trafficLowBeamReach,art.headlightTint(),gfx::SpotPattern::TrafficLowBeam);
     spill.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u;
     spill.sourceRadiusMetres=.12f;
     renderer_.light(spill);
 }
 
-void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& pose,const Damage& damage,V3 eye,
-                               float distance,float power,float night,float reach,bool player) {
-    if (power<=.004f || distance>=reach) return;
+void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& pose,const Damage& damage,
+                               const ViewBounds& view,float pixelsAtOneMetre,float distance,float power,float night,
+                               float reach,bool player) {
+    if (power<=.004f || distance<=22.f || distance>=reach) return;
     const auto tint=art.headlightTint();
-    const float relative=distance/315.f;
-    const float energy=power*rf::mix(.25f,1.f,night)*(1.f-.61f*damage.engine)/(1.f+relative*relative);
-    const float glow=energy*smooth(11.f,54.f,distance)*(1.f-smooth(reach*.79f,reach,distance));
-    const float intensity=player?5.f:2.9f;
+    const float relative=distance/270.f;
+    const float energy=power*rf::mix(.19f,1.f,night)*(1.f-.61f*damage.engine)/(1.f+relative*relative);
+    const float glow=energy*smooth(22.f,59.f,distance)*(1.f-smooth(reach*.80f,reach,distance));
+    if (glow<=.003f) return;
+    const float intensity=player?3.7f:2.08f;
+    const float farHandoff=smooth(101.f,145.f,distance);
+    const float carPitch=rf::transformVector(pose,{0.f,0.f,1.f}).y;
     for (unsigned side=0;side<2u;++side) {
         const float intact=art.lampOutput(damage,side,true,lod);
         if (intact<=0.f) continue;
         const auto& lens=art.lamp(VehicleLampKind::Head,side,lod);
         const auto position=rf::transformPoint(pose,art.deformedPoint(damage,lens.position));
         const auto normal=rf::normalized(rf::transformVector(pose,lens.normal));
-        const auto towardEye=rf::normalized(eye-position);
-        const float facing=smooth(.19f,.72f,rf::dot(normal,towardEye));
-        const float upwardGlare=1.f-.75f*smooth(.018f,.21f,towardEye.y);
-        const float brightness=glow*intact*facing*upwardGlare;
+        const auto toLens=position-view.origin;
+        const float depth=rf::dot(toLens,view.forward);
+        if (depth<=.06f) continue;
+        const auto towardEye=rf::normalized(toLens*-1.f);
+        const float facing=smooth(.27f,.80f,rf::dot(normal,towardEye));
+        const float aboveAxis=towardEye.y-std::clamp(carPitch,-.09f,.09f);
+        const float upwardGlare=1.f-.81f*smooth(.017f,.18f,aboveAxis);
+        const float radius=lens.radius();
+        const float size=std::clamp(1.48f*std::sqrt(radius*rf::length(lens.span)),.046f,.224f);
+        // Feed the integrated emitter sprite when the mesh optic becomes
+        // subpixel, and crossfade by distance before the car itself is culled.
+        const float unresolved=1.f-smooth(.59f,1.55f,size*.51f*pixelsAtOneMetre/depth);
+        const float brightness=glow*intact*facing*upwardGlare*std::max(unresolved,farHandoff);
         if (brightness<=.003f) continue;
-        const float size=rf::mix(.080f,player?.29f:.23f,smooth(32.f,reach,distance));
-        lightSprites_.push_back({position+normal*.072f,{},
+        const float separation=std::clamp(radius*.25f,.010f,.029f);
+        lightSprites_.push_back({position+normal*separation,{},
             {tint.r*intensity,tint.g*intensity,tint.b*intensity,brightness},
             size,0.f,0.f,.17f,0.f,gfx::ParticleStyle::Light,{}});
     }

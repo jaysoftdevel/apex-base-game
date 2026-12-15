@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <locale>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -131,7 +132,7 @@ struct HardwareSample {
 };
 
 struct GpuSample {
-    double total,upload,geometry,shadow,fog,reflection,transparency,post,particles;
+    double total,upload,geometry,shadow,fog,reflection,transparency,post,particles,base,indirect,probe;
 };
 
 struct FrameRow {
@@ -142,6 +143,10 @@ struct FrameRow {
     std::uint64_t frame{},gpuUsageBytes{},gpuBudgetBytes{};
     unsigned width{},height{},outputWidth{},outputHeight{},draws{},triangles{},pendingMeshes{},particles{},lights{};
     std::size_t meshBytes{},mipBytes{};
+    std::size_t residentMeshBytes{},residentTextureBytes{};
+    double uploadCpuMs{},uploadFenceMs{};
+    unsigned localLights{},lightReferences{},shadowUpdates{};
+    std::string scenario;
     float speed{};
     bool vsync{};
 };
@@ -150,7 +155,7 @@ double frameTime(const FrameRow& row) {
     return row.intervalMs>0.?row.intervalMs:row.phases.frameMs;
 }
 
-std::string_view signal(const FrameRow& row) {
+std::string_view signal(const FrameRow& row,bool software) {
     const auto wall=frameTime(row);
     if (wall<slowFrameMs) return "normal";
     const auto& phases=row.phases;
@@ -160,7 +165,7 @@ std::string_view signal(const FrameRow& row) {
         *hardware.system.ramTotalMiB-*hardware.system.ramUsedMiB<512. && hardware.process.faults.value_or(0)>0.;
     const bool vramPressure=row.gpuBudgetBytes && row.gpuUsageBytes>=row.gpuBudgetBytes;
     if (ramPressure || vramPressure) return "memory pressure signal";
-    if (row.gpu && row.gpu->total>=wall*.68) return "GPU work";
+    if (row.gpu && row.gpu->total>=wall*.68) return software?"software renderer work":"GPU work";
     if (row.queueWaitMs>=wall*.42) return "GPU queue wait";
     if (row.meshCpuMs>=wall*.25) return "mesh streaming CPU work";
     if (phases.mainCpuMs && *phases.mainCpuMs>=wall*.58) return "main-thread CPU work";
@@ -216,6 +221,8 @@ struct PerformanceTrace::State {
     }
 
     void save() {
+        if (saveAttempted) return;
+        saveAttempted=true;
         worker.request_stop();
         worker.join();
         std::ofstream frames(directory/"frames.csv"),summary(directory/"summary.txt");
@@ -232,10 +239,13 @@ struct PerformanceTrace::State {
               "physical_read_mib_per_sample,page_faults_per_sample,volume_avg_disk_read_ms,width,height,draws,triangles,"
               "mesh_upload_bytes,mip_upload_bytes,pending_meshes,speed_kmh,vsync,game_scene_setup_ms,renderer_wall_ms,"
               "renderer_preparation_ms,mesh_stream_cpu_ms,gpu_transparent_mesh_ms,gpu_particles_ms,output_width,output_height,"
-              "particle_sprites,light_sprites,signal\n";
+              "particle_sprites,light_sprites,signal,scenario,resource_stream_cpu_ms,upload_fence_wait_ms,"
+              "gpu_base_lighting_ms,gpu_indirect_ms,gpu_probe_ms,mesh_resident_mib,texture_resident_mib,"
+              "local_lights,light_cluster_references,local_shadow_updates\n";
         const bool direct3d=driver.isDirect3D12();
         std::vector<double> times;
         times.reserve(rows.size());
+        std::map<std::string,std::vector<double>> scenarios;
         for (std::size_t i=0;i<rows.size();++i) {
             const auto& row=rows[(rows.size()==historyLimit?(cursor+i)%rows.size():i)];
             const auto& p=row.phases;
@@ -266,19 +276,34 @@ struct PerformanceTrace::State {
             field(frames,direct3d?std::optional(row.meshCpuMs):std::nullopt);
             field(frames,direct3d && row.gpu?std::optional(std::max(0.,row.gpu->transparency-row.gpu->particles)):std::nullopt);
             field(frames,direct3d && row.gpu?std::optional(row.gpu->particles):std::nullopt);
-            frames<<','<<row.outputWidth<<','<<row.outputHeight<<','<<row.particles<<','<<row.lights<<','<<signal(row)<<'\n';
+            frames<<','<<row.outputWidth<<','<<row.outputHeight<<','<<row.particles<<','<<row.lights<<','<<signal(row,driver.isSoftware())
+                <<','<<row.scenario<<','<<row.uploadCpuMs;
+            field(frames,direct3d?std::optional(row.uploadFenceMs):std::nullopt);
+            field(frames,row.gpu && row.gpu->base>0.?std::optional(row.gpu->base):std::nullopt);
+            field(frames,row.gpu && row.gpu->indirect>0.?std::optional(row.gpu->indirect):std::nullopt);
+            field(frames,row.gpu && row.gpu->probe>0.?std::optional(row.gpu->probe):std::nullopt);
+            frames<<','<<double(row.residentMeshBytes)/mib<<','<<double(row.residentTextureBytes)/mib<<','<<row.localLights
+                <<','<<row.lightReferences<<','<<row.shadowUpdates<<'\n';
             times.push_back(frameTime(row));
+            if (!row.scenario.empty()) scenarios[row.scenario].push_back(frameTime(row));
         }
-        std::ranges::sort(times);
+        const auto distribution=[&](std::vector<double>& values) {
+            std::ranges::sort(values);
+            const auto percentile=[&](std::size_t percent) { return values[(values.size()*percent+99u)/100u-1u]; };
+            const auto median=(values[(values.size()-1u)/2u]+values[values.size()/2u])*.5;
+            summary<<std::fixed<<std::setprecision(2)<<values.size()<<" frames, median "<<median<<" ms, p95 "
+                <<percentile(95)<<" ms, p99 "<<percentile(99)<<" ms, slowest "<<values.back()<<" ms.\n";
+        };
         summary<<"Apex Relay "<<APEX_RELAY_VERSION<<" frame timing\n"<<driver.renderer<<'\n'<<driver.version<<'\n';
         summary<<rows.size()<<" recent driving frames. Blank fields are unavailable.\n";
         if (!times.empty()) {
-            const auto index=(times.size()*95u+99u)/100u-1u;
-            const auto median=(times[(times.size()-1u)/2u]+times[times.size()/2u])*.5;
-            summary<<std::fixed<<std::setprecision(2)<<"Median "<<median<<" ms, p95 "<<times[index]
-                <<" ms, slowest "<<times.back()<<" ms.\n";
+            distribution(times);
             const auto slow=std::ranges::max_element(rows,{},frameTime);
-            summary<<"Slowest frame signal: "<<signal(*slow)<<". See frames.csv for overlapping signals and timings.\n";
+            summary<<"Slowest frame signal: "<<signal(*slow,driver.isSoftware())<<". See frames.csv for overlapping signals and timings.\n";
+        }
+        for (auto& [scenario,values]:scenarios) {
+            summary<<scenario<<" | ";
+            distribution(values);
         }
 #ifdef _WIN32
         summary<<"Process read counts may include cache and other I/O. Page-fault counts include soft faults.\n"
@@ -303,16 +328,18 @@ struct PerformanceTrace::State {
     std::vector<FrameRow> rows;
     std::size_t cursor{},last{};
     std::uint64_t gpuMatched{};
-    bool waitingForInterval=false;
+    bool waitingForInterval=false,saveAttempted=false;
     std::jthread worker;
 };
 
 PerformanceTrace::PerformanceTrace(const rf::Platform& platform,const std::filesystem::path& output)
     :state_(std::make_unique<State>(platform,output)) {}
 PerformanceTrace::~PerformanceTrace() {
-    try { state_->save(); }
+    try { finish(); }
     catch (const std::exception& error) { std::cerr<<"Apex Relay frame timing could not be saved: "<<error.what()<<'\n'; }
 }
+
+void PerformanceTrace::finish() { state_->save(); }
 
 void PerformanceTrace::observeInterval(double seconds) noexcept {
     auto& s=*state_;
@@ -321,7 +348,10 @@ void PerformanceTrace::observeInterval(double seconds) noexcept {
     s.waitingForInterval=false;
 }
 
-void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistics& graphics,float speed,bool vsync) {
+const std::filesystem::path& PerformanceTrace::directory() const { return state_->directory; }
+
+void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistics& graphics,float speed,bool vsync,
+                              std::string_view scenario) {
     auto& s=*state_;
     FrameRow row;
     row.atMs=Milliseconds(Clock::now()-s.started).count();
@@ -331,6 +361,8 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.rendererMs=graphics.cpuMilliseconds;
     row.prepareMs=graphics.preparationMilliseconds;
     row.meshCpuMs=graphics.meshStreamingCpuMilliseconds;
+    row.uploadCpuMs=graphics.resourceStreamingCpuMilliseconds;
+    row.uploadFenceMs=graphics.uploadFenceWaitMilliseconds;
     row.gpuUsageBytes=graphics.gpuMemoryUsageBytes;
     row.gpuBudgetBytes=graphics.gpuMemoryBudgetBytes;
     row.width=graphics.renderWidth;
@@ -344,8 +376,14 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.pendingMeshes=graphics.pendingStreamedMeshes;
     row.meshBytes=graphics.meshUploadBytes;
     row.mipBytes=graphics.mipUploadBytes;
+    row.residentMeshBytes=graphics.streamedMeshBytes;
+    row.residentTextureBytes=graphics.textureBytes;
+    row.localLights=graphics.localLights;
+    row.lightReferences=graphics.lightTileReferences;
+    row.shadowUpdates=graphics.localShadowUpdates;
     row.speed=speed;
     row.vsync=vsync;
+    row.scenario=scenario;
     {
         const std::lock_guard lock(s.mutex);
         row.hardware=s.hardware;
@@ -359,6 +397,11 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
         s.cursor=(s.cursor+1u)%historyLimit;
     }
     s.waitingForInterval=true;
+    collectGpu(graphics);
+}
+
+void PerformanceTrace::collectGpu(const rf::gfx::Statistics& graphics) {
+    auto& s=*state_;
     if (graphics.gpuTimingFrameId<=s.gpuMatched) return;
     s.gpuMatched=graphics.gpuTimingFrameId;
     for (std::size_t offset=0;offset<std::min<std::size_t>(s.rows.size(),240u);++offset) {
@@ -367,7 +410,8 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
         if (candidate.frame!=s.gpuMatched) continue;
         candidate.gpu=GpuSample{graphics.gpuMilliseconds,graphics.gpuUploadMilliseconds,graphics.geometryMilliseconds,
             graphics.shadowMilliseconds,graphics.volumetricMilliseconds,graphics.reflectionMilliseconds,
-            graphics.transparentMilliseconds,graphics.postMilliseconds,graphics.particleMilliseconds};
+            graphics.transparentMilliseconds,graphics.postMilliseconds,graphics.particleMilliseconds,
+            graphics.baseLightingMilliseconds,graphics.indirectMilliseconds,graphics.probeMilliseconds};
         break;
     }
 }

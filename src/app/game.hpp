@@ -41,6 +41,7 @@ public:
     void captureBenchmark(const std::filesystem::path& out);
     void captureBenchmarkSuite(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
+    void captureRouteProfile(const std::filesystem::path& out);
     void captureWorkshop(const std::filesystem::path& out);
     void captureCar(const std::filesystem::path& out, CarClass model);
     void captureFleet(const std::filesystem::path& out);

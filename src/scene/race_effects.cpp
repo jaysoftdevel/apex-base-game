@@ -30,10 +30,18 @@ float poweredSlip(const Vehicle& car,unsigned corner) {
     const float slip=smooth(.78f,1.52f,wheel.slipRatio*direction/wheel.surface.peakRatio);
     return load*slip*smooth(.51f,.88f,force/adhesion)*smooth(.48f,.90f,car.throttle);
 }
+
+std::optional<float> impactFloor(const Race& race,V3 contact) {
+    const auto down=race.world().rayCast(contact+V3{0,.23f,0},contact-V3{0,3.8f,0},{{},false,true});
+    if (down && down->normal.y>.55f) return down->position.y;
+    const float ground=race.terrain().elevationAt(contact);
+    if (contact.y>=ground-.12f && contact.y<=ground+3.8f) return ground;
+    return {};
+}
 }
 
 void RaceEffects::emit(unsigned count,V3 position,V3 velocity,gfx::ParticleStyle style,Color color,float size,float life,
-                       float spread,float gravity,float drag,float stretch,float positionJitter) {
+                       float spread,float gravity,float drag,float stretch,float positionJitter,std::optional<float> floor) {
     const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
     for (unsigned i=0;i<count && particles_.size()<limit;++i) {
         const auto rnd=[&](){return random01(++sequence_);};
@@ -41,6 +49,7 @@ void RaceEffects::emit(unsigned count,V3 position,V3 velocity,gfx::ParticleStyle
         const V3 jitter{rnd()-.5f,(style==gfx::ParticleStyle::Spark?.1f:-.26f)+rnd()*.85f,rnd()-.5f};
         gfx::ParticleSprite sprite;
         sprite.position=position+jitter*(style==gfx::ParticleStyle::Spark?.08f:positionJitter);
+        if (floor) sprite.position.y=std::max(sprite.position.y,*floor+.038f);
         sprite.velocity=velocity+jitter*spread;
         sprite.color=color;
         sprite.style=style;
@@ -48,8 +57,8 @@ void RaceEffects::emit(unsigned count,V3 position,V3 velocity,gfx::ParticleStyle
         sprite.rotation=r*rf::pi*2.f;
         sprite.stretch=stretch;
         sprite.softness=style==gfx::ParticleStyle::Spark?.2f:.66f;
-        if (style==gfx::ParticleStyle::Spark || style==gfx::ParticleStyle::Smoke)
-            sprite.flight=gfx::ParticleFlight{{},{},0.f,gravity,drag,0.f};
+        if (floor || style==gfx::ParticleStyle::Spark || style==gfx::ParticleStyle::Smoke)
+            sprite.flight=gfx::ParticleFlight{{},floor?V3{0,1,0}:V3{},0.f,gravity,drag,floor.value_or(0.f)};
         particles_.push_back({sprite,life*(.72f+.56f*rnd()),0,gravity,drag});
     }
 }
@@ -388,7 +397,7 @@ void RaceEffects::rainParticles(V3 position,V3 velocity,const WeatherFrame& weat
             .012f,.57f,1.35f,-3.5f,.16f,5.1f);
     }
 }
-void RaceEffects::roadsideParticles(const RoadsideImpact& hit) {
+void RaceEffects::roadsideParticles(const RoadsideImpact& hit,std::optional<float> floor) {
     if (!(hit.energy>0.f) || !std::isfinite(hit.energy)) return;
     struct Fragments {
         Color tint;
@@ -413,7 +422,7 @@ void RaceEffects::roadsideParticles(const RoadsideImpact& hit) {
     const V3 chips=drift-hit.normal*(hit.broke?.85f:-.95f)+V3{0,.76f+1.35f*strength,0};
     const unsigned fragments=2u+unsigned(float(material.amount)*strength*float(density_)*.53f);
     emit(fragments,hit.position,chips,gfx::ParticleStyle::Chip,
-        material.tint,material.size,.35f+.32f*strength,1.9f+3.1f*strength,-9.81f,.66f,.34f);
+        material.tint,material.size,.35f+.32f*strength,1.9f+3.1f*strength,-9.81f,.66f,.34f,.13f,floor);
 
     const bool shelter=hit.kind==RoadsideKind::BusShelter;
     const bool powered=hit.kind==RoadsideKind::StreetLight || hit.kind==RoadsideKind::TrafficLight;
@@ -422,14 +431,14 @@ void RaceEffects::roadsideParticles(const RoadsideImpact& hit) {
         const auto glass=hit.position+(shelter && hit.broke?V3{0,.65f,0}:V3{});
         const unsigned shards=4u+unsigned(float(density_)*(shelter?12.f:5.f)*strength);
         emit(shards,glass,chips+V3{0,.42f,0},gfx::ParticleStyle::Chip,{.65f,.83f,.86f,.86f},
-            .037f,.60f,2.1f+3.9f*strength,-9.81f,.52f,.25f);
+            .037f,.60f,2.1f+3.9f*strength,-9.81f,.52f,.25f,.13f,floor);
     }
     if (powered && hit.broke)
         emit(2u+unsigned(8.f*strength*float(density_)),hit.position,chips,gfx::ParticleStyle::Spark,
             {2.8f,1.51f,.63f,.80f},.018f,.21f,4.4f,-9.81f,1.0f,4.0f);
-    if (hit.broke || strength>.27f)
-        emit(2u+unsigned(8.f*strength),hit.position,drift*.51f+V3{0,.68f,0},gfx::ParticleStyle::Dust,
-            {.48f,.44f,.38f,.46f},.16f+.15f*strength,.75f,1.9f,.16f,1.5f,0);
+    if (floor && (hit.broke || strength>.27f))
+        emit(2u+unsigned(8.f*strength),{hit.position.x,*floor+.09f,hit.position.z},drift*.32f+V3{0,.38f,0},
+            gfx::ParticleStyle::Dust,{.48f,.44f,.38f,.46f},.16f+.15f*strength,.75f,1.5f,.09f,2.5f,0,.065f,floor);
 }
 void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,float dt,
         std::span<const RoadsideImpact> roadside) {
@@ -438,7 +447,8 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
     const auto& player=race.racers.front().vehicle;
     ageParticles(dt);
     for (const auto& event:roadside) {
-        if (rf::flatDistance(player.state.position,event.position)<75.f) roadsideParticles(event);
+        if (rf::flatDistance(player.state.position,event.position)<75.f)
+            roadsideParticles(event,impactFloor(race,event.position));
     }
     for (const auto& event:impacts) {
         const auto& impact=event.impact;
@@ -454,14 +464,20 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
         }
         constexpr uint32_t panels=crashPart(CrashPart::LeftHeadlight)-1u;
         constexpr uint32_t glazing=(crashPart(CrashPart::LeftFrontWheel)-1u)&~panels;
+        const auto floor=(impact.detached || impact.severity>.50f)?impactFloor(race,impact.point):std::nullopt;
         if (impact.detached&glazing)
             emit(7+density_*6,impact.point,impact.normal*3.4f+impact.tangent*.21f+V3{0,2.5f,0},
-                gfx::ParticleStyle::Chip,{.72f,.84f,.87f,.83f},.064f,.73f,7.3f,-9.81f,.42f,.26f);
+                gfx::ParticleStyle::Chip,{.72f,.84f,.87f,.83f},.064f,.73f,6.1f,-9.81f,.42f,.26f,.13f,floor);
         if (impact.detached&panels)
             emit(4+density_*3,impact.point,impact.normal*2.7f+impact.tangent*.13f+V3{0,1.8f,0},
-                gfx::ParticleStyle::Chip,{.32f,.34f,.36f,.91f},.038f,.56f,5.4f,-9.81f,.54f,.31f);
-        if (impact.severity>.50f) {
-            emit(9,impact.point,{0,.93f,0},gfx::ParticleStyle::Dust,{.48f,.43f,.39f,.48f},.37f,1.15f,3.8f,.17f,1.5f,0);
+                gfx::ParticleStyle::Chip,{.32f,.34f,.36f,.91f},.038f,.56f,5.0f,-9.81f,.54f,.31f,.13f,floor);
+        if (floor && impact.severity>.50f) {
+            const auto base=V3{impact.point.x,*floor+.087f,impact.point.z};
+            const float wet=race.weather().wetness;
+            const auto tint=blend({.50f,.46f,.41f,.52f},{.65f,.73f,.78f,.39f},wet);
+            const auto flow=V3{impact.tangent.x,0.f,impact.tangent.z};
+            emit(4u+density_*4u,base,flow*.105f+V3{0,.47f,0},wet>.42f?gfx::ParticleStyle::WaterMist:gfx::ParticleStyle::Smoke,
+                tint,.28f+.14f*impact.severity,1.32f,2.1f,.10f,2.8f,0,.09f,floor);
         }
     }
     if (emitInterval(dt)) {

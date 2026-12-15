@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.114 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.116 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -97,6 +97,7 @@ Desktop play tries the installed OpenGL driver first. Hardware-backed Mesa drive
 | `./run.sh --debug` | Launch the Debug game |
 | `./run.sh --benchmark /tmp/foundry` | Find the best tested graphics setup and write a report |
 | `./run.sh --benchmark-suite /tmp/glassport-suite --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
+| `./run.sh --route-profile /tmp/glassport-routes --size 1920x1080` | Profile the same motorway and city routes in dry day, dry night and wet night conditions |
 | `./build.sh --build-tests` | Compile the game and test executables |
 | `./test.sh` | Run the vehicle simulation and audio tests |
 | `./test.sh --headless` | Run tests in an existing EGL-only build |
@@ -156,9 +157,12 @@ Windows borderless fullscreen uses the monitor’s configured desktop resolution
 run.bat --gpu-info
 run.bat --verify-renderer
 run.bat --render-profile "D:\Profiles\Direct3D12" --windowed
+run.bat --route-profile "D:\Profiles\Routes" --size 1920x1080
 ```
 
 `--backend-info` reports the rendering API and feature support. The render profile records frame times and the renderer’s available pass counters.
+
+The route profile fixes the internal resolution at the requested size and disables VSync, interpolation, and dynamic scaling. It uses High on hardware renderers and Minimal on software renderers. Each route and weather condition records 120 measured frames after warm-up. The output folder contains per-frame timing and memory counters, percentiles, and route details.
 
 Run `test.bat --matrix` after building both configurations with tests to check hardware Direct3D 12 startup, rendered frames and the Windows regression suite.
 
@@ -185,6 +189,8 @@ On both platforms build launchers show the compiled targets and diagnostics and 
 A fresh profile uses the **Performance** graphics preset in borderless fullscreen at the desktop resolution. All stock presets, including **Minimal** and **Performance**, draw to at least 500 m using distant geometry. Existing stock presets adopt the new distance automatically. The FPS and frame-time overlay starts on. The game saves display and graphics choices, including custom settings, when they change and on a normal exit. Camera and transmission choices return on the next launch. Earlier profiles are imported automatically. Toggle the overlay with **F3** or in Settings. It stays in the driving HUD and uses measured frame time including presentation.
 
 A pair of values such as `HIGH / MEDIUM` shows the saved request and the active renderer setting. Advanced shader and lighting options are managed by the presets. Existing custom profiles retain their saved values.
+
+Switch **Driving HUD** to **Compact** in Settings for a smaller speed and gear display and quieter overlays. The radio display sits below the minimap. The FPS and frame-time overlay remains separately configurable.
 
 The HUD, map, showroom previews follow their submission order. F12 captures the rendered driving scene before HUD drawing. Frame interpolation is optional during driving with vertical sync on a display of at least 90 Hz while frame time is below 50 ms. Each presented frame receives the HUD at display resolution.
 

@@ -27,7 +27,7 @@ struct AudioLevels {
 };
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
     TitleLoad, TitleCareer, TitleBenchmark, TitleExit };
-enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsFps, SettingsBack };
+enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
@@ -50,6 +50,7 @@ struct MenuState {
     AudioLevels audio;
     UnitSystem units=UnitSystem::Metric;
     bool automaticTransmission=true;
+    bool compactDrivingHud{};
     uint64_t shopSpend{};
     GraphicsPreset preset=GraphicsPreset::Performance;
     PerformanceTier graphicsTier=PerformanceTier::Compatible;
@@ -128,9 +129,10 @@ public:
     Choice careerEvent(const Career&,const Track&,RaceRules,std::string_view status,const UiInput&,int& focus);
     void fps(double framesPerSecond,bool racing);
     void screenshotToast(float opacity);
-    void radioToast(std::string_view station,std::string_view track,float opacity);
+    void radioToast(std::string_view station,std::string_view track,float opacity,bool driving=false);
     void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,const WeatherFrame&);
     void setUnits(UnitSystem units) { units_=units; }
+    void setCompactDrivingHud(bool value) { compactDrivingHud_=value; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr);
     void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,unsigned carClass,std::string_view message={},
@@ -174,6 +176,7 @@ private:
     bool careerPortraitsPrepared_{};
     bool usableFont_{};
     UnitSystem units_=UnitSystem::Metric;
+    bool compactDrivingHud_{};
     float minimapRange_{};
     const Race* minimapRace_{};
     hud_detail::MinimapDistrict minimapDistrict_;

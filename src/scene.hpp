@@ -74,12 +74,13 @@ private:
     CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
-    void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&);
+    void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&,
+                          std::span<const Wheel>);
     void drawTurnLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,V3 eye,float distance,unsigned carIndex);
     void drawNpcBeam(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,const Damage&,
                      unsigned carIndex);
-    void drawHeadlightOptics(const VehicleArt&,unsigned lod,const Mat4&,const Damage&,V3 eye,
-                            float distance,float power,float night,float reach,bool player);
+    void drawHeadlightOptics(const VehicleArt&,unsigned lod,const Mat4&,const Damage&,const scene_detail::ViewBounds&,
+                            float pixelsAtOneMetre,float distance,float power,float night,float reach,bool player);
     struct RearLights {
         const VehicleArt* art{};
         const Damage* damage{};
