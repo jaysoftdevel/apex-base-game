@@ -13,7 +13,7 @@ import zlib
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from build_versions import read_version
-from check_assets import CAREER_ACTORS, FACADE_TEXTURES, STARTUP_ART, check_game, check_vehicles, check_world
+from check_assets import CAREER_ACTORS, CAREER_ROSTER, FACADE_TEXTURES, STARTUP_ART, check_game, check_vehicles, check_world
 
 
 GAME = Path(__file__).resolve().parents[1]
@@ -158,7 +158,7 @@ def pack_component(component, out, cooker=None, compiled_facades=None):
         else:
             check_game(GAME_ASSETS)
             files = {name: path for name, path in assets_in(GAME_ASSETS)
-                     if name in {"type.rlf", STARTUP_ART, *CAREER_ACTORS} or audio_asset(name, path)}
+                     if name in {"type.rlf", STARTUP_ART, CAREER_ROSTER, *CAREER_ACTORS} or audio_asset(name, path)}
         candidate = work / out.name
         write_package(candidate, files, raw_materials)
         candidate.replace(out)

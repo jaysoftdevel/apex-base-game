@@ -83,12 +83,15 @@ add_library(relay-simulation STATIC
     src/race_records.cpp
     src/racing_line.cpp
     src/traffic.cpp
+    src/parked_traffic.cpp
     src/race.cpp
     src/city_benchmark.cpp
     src/benchmark_telemetry.cpp
     src/graphics.cpp
     src/race/checkpoint.cpp
     src/race/collisions.cpp
+    src/race/grid.cpp
+    src/race/indicators.cpp
     src/race/roadside.cpp
     src/race/progress.cpp)
 target_link_libraries(relay-simulation PUBLIC relay-vehicles)
@@ -115,7 +118,6 @@ add_executable(apex-relay
     src/main.cpp
     src/scene.cpp
     src/audio.cpp
-    src/career_foley.cpp
     src/music.cpp
     src/hud.cpp
     src/app/capture_game.cpp
@@ -137,7 +139,6 @@ add_executable(apex-relay
     src/app/input.cpp
     src/app/launch_splash.cpp
     src/app/loading_screen.cpp
-    src/app/opening.cpp
     src/app/performance_trace.cpp
     src/app/preferences.cpp
     src/app/render_profile.cpp
@@ -153,21 +154,21 @@ add_executable(apex-relay
     src/hud/graphics_menus.cpp
     src/hud/map_symbols.cpp
     src/hud/menus.cpp
-    src/hud/opening.cpp
     src/hud/paint_shop.cpp
     src/hud/radio.cpp
     src/hud/title.cpp
     src/hud/workshop.cpp
     src/hud/world_map.cpp
     src/scene/city_lighting.cpp
-    src/scene/career_intro.cpp
-    src/scene/career_intro_actor.cpp
-    src/scene/career_intro_set.cpp
+    src/scene/street_lighting.cpp
+    src/scene/vehicle_rear_lighting.cpp
+    src/scene/vehicle_headlighting.cpp
+    src/scene/parked_cars.cpp
+    src/scene/career_portraits.cpp
     src/scene/city_visibility.cpp
     src/scene/driving_view.cpp
     src/scene/garage_view.cpp
     src/scene/navigation_art.cpp
-    src/scene/opening_stage.cpp
     src/scene/pedestrians.cpp
     src/scene/race_effects.cpp)
 target_link_libraries(apex-relay PRIVATE relay-simulation relay-vorbis)

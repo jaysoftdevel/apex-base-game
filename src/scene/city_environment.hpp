@@ -40,7 +40,7 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     const float cloudTransmission=std::exp(-2.60f*overcast);
     const float mistTransmission=std::exp(-1.65f*seaMist-.46f*rain);
     environment.sunDirection=sun;
-    environment.sunIntensity=2.87f*solarVisibility*cloudTransmission*mistTransmission;
+    environment.sunIntensity=2.64f*solarVisibility*cloudTransmission*mistTransmission;
     environment.sunAngularRadius=rf::mix(.00465f,.064f,std::max({overcast,.74f*seaMist,.53f*rain}));
     environment.explicitSunDisc=true;
     const float shadowReach=std::array{0.f,78.f,122.f,150.f,195.f}[unsigned(graphics.shadows)];
@@ -49,14 +49,17 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
 
     // Diffuse sky light survives cloud cover. Wet ground absorbs more diffuse light
     // while the existing material pipeline handles the stronger grazing reflections.
-    const Color clearSky=blend({.024f,.043f,.080f,1.f},{.405f,.555f,.765f,1.f},day);
-    const Color cloudSky=blend({.031f,.039f,.059f,1.f},{.324f,.372f,.438f,1.f},day);
+    const Color clearSky=blend({.021f,.034f,.054f,1.f},{.456f,.557f,.697f,1.f},day);
+    const Color cloudSky=blend({.020f,.026f,.035f,1.f},{.310f,.357f,.414f,1.f},day);
     const float diffuseCloud=std::max(overcast,.70f*seaMist);
-    environment.skyColor=blend(blend(clearSky,{.098f,.150f,.276f,1.f},twilight*.65f),cloudSky,diffuseCloud);
-    const Color dryBounce=blend({.030f,.036f,.054f,1.f},{.237f,.210f,.185f,1.f},day);
-    const Color wetBounce=blend({.020f,.026f,.043f,1.f},{.142f,.143f,.152f,1.f},day);
+    const Color sky=blend(blend(clearSky,{.098f,.150f,.276f,1.f},twilight*.65f),cloudSky,diffuseCloud);
+    const float cloudTwilight=diffuseCloud*smooth(-.32f,-.085f,altitude)*(1.f-smooth(.03f,.24f,altitude));
+    environment.skyColor=blend(sky,{.088f,.109f,.138f,1.f},.67f*cloudTwilight);
+    const Color dryBounce=blend({.027f,.032f,.046f,1.f},{.229f,.210f,.188f,1.f},day);
+    const Color wetBounce=blend({.017f,.022f,.032f,1.f},{.120f,.124f,.133f,1.f},day);
     environment.groundColor=blend(dryBounce,wetBounce,wetGround);
-    environment.ambientIntensity=rf::mix(.63f,.78f,day)+.12f*diffuseCloud*day+.092f*twilight;
+    environment.ambientIntensity=(rf::mix(.56f,.82f,day)+.11f*diffuseCloud*day+.076f*twilight)*
+        (1.f-.09f*std::max(rain,wetGround*overcast));
 
     // Each image fades to procedural sky at the exchange elevation. The analytical sun
     // continues moving through the transition while the daylight photograph stays oriented.
@@ -84,16 +87,16 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         std::max(1.f,hazeHeight*.12f/graphics.fogHeightFalloff):1.e5f;
     // Beer–Lambert extinction for the clear air plus rain or low coastal mist.
     const float dryExtinction=.000088f+.00015f*overcast;
-    const float weatherExtinction=std::max(.00305f*seaMist,.00097f*rain);
+    const float weatherExtinction=std::max(.00305f*seaMist,.00077f*rain);
     const bool scattering=distanceHaze || graphics.volumetricFog!=gfx::Quality::Off;
-    const Color airTint=blend({.48f,.59f,.79f,1.f},{.71f,.79f,.89f,1.f},day);
+    const Color airTint=blend({.39f,.49f,.66f,1.f},{.68f,.755f,.84f,1.f},day);
     const Color clearAir=blend(airTint,{.88f,.51f,.36f,1.f},twilight*.62f);
     const Color cloudTint=blend({.40f,.48f,.61f,1.f},{.59f,.64f,.71f,1.f},day);
     environment.aerial={scattering?std::min(.25f,fogScale*(dryExtinction+weatherExtinction)):0.f,
         1.f,verticalScale,blend(clearAir,cloudTint,std::max(overcast,.86f*seaMist)),
         rf::mix(.77f,.52f,day)*(1.f-.26f*twilight-.12f*rain)};
     const float atmosphericGlow=std::max(.78f*seaMist,.64f*rain);
-    environment.bloomScale=rf::mix(.71f,.82f,day)*(1.f-.39f*atmosphericGlow);
+    environment.bloomScale=rf::mix(.66f,.76f,day)*(1.f-.50f*atmosphericGlow);
 
     environment.atmosphere.time=float(weather.seconds);
     environment.atmosphere.enabled=atmosphere;
@@ -120,7 +123,7 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         rf::clamp(.065f+.935f*dimSky+.27f*overcast+.20f*poorVisibility),
         smooth(.11f,.91f,visibility),
         rf::mix(.005f,1.f,smooth(.10f,.88f,visibility)),
-        rf::mix(.016f,.58f,std::max(seaMist,.72f*rain))
+        .18f*std::max(seaMist,.52f*rain)
     };
 }
 

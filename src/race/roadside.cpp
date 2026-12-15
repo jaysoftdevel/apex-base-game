@@ -82,8 +82,10 @@ void Race::addObstacles(std::span<const WorldObstacle> obstacles) {
     std::map<RoadsideTile,std::vector<jsd::StaticBox>> tiles;
     for (const auto& obstacle:obstacles) {
         const auto p=obstacle.position;
-        const Quat rotation{0,std::sin(obstacle.yaw*.5f),0,std::cos(obstacle.yaw*.5f)};
+        const float sy=std::sin(obstacle.yaw*.5f),cy=std::cos(obstacle.yaw*.5f);
         if (obstacle.roadsideSign==~0u) {
+            const float sx=std::sin(obstacle.pitch*.5f),cx=std::cos(obstacle.pitch*.5f);
+            const Quat rotation{cy*sx,sy*cx,-sy*sx,cy*cx};
             tiles[tileAt(p)].push_back({p,obstacle.halfExtent,rotation});
             continue;
         }
@@ -93,13 +95,14 @@ void Race::addObstacles(std::span<const WorldObstacle> obstacles) {
         const auto index=roadsideSigns_.size();
         roadsideAppearances_[appearance]=index;
         auto& prop=roadsideSigns_.emplace_back();
+        prop.barrierMounted=obstacle.barrierMounted;
         prop.appearance=appearance;
         prop.position=p;
         prop.halfExtent=obstacle.halfExtent;
         prop.kind=obstacle.roadsideKind;
         prop.yaw=obstacle.yaw;
         prop.cachedState.position=p;
-        prop.cachedState.rotation=rotation;
+        prop.cachedState.rotation={0.f,sy,0.f,cy};
         const auto tile=tileAt(p);
         roadsideSignTiles_[tile].push_back(index);
         if (containsTile(activeRoadsideTiles_,tile)) createRoadsideBody(index);
@@ -252,6 +255,43 @@ void Race::collideRoadside(RoadsideSign& prop,const jsd::Contact& hit,bool vehic
     if (!prop.broken && !vehicleContact) return;
     emitRoadsideImpact(prop,hit.position,hit.a==prop.body?hit.normal:hit.normal*-1.f,
         hit.estimatedNormalImpulseNs*hit.closingSpeedMps*.5f,broke);
+}
+
+void Race::transferBarrierImpact(const jsd::Contact& hit,V3 direction) {
+    if (hit.closingSpeedMps<9.f || std::abs(direction.y)>.46f ||
+        hit.estimatedNormalImpulseNs<500.f) return;
+    const auto [x,z]=tileAt(hit.position);
+    float closest=1.15f;
+    std::size_t selected=noProp;
+    for (int i=x-1;i<=x+1;++i) for (int j=z-1;j<=z+1;++j) {
+        const auto tile=roadsideSignTiles_.find({i,j});
+        if (tile==roadsideSignTiles_.end()) continue;
+        for (const auto index:tile->second) {
+            const auto& prop=roadsideSigns_[index];
+            if (!prop.barrierMounted || prop.broken || prop.pendingRelease || prop.body==jsd::Body{}) continue;
+            const float anchor=prop.position.y-prop.halfExtent.y;
+            if (hit.position.y<anchor-.15f || hit.position.y>anchor+1.25f) continue;
+            const float distance=rf::flatDistance(prop.position,hit.position);
+            if (distance<closest) {
+                selected=index;
+                closest=distance;
+            }
+        }
+    }
+    if (selected==noProp) return;
+    auto& prop=roadsideSigns_[selected];
+    const auto profile=propPhysics(prop);
+    const float impulse=std::min(profile.mass*8.f,hit.estimatedNormalImpulseNs*.11f*(1.f-.35f*closest));
+    if (impulse<profile.mountImpulse) return;
+    world_.motionType(prop.body,jsd::MotionType::Dynamic);
+    const auto point=prop.position+V3{0,prop.halfExtent.y*.62f,0};
+    world_.impulseAt(prop.body,(direction+V3{0,.26f,0})*impulse,point);
+    prop.broken=prop.moving=true;
+    prop.releaseTime=roadsideTime_;
+    prop.restTime=0.f;
+    fallenSigns_.push_back(selected);
+    movingRoadsideSigns_.push_back(selected);
+    emitRoadsideImpact(prop,point,direction,impulse*impulse/(2.f*profile.mass),true);
 }
 
 void Race::settleRoadsideSigns(float dt) {

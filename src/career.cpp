@@ -90,7 +90,7 @@ const VenueChallenge& venueChallenge(Venue venue,DriverSkill skill) {
         {"Smooth lines through rolling turns",.87f,.88f,.99f,.85f,1.10f,4500},
         {"Fast sweeps and controlled braking",1.01f,1.08f,1.18f,1.08f,.89f,6250}};
     const auto type=trackInfo(venue).type;
-    if (type==EventType::Drag) return drag[unsigned(skill)];
+    if (type==EventType::Drag || type==EventType::Staging) return drag[unsigned(skill)];
     if (type==EventType::Endurance) return endurance[unsigned(skill)];
     if (venue>=Venue::HighridgeCircuit) return suburban[unsigned(skill)];
     return challenges[unsigned(venue)%std::size(challenges)][unsigned(skill)];
@@ -101,7 +101,7 @@ PerformanceClass performanceClass(CarClass model,const Tune& tune) {
     installed.parts=tune.parts;
     const auto setup=setupFor(spec,installed);
     const auto tier=[&](UpgradePart part) { return float(installed.parts[unsigned(part)]); };
-    // The Daybreak 20 earns its classes against the single-make field.
+    // Retain the Daybreak 20's established record and payout divisions.
     const float classOffset=model==productionCar?63.f:0.f;
     const float score=classOffset+tunedPowerKw(spec,setup)*1000.f/spec.mass+2.2f*tier(UpgradePart::Tires)+
         1.4f*tier(UpgradePart::Brakes)+1.2f*tier(UpgradePart::Transmission)+

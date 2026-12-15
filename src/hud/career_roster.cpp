@@ -1,8 +1,11 @@
 #include "hud_detail.hpp"
 #include "career_profile.hpp"
-#include "scene/career_intro_detail.hpp"
+#include "scene/career_portraits.hpp"
 
+#include <frontier/platform.hpp>
+#include <jsd/assets.hpp>
 #include <iostream>
+#include <stdexcept>
 
 namespace relay {
 
@@ -25,15 +28,22 @@ void Interface::prepareCareerPortraits() {
     if (careerPortraitsPrepared_) return;
     careerPortraitsPrepared_=true;
     try {
-        career_intro::Assets assets(renderer_);
+        const auto image=jsd::loadImage(rf::executableDirectory()/"assets"/"career"/"roster.jpg");
+        if (image.width!=1536 || image.height!=1024) throw std::runtime_error("Unexpected career portrait atlas size");
+        careerRosterPhoto_=renderer_.createTexture(image.width,image.height,image.rgba,false);
+        if (careerRosterPhoto_.value) return;
+    } catch (const std::exception& error) {
+        std::cerr<<"Apex Relay could not load the career roster photo: "<<error.what()<<'\n';
+    }
+    try {
+        CareerPortraits portraits(renderer_);
         for (std::size_t atlas=0;atlas<careerPortraitAtlases_.size();++atlas) {
             const unsigned first=unsigned(atlas)*portraitsPerAtlas;
             const unsigned count=std::min(unsigned(portraitsPerAtlas),careerCharacterCount-first);
             std::array<std::vector<gfx::Draw>,portraitsPerAtlas> draws;
             std::array<gfx::MeshPreview,portraitsPerAtlas> previews;
             for (unsigned i=0;i<count;++i) {
-                const career_intro::Actor actor(assets,first+i);
-                actor.portrait(draws[i]);
+                portraits.build(first+i,draws[i]);
                 previews[i]={draws[i]};
             }
             careerPortraitAtlases_[atlas]=renderer_.createMeshPreviews(portraitWidth,portraitHeight,
@@ -74,7 +84,14 @@ Choice Interface::careerRoster(const UiInput& input,int& focus) {
         const float x=bounds.x+11.f,y=bounds.y+10.f;
         const int atlas=i/portraitsPerAtlas;
         const int tile=i%portraitsPerAtlas;
-        if (const auto texture=careerPortraitAtlases_[atlas];texture.value) {
+        if (careerRosterPhoto_.value) {
+            const float column=float(i%columns),row=float(i/columns);
+            constexpr float border=2.f/512.f;
+            constexpr float cropBottom=border+(1.f-border*2.f)*height/width;
+            renderer_.imageRegion(careerRosterPhoto_,x,y,width,height,
+                {(column+border)/float(columns),(row+border)/float(rows),
+                 (column+1.f-border)/float(columns),(row+cropBottom)/float(rows)});
+        } else if (const auto texture=careerPortraitAtlases_[atlas];texture.value) {
             const int count=std::min(portraitsPerAtlas,int(careerCharacterCount)-atlas*portraitsPerAtlas);
             const int rowsInAtlas=(count+portraitsPerRow-1)/portraitsPerRow;
             constexpr float crop=.79f,left=(1.f-crop)*.5f,top=.07f;
@@ -123,43 +140,6 @@ Choice Interface::careerRoster(const UiInput& input,int& focus) {
     footer("ARROWS  BROWSE    ENTER / A  BEGIN CAREER    ESC  BACK");
 
     return input.accept || (hover && input.click)?Choice{focus}:Choice{};
-}
-
-void Interface::careerIntroCaption(CareerCharacter character,float seconds) {
-    const auto& profile=careerProfile(character);
-    constexpr std::array<std::array<std::string_view,2>,careerCharacterCount> thoughts{{
-        {"The last bus left Westbank on Friday.","Rosa would have checked my tire pressures twice."},
-        {"First morning in years without a ticket printer.","My sister left the stopwatch in the glove box."},
-        {"Rain changed everything at the Eastbank survey.","Today I'll find out what the notebook missed."},
-        {"Dad used to test the alternator before breakfast.","He said he'd be at the fence for my first start."},
-        {"Someone else has the keys to the tow truck today.","I hope nobody needs it at the first corner."},
-        {"I've never watched a starting grid from the inside.","The marshal asked for a photograph from the driver's seat."},
-    }};
-    const auto credit=[&](std::string_view name,std::string_view location,float first,float last) {
-        if (seconds<=first || seconds>=last) return;
-        const float opacity=rf::clamp((seconds-first)/.58f)*rf::clamp((last-seconds)/.62f);
-        label(name,67,598,26,{0,0,0,opacity*.76f},Display);
-        label(name,65,596,26,{white.r,white.g,white.b,opacity},Display);
-        label(location,67,634,12,{0,0,0,opacity*.76f},Mono);
-        label(location,65,632,12,{white.r,white.g,white.b,opacity*.92f},Mono);
-    };
-    credit(profile.name,"WILLOW VALLEY ROAD  /  06:12",.55f,3.8f);
-    credit("Moorland Safehouse","06:34",29.42f,33.f);
-    const auto thought=[&](unsigned line,float start,float end) {
-        if (seconds<start || seconds>=end) return;
-        const auto text=thoughts[unsigned(character)][line];
-        const float opacity=rf::clamp((seconds-start)/.45f)*rf::clamp((end-seconds)/.65f);
-        const float width=measure(text,17.f,Regular);
-        renderer_.roundedRect(628.f-width*.5f,622.f,width+24.f,30.f,3.f,{.008f,.009f,.012f,opacity*.68f});
-        label(text,640.f-width*.5f,627.f,17,{white.r,white.g,white.b,opacity});
-    };
-    thought(0,4.2f,9.12f);
-    thought(1,17.1f,24.5f);
-    if (seconds<3.8f || (seconds>=25.f && seconds<28.3f)) return;
-    constexpr std::string_view skip="ESC / ENTER / A  SKIP";
-    const float opacity=rf::clamp((seconds-3.8f)/.40f);
-    right(skip,1221,687,11,{0,0,0,opacity*.84f},Mono);
-    right(skip,1220,685,11,{white.r,white.g,white.b,opacity*.84f},Mono);
 }
 
 } // namespace relay

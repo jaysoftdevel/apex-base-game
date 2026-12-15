@@ -2,6 +2,7 @@
 
 #include "career.hpp"
 #include "racing_line.hpp"
+#include "parked_traffic.hpp"
 #include "traffic.hpp"
 #include "world_weather.hpp"
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <unordered_map>
 
 namespace relay {
+struct WorldArt;
 constexpr unsigned fieldSize = 8;
 constexpr unsigned roundCount = 4;
 constexpr std::array<Venue,roundCount> seriesVenues{Venue::Westbank,Venue::River,Venue::Orchard,Venue::Lakeside};
@@ -83,6 +85,8 @@ struct Racer {
     unsigned recoveries{},consecutiveRescues{};
     float aiOffset{}, gridLane{};
     float scrapeCooldown{};
+    Tune gridTune{};
+    LaneIndicator indicator{};
 };
 enum class GarageAccess { Away, Stop, Ready };
 GarageAccess garageAccess(const Vehicle&);
@@ -131,6 +135,7 @@ struct RoadsideSign {
     double releaseTime{}, lastImpact=-10.;
     float restTime{};
     bool moving{}, pendingRelease{};
+    bool barrierMounted{};
 };
 
 struct Entry {
@@ -164,6 +169,8 @@ public:
     const Driver& opponent(unsigned index) const { return field_[index]; }
     void addObstacles(std::span<const WorldObstacle>);
     void addPromenade(const PromenadeGround&);
+    void addCityScenery(const WorldArt&);
+    const ParkedTraffic& parkedTraffic() const { return parking_; }
     Order order() const;
     RivalIntervals rivalIntervals(const Order&) const;
     std::array<bool,fieldSize> classified() const;
@@ -177,11 +184,7 @@ public:
     bool freeDrive() const { return freeDrive_; }
     unsigned waterRecoveries() const { return waterRecoveries_; }
     bool carLights=true;
-    unsigned indicatorMode{};
-    double signalStarted{};
-    unsigned litIndicators() const {
-        return indicatorMode && std::fmod(std::max(0.,weather().seconds-signalStarted),.76)<.41?indicatorMode:0u;
-    }
+    unsigned litIndicators(unsigned racer) const { return racer==0u?0u:racers[racer].indicator.lit(); }
     const OpenWorld* openWorld() const { return openWorld_; }
     const TerrainSurface& terrain() const { return weatherSurface_; }
     void setWeather(const WeatherFrame& frame) { weatherSurface_.setWeather(frame); }
@@ -226,10 +229,13 @@ private:
     void releaseRoadsideSigns(float dt);
     void settleRoadsideSigns(float dt);
     void collideRoadside(RoadsideSign&,const jsd::Contact&,bool vehicleContact);
+    void transferBarrierImpact(const jsd::Contact&,V3 direction);
     void emitRoadsideImpact(RoadsideSign&,V3 position,V3 normal,float joules,bool broke);
     static float roadsideStrikeSpeed(const RoadsideSign&,float closingSpeed);
     jsd::PhysicsWorld world_;
+    jsd::Body motorwayStructure_{};
     AmbientTraffic traffic_;
+    ParkedTraffic parking_;
     std::vector<RaceImpact> impacts_;
     std::vector<RoadsideImpact> roadsideImpacts_;
     std::vector<Debris> debris_;

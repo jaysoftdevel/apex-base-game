@@ -159,7 +159,7 @@ void Game::enterCareer() {
         return;
     }
     if (pendingCareerCharacter_ || !careerSaveReady_) {
-        if (pendingCareerCharacter_) beginCareerIntro();
+        if (pendingCareerCharacter_) startNewCareer();
         else chooseCareerCharacter();
         return;
     }

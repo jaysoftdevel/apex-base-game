@@ -10,8 +10,6 @@
 
 namespace relay::scene_detail {
 
-inline constexpr float cityTextureReach=1500.f;
-
 struct ViewBounds {
     V3 origin, forward, right, up;
     float vertical, horizontal;
@@ -32,7 +30,9 @@ struct ViewBounds {
     rf::CullingFrustum textureGuard(const gfx::Camera& camera,float aspect,float reach) const {
         constexpr float guard=30.f*rf::pi/180.f;
         const float side=std::min(std::atan(horizontal)+guard,89.5f*rf::pi/180.f);
-        auto projection=rf::perspective(camera.fovDegrees*rf::pi/180.f,aspect,camera.nearPlane,reach);
+        // This is a prefetch volume. A slightly farther near plane keeps the
+        // extracted far plane accurate over the 3 km streaming distance.
+        auto projection=rf::perspective(camera.fovDegrees*rf::pi/180.f,aspect,std::max(.50f,camera.nearPlane),reach);
         projection.m[0]=1.f/std::tan(side);
         return rf::CullingFrustum(projection*rf::lookAt(origin,origin+forward));
     }

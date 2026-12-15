@@ -12,7 +12,6 @@
 #include <jsd/timing.hpp>
 #include <random>
 
-namespace relay::career_intro { class Film; }
 
 namespace relay::app {
 
@@ -30,7 +29,6 @@ public:
     ~Game();
     bool frame(double seconds,const Input& input);
     void startInteractive(PerformanceTrace*,LoadingScreen&);
-    void showOpening(LoadingScreen*,const std::filesystem::path& capture={});
     bool drivingView() const { return screen_==Screen::Race && !mapOpen_; }
     bool mapOpen() const { return mapOpen_; }
     bool canOrbit() const {
@@ -96,8 +94,8 @@ private:
     CarClass showroomCar() const { return showroomCars_.at(showroomSelection_); }
     void enterCareer();
     void chooseCareerCharacter();
-    void beginCareerIntro();
-    void finishCareerIntro();
+    static std::pair<V3,V3> newCareerSpawn();
+    void startNewCareer();
     void archiveCareer() const;
     enum class StartMode { Career, City, Championship };
     void chooseDifficulty(StartMode);
@@ -158,8 +156,6 @@ private:
     std::array<BodyProgress,carCount> body_{};
     Career career_;
     std::optional<CareerCharacter> pendingCareerCharacter_;
-    std::unique_ptr<career_intro::Film> careerIntro_;
-    float careerIntroSeconds_{};
     Facility showroom_=Facility::MotorExchange;
     std::vector<CarClass> showroomCars_;
     unsigned showroomSelection_{};

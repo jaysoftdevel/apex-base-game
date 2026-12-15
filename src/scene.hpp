@@ -1,5 +1,7 @@
 #pragma once
 
+#include "scene/city_detail.hpp"
+
 #include "race.hpp"
 
 #include "camera_orbit.hpp"
@@ -15,6 +17,7 @@
 namespace relay {
 
 enum class CareerCharacter : unsigned char;
+namespace scene_detail { struct ViewBounds; }
 
 // Keep existing indices stable for saved camera preferences.
 enum class CameraView { Chase, Close, Hood, Cockpit, Bumper, FarChase, Count };
@@ -26,6 +29,7 @@ public:
     void prepare(const LoadingProgress& loading={},std::optional<V3> start={},
                  std::unique_ptr<CityBuild> preloaded={},V3 preloadOrigin={});
     void prepareDrivingVehicles(const Race&,const LoadingProgress& loading={});
+    void prepareCareerDriver(CareerCharacter character) { drivers_.prepareCareerHead(unsigned(character)); }
     void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
     void streamCity(float dt);
     std::size_t pendingCityClusters() const { return cityBuild_?cityBuild_->pendingClusters():0; }
@@ -61,7 +65,7 @@ private:
         float alpha=1.f;
         float deltaSeconds{};
     };
-    struct CityLighting { float beamPower, beamScattering; };
+    struct CityLighting { float beamPower, beamScattering, night, rearRoadFilm; };
     enum class Shot { Garage, Chase, Close, Hood, Orbit, Cockpit };
     void resetCameraTracking();
     void primeCityView(const gfx::Camera&);
@@ -71,19 +75,23 @@ private:
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
     void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&);
-    void drawPlayerIndicators(const VehicleArt&,unsigned lod,const Mat4&,float distance,const VehicleLook&);
-    void drawNpcBeam(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,const Damage&,unsigned carIndex);
-    struct NpcRearLights {
+    void drawTurnLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,V3 eye,float distance,unsigned carIndex);
+    void drawNpcBeam(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,const Damage&,
+                     unsigned carIndex);
+    void drawHeadlightOptics(const VehicleArt&,unsigned lod,const Mat4&,const Damage&,V3 eye,
+                            float distance,float power,float night,float reach,bool player);
+    struct RearLights {
         const VehicleArt* art{};
         const Damage* damage{};
         Mat4 pose{};
         unsigned lod{}, index{};
-        float distance=1.e6f, brake{}, visibility{};
+        float distance=1.e6f, brake{}, running{}, visibility{};
     };
-    void addNpcRearGlow(const NpcRearLights&,V3 eye,float night,float reach);
-    void drawNpcRearReflection(const NpcRearLights&,float night,float wetness,float capacityFade);
+    void addNpcRearGlow(const RearLights&,V3 eye,float night,float reach);
+    void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);
     void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
     void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
+    void drawParkedCars(const ParkedTraffic&,const scene_detail::ViewBounds&,float wetness);
     void drawRoute(const Race&,const gfx::Camera&);
     void drawNavigation(const Navigation&);
     void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
@@ -91,7 +99,7 @@ private:
     gfx::Renderer& renderer_;
     const OpenWorld& map_;
     DriverArt drivers_;
-    std::array<std::unique_ptr<VehicleArt>,carCount> vehicles_;
+    std::array<std::unique_ptr<VehicleArt>,carModelCount> vehicles_;
     bool trafficPrepared_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);
     float aspect_=16.f/9.f;
@@ -143,7 +151,7 @@ private:
             std::size_t nextRoot{};
             unsigned nextBatch{}, endBatch{};
         };
-        std::array<Cursor,3> bands;
+        std::array<Cursor,scene_detail::cityTextureBands.size()> bands;
         const WorldArt* world{};
         V3 position{}, direction{};
     } cityTextureScan_;

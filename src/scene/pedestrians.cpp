@@ -39,8 +39,9 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
         const SidewalkWalk* walk;
         V3 position;
         float distance, along, yaw, pace;
+        unsigned seed;
     };
-    std::array<Visible,16> nearest;
+    std::array<Visible,32> nearest;
     unsigned count=0;
     for (const auto& walk:world.sidewalkWalks) {
         if (rf::flatDistance(walk.start,camera.position)>range+27.f) continue;
@@ -50,31 +51,38 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
         const float travelTime=length/cruise+accelTime;
         constexpr float turnTime=.81f;
         const float legTime=travelTime+turnTime;
-        const float clock=float(std::fmod(weather.seconds+79.0*random01(walk.seed),double(legTime*2.f)));
-        const bool back=clock>=legTime;
-        const float walkClock=clock-(back?legTime:0.f);
-        const float stop=std::max(0.f,travelTime-walkClock);
-        float along=cruise*(walkClock-accelTime*.5f);
-        if (walkClock<accelTime) along=.5f*cruise*walkClock*walkClock/accelTime;
-        else if (stop<accelTime) along=length-.5f*cruise*stop*stop/accelTime;
-        const V3 position=rf::mix(walk.start,walk.end,(back?length-along:along)/length);
-        const float distance=rf::flatDistance(position,camera.position);
-        if (distance>=range || !bounds.sees(position+V3{0,1.05f,0},{.45f,1.19f,.45f},range,1.f)) continue;
-        const auto end=nearest.begin()+count;
-        const auto at=std::lower_bound(nearest.begin(),end,distance,[](const Visible& item,float d){return item.distance<d;});
-        if (at==nearest.end()) continue;
         const auto direction=walk.end-walk.start;
-        const float turn=smooth(travelTime,legTime,walkClock);
-        const float pace=rf::clamp(std::min(walkClock,stop)/accelTime);
-        count=std::min(unsigned(nearest.size()),count+1);
-        std::move_backward(at,nearest.begin()+count-1,nearest.begin()+count);
-        *at={&walk,position,distance,along,std::atan2(direction.x,direction.z)+(float(back)+turn)*rf::pi,pace};
+        const auto cross=rf::normalized(rf::cross(V3{0,1,0},direction));
+        const float yaw=std::atan2(direction.x,direction.z);
+        for (const unsigned index:{0u,1u}) {
+            const float clock=float(std::fmod(weather.seconds+79.0*random01(walk.seed)+float(index)*legTime,
+                double(legTime*2.f)));
+            const bool back=clock>=legTime;
+            const float walkClock=clock-(back?legTime:0.f);
+            const float stop=std::max(0.f,travelTime-walkClock);
+            float along=cruise*(walkClock-accelTime*.5f);
+            if (walkClock<accelTime) along=.5f*cruise*walkClock*walkClock/accelTime;
+            else if (stop<accelTime) along=length-.5f*cruise*stop*stop/accelTime;
+            const V3 position=rf::mix(walk.start,walk.end,(back?length-along:along)/length)+
+                cross*(index==0u?-.24f:.24f);
+            const float distance=rf::flatDistance(position,camera.position);
+            if (distance>=range || !bounds.sees(position+V3{0,1.05f,0},{.45f,1.19f,.45f},range,1.f)) continue;
+            const auto end=nearest.begin()+count;
+            const auto at=std::lower_bound(nearest.begin(),end,distance,
+                [](const Visible& item,float d){return item.distance<d;});
+            if (at==nearest.end()) continue;
+            const float turn=smooth(travelTime,legTime,walkClock);
+            const float pace=rf::clamp(std::min(walkClock,stop)/accelTime);
+            count=std::min(unsigned(nearest.size()),count+1);
+            std::move_backward(at,nearest.begin()+count-1,nearest.begin()+count);
+            *at={&walk,position,distance,along,yaw+(float(back)+turn)*rf::pi,pace,walk.seed*2u+index};
+        }
     }
     constexpr std::array<Color,8> outerwear{{{.14f,.24f,.31f,1},{.39f,.12f,.094f,1},{.32f,.27f,.18f,1},
         {.12f,.24f,.20f,1},{.40f,.42f,.37f,1},{.20f,.16f,.25f,1},{.45f,.31f,.116f,1},{.13f,.145f,.18f,1}}};
     constexpr std::array<Color,4> skinTone{{{.38f,.21f,.146f,1},{.61f,.42f,.29f,1},{.22f,.123f,.083f,1},{.52f,.33f,.23f,1}}};
     for (const auto& person:std::span(nearest).first(count)) {
-        const unsigned seed=person.walk->seed;
+        const unsigned seed=person.seed;
         const auto& city=cityLayout();
         const float floor=person.walk->elevated?person.position.y:city.elevation(person.position.x,person.position.z);
         const V3 foot{person.position.x,floor+.030f,person.position.z};

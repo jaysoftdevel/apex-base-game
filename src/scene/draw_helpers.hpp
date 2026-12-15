@@ -5,6 +5,8 @@
 namespace relay::scene_detail {
 
 inline constexpr float lightVisibility=640.f;
+inline constexpr float streetLampVisibility=lightVisibility*3.f;
+inline constexpr std::uint64_t vehicleLightBase=5100000u;
 
 inline Mat4 turnX(float angle) { return rf::compose({}, {std::sin(angle*.5f),0,0,std::cos(angle*.5f)}); }
 

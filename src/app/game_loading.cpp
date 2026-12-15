@@ -20,12 +20,12 @@ void Game::startCityPreload(V3 origin) {
 
 void Game::preloadMenuCity() {
     const bool beforeDrive=screen_==Screen::Title || screen_==Screen::Difficulty ||
-        screen_==Screen::CareerRoster || screen_==Screen::CareerIntro;
+        screen_==Screen::CareerRoster;
     if (!loadingScreen_ || !beforeDrive || scene_.cityReady() || race_ || quit_ || preloadUnavailable_) return;
     if (!cityPreload_) {
         const auto approach=layout_.track(Venue::River).at(-74.f);
         const bool startingCareer=screen_==Screen::CareerRoster || pendingCareerCharacter_.has_value();
-        startCityPreload(startingCareer?cityLayout().facility(Facility::Safehouse).stall():
+        startCityPreload(startingCareer?newCareerSpawn().first:
             lastOpenPosition_?lastOpenPosition_->first:layout_.recoveryPoint(approach.position,approach.tangent).first);
     }
     if (cityPreload_) cityPreload_->serviceMenuFrame();
@@ -95,6 +95,7 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
         if (completion<1.f) progress(phase,cityCompletion+(1.f-cityCompletion)*completion);
         abort();
     });
+    if (race && race->freeDrive() && menu_.careerMode && careerSaveReady_) scene_.prepareCareerDriver(career_.character());
     progress("Ready to drive",1.f,true);
     abort();
 }

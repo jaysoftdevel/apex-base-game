@@ -273,23 +273,37 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         const auto& highway=city.highway();
         const auto& sections=highway.sections();
         std::vector<std::array<unsigned,2>> guides(sections.size());
+        std::vector<unsigned> entries(sections.size()),departures(sections.size());
+        require(art.highwaySignLightOwners.size()==art.highwaySignLights.size(),"A motorway spotlight has no damage owner entry");
         unsigned earlyGuides=0,confirmations=0;
         for (const auto& sign:art.highwayGuideSigns) {
             require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
             const auto& ramp=sections[sign.exitRamp];
+            if (sign.kind==HighwayGuideKind::Entrance) {
+                const auto at=ramp.at(sign.station);
+                const float anchor=rf::dot(sign.rightSupport-at.center,at.right);
+                const float ledge=ramp.edge(at,-1.f)-Highway::barrierCenterOffset;
+                require(!ramp.mainline() && ramp.entrance && !ramp.connector() && sign.station<=20.f &&
+                    std::abs(anchor-ledge)<.04f && highway.hasBarrier(sign.exitRamp,sign.station,-1.f) &&
+                    rf::dot(rf::cross(at.right,V3{0,1,0}),sign.normal)<-.99f,
+                    "A motorway entrance marker misses its barrier or faces away from the ramp");
+                ++entries[sign.exitRamp];
+                continue;
+            }
             require(!ramp.mainline() && (!ramp.entrance || ramp.connector()) && ramp.interchange>0u,
                 "A motorway guide lacks a numbered departure");
             if (sign.kind==HighwayGuideKind::Confirmation) {
                 const float travel=ramp.connector()?1.f:-1.f;
                 const auto at=ramp.at(sign.station);
                 const float split=ramp.stations[ramp.connector()?ramp.sourceLevelEnd:ramp.levelStart].distance;
-                const float inset=std::abs(ramp.edge(at,-travel))-
-                    rf::dot(sign.rightSupport-at.center,at.right)*-travel;
+                const float ledge=std::abs(ramp.edge(at,-travel))+Highway::barrierCenterOffset;
+                const float offset=rf::dot(sign.rightSupport-at.center,at.right)*-travel;
                 const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
-                require((sign.station-split)*travel>=12.9f && inset>.30f && inset<.85f &&
+                require((sign.station-split)*travel>=12.9f && std::abs(offset-ledge)<.04f &&
                     highway.hasBarrier(sign.exitRamp,sign.station,-travel) && rf::dot(forward,sign.normal)<-.99f,
                     "A numbered exit confirmation is unprotected or faces away from the ramp");
                 ++confirmations;
+                ++departures[sign.exitRamp];
                 continue;
             }
             const auto host=ramp.connector()?ramp.sourceHighway:ramp.mergeHighway;
@@ -305,8 +319,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             const auto at=road.at(sign.station);
             const float offset=rf::dot(sign.rightSupport-at.center,at.right)*side;
             const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
-            const float shoulderInset=std::abs(road.edge(at,side))-offset;
-            require(rf::dot(forward,sign.normal)<-.99f && shoulderInset>.30f && shoulderInset<.85f &&
+            const float ledge=std::abs(road.edge(at,side))+Highway::barrierCenterOffset;
+            require(rf::dot(forward,sign.normal)<-.99f && std::abs(offset-ledge)<.04f &&
                 highway.hasBarrier(host,sign.station,side),
                 "A motorway exit sign faces the wrong traffic or obstructs its right shoulder");
             if (sign.kind==HighwayGuideKind::Departure) {
@@ -329,8 +343,13 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         }
         for (unsigned index=1;index<sections.size();++index) {
             const auto& road=sections[index];
-            if (road.mainline() || (road.entrance && !road.connector()) || (guides[index][0]==1u && guides[index][1]==1u)) continue;
-            throw std::runtime_error("Motorway exit lacks its overhead and right-shoulder signs: "+
+            if (road.mainline()) continue;
+            if (road.entrance && !road.connector()) {
+                require(entries[index]==1u,"A surface entrance is missing its start sign");
+                continue;
+            }
+            if (guides[index][0]==1u && guides[index][1]==1u && departures[index]==1u) continue;
+            throw std::runtime_error("Motorway exit lacks its lead-up or confirmation signs: "+
                 std::string(sections[index].name));
         }
         require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");

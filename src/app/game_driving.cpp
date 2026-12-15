@@ -76,8 +76,7 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
         grid,freeDrive,RaceGrid::Full,aiRules);
     prepareCity(layout_.track(venue).at(freeDrive?-14.f:trackInfo(venue).type==EventType::Drag?-4.5f:-20.f).position,
         next.get());
-    next->addObstacles(scene_.cityArt().obstacles);
-    next->addPromenade(scene_.cityArt().promenade);
+    next->addCityScenery(scene_.cityArt());
     if (menu_.careerMode) {
         next->keepPlayerCondition();
         career_.car().install(next->racers.front().vehicle);
@@ -103,8 +102,7 @@ std::pair<V3,V3> Game::openWorldSpawn(std::optional<Venue> after) const {
 std::unique_ptr<Race> Game::prepareOpenWorldRace(CarClass model,Tune tune,const std::pair<V3,V3>& spawn) {
     auto next=std::make_unique<Race>(layout_,model,tune,spawn.first,spawn.second);
     prepareCity(spawn.first,next.get());
-    next->addObstacles(scene_.cityArt().obstacles);
-    next->addPromenade(scene_.cityArt().promenade);
+    next->addCityScenery(scene_.cityArt());
     return next;
 }
 void Game::startOpenWorld(std::optional<Venue> after) {
@@ -277,10 +275,6 @@ void Game::tick(float dt,const Input& input) {
         resetCar();
     }
     if (input.lights) race_->carLights=lightsOn_=!lightsOn_;
-    if (input.indicator) {
-        race_->indicatorMode=race_->indicatorMode==input.indicator?0u:input.indicator;
-        race_->signalStarted=race_->weather().seconds;
-    }
     if (input.camera) {
         view_=static_cast<CameraView>(cycle(unsigned(view_),1,unsigned(CameraView::Count)));
         scene_.cameraCut();

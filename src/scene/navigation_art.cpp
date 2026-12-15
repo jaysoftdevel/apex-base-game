@@ -164,7 +164,11 @@ void Scene::drawRoute(const Race& race,const gfx::Camera& camera) {
     mesh.vertices.clear();
     const auto& layout=cityLayout();
     const auto ground=[&](V3 p,float raise) {
-        p.y=(city_?city_->pavingGrid.elevation(layout,p):layout.elevation(p.x,p.z))+raise;
+        if (course.motorway()) {
+            const auto deck=layout.highway().contact(p+V3{0,.22f,0},.20f);
+            if (deck && deck->section==*course.motorway()) p.y=deck->height;
+        } else p.y=city_?city_->pavingGrid.elevation(layout,p):layout.elevation(p.x,p.z);
+        p.y+=raise;
         return p;
     };
     const auto drawSamples=[&](float spacing,const auto& sample) {

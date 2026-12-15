@@ -232,7 +232,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
     } else if (screen==Screen::Controls) {
         header("DRIVING", "Controls");
         panel({43,120,607,540},ink,lime);
-        constexpr std::array<std::array<std::string_view,3>,22> keys{{
+        constexpr std::array<std::array<std::string_view,3>,21> keys{{
             {{"Throttle","W / UP","RIGHT TRIGGER"}},{{"Brake / reverse","S / DOWN","LEFT TRIGGER"}},
             {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"NOS (fitted and charged)","SHIFT","LEFT-STICK CLICK"}},
             {{"Gear down / up","Q / E","LB / RB"}},
@@ -240,7 +240,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             {{"Look back (hold)","C",""}},
             {{"Horn (hold)","F",""}},
             {{"Reset / service car","R","BACK"}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
-            {{"Toggle car lights","L",""}},{{"Left / right / hazard lights","Z / X / H",""}},
+            {{"Toggle car lights","L",""}},
             {{"Toggle FPS counter","F3",""}},{{"Capture screenshot","F12",""}},{{"Pause","ESC","START"}},
             {{"Toggle radio","T",""}},{{"Next song / station","+ / #",""}},{{"Mute / unmute radio","-",""}}
         }};

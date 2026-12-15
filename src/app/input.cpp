@@ -102,12 +102,6 @@ Input Controls::poll(bool allowOrbit,bool driving,bool mapOpen) {
             case vl::sdl::key::enter: case sdl::keypadEnter: input.ui.accept=true; break;
             case vl::sdl::key::esc: input.ui.back=true; break;
             case vl::sdl::key::v: input.camera=true; break;
-            case sdl::keyZ:
-            case sdl::keyX:
-            case sdl::keyH:
-                if (driving && !mapOpen && !input.lostFocus)
-                    input.indicator=key.scancode==sdl::keyZ?2u:key.scancode==sdl::keyX?1u:3u;
-                break;
             case sdl::keyL: input.lights=!input.lights; break;
             case sdl::keyM: input.map=true; break;
             case sdl::keyDelete: input.ui.clearWaypoint=true; break;

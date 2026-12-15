@@ -1,8 +1,8 @@
 #include "game.hpp"
 #include "loading_screen.hpp"
 #include "performance_trace.hpp"
-#include "scene/career_intro.hpp"
 #include "scene/view_bounds.hpp"
+#include "scene/draw_helpers.hpp"
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -403,7 +403,8 @@ void Game::verifySession() {
         "The Daybreak 20 cockpit camera missed the driver's seat");
     const float buildingDistance=scene_detail::buildingViewDistance(renderer_.settings().effective.viewDistance,
         menu_.graphics.materialDetail>=3);
-    require(driver.farPlane==buildingDistance,"The open-world camera does not reach the skyline distance");
+    require(driver.farPlane==std::max(buildingDistance,scene_detail::streetLampVisibility),
+        "The open-world camera clips the skyline or distant streetlights");
     view_=previousView;
     scene_.cameraCut();
     car.fuel=car.spec().tank*.31f;
@@ -479,9 +480,10 @@ void Game::verifySession() {
     tick(1.f/60.f,enter);
     require(!race_->openWorld() && race_->racers.size()==fieldSize && menu_.worldReturn,
         "An Open World race did not enter with seven opponents");
-    for (unsigned i=2;i<fieldSize;++i)
-        require(race_->opponent(i).pace>race_->opponent(i-1).pace &&
-            race_->opponent(i).reaction>race_->opponent(i-1).reaction,"The opponents do not form a skill ladder");
+    const auto& lateBraker=race_->opponent(1);
+    const auto& developingRival=race_->opponent(fieldSize-1u);
+    require(lateBraker.pace>developingRival.pace+.10f && lateBraker.reaction>developingRival.reaction+1.f,
+        "The opponent profiles lack a meaningful spread of pace and reactions");
     const auto expertPace=race_->opponent(1).pace;
     for (unsigned i=0;i<690;++i) race_->tick(1.f/120.f,{.throttle=.6f});
     const auto rival=race_->racers[3].vehicle.state;
@@ -523,28 +525,23 @@ void Game::verifySession() {
     require(screen_==Screen::Difficulty && !careerSaveReady_,"Selecting a character created a career before confirmation");
     const auto normalGrade=renderer_.settings().requested;
     act({int(DriverSkill::Rookie)});
-    require(screen_==Screen::CareerIntro && !careerSaveReady_,"A new career skipped the animated introduction");
-    for (const float beat:{1.8f,12.5f,23.2f,26.4f,29.8f}) {
-        careerIntroSeconds_=beat;
-        render(1.f/60.f,{},false);
-        renderer_.check();
-        renderer_.validateFrame();
-    }
-    Input skipIntro;
-    skipIntro.ui.accept=true;
-    require(frame(1./60.,skipIntro) && screen_==Screen::Safehouse && career_.character()==character &&
+    require(screen_==Screen::Race && race_ && race_->openWorld() && activeModel_==careerStarterCar &&
+        !menu_.driveInGarage && !activeWorkshop_ && careerSaveReady_ && career_.character()==character &&
         career_.active()==careerStarterCar && career_.level()==1u && career_.garage().size()==1u && career_.funds()==2000u,
-        "The introduction failed to start the chosen driver in the rural garage with the Gritline 16");
+        "A new career did not put the chosen driver straight into the starter car");
+    const auto careerStart=race_->racers.front().vehicle.state.position;
+    const auto& careerHome=cityLayout().facility(Facility::Safehouse);
+    require(rf::flatDistance(careerStart,newCareerSpawn().first)<.1f && !careerHome.parked(careerStart),
+        "The new career did not spawn on the safehouse driveway");
     const auto restoredGrade=renderer_.settings().requested;
     require(restoredGrade.toneMapper==normalGrade.toneMapper && restoredGrade.depthOfField==normalGrade.depthOfField &&
         restoredGrade.motionBlur==normalGrade.motionBlur && restoredGrade.exposureCompensation==normalGrade.exposureCompensation,
-        "The cinematic grade leaked into normal gameplay");
+        "Starting a career changed the video settings");
     const auto morning=weather_.sample();
     require(std::abs(morning.hours-(6.f+34.f/60.f))<.001f && morning.seconds==0.,
-        "The new career clock did not continue from the garage scene");
+        "The new career did not begin at 06:34");
     render(1.f/60.f,{},false);
     renderer_.validateFrame();
-    act({SafehouseDrive});
     {
         const auto initial=career_;
         const auto& sites=cityLayout().garages();

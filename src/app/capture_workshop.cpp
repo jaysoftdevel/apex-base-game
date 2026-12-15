@@ -1,6 +1,5 @@
 #include "game.hpp"
 #include "geometry.hpp"
-#include "scene/career_intro.hpp"
 
 #include <iostream>
 
@@ -141,21 +140,17 @@ void Game::captureCareer(const std::filesystem::path& out) {
     std::filesystem::create_directories(out);
     const auto capture=[&](std::string_view name) {
         render(1.f/60.f,{},false);
-        renderer_.validateFrame();
+        if (drivingView()) renderer_.validateFrame();
+        else renderer_.check();
         renderer_.screenshot(out/(std::string(name)+".ppm"));
     };
     chooseCareerCharacter();
     capture("career-roster");
     act({int(CareerCharacter::MiraSantos)});
     act({int(DriverSkill::Rookie)});
-    for (const auto& [time,label]:std::array<std::pair<float,std::string_view>,5>{{
-            {1.8f,"bedroom"},{12.5f,"bathroom"},{23.2f,"breakfast"},{26.4f,"notebook"},{29.8f,"garage"}}}) {
-        careerIntroSeconds_=time;
-        capture(label);
-    }
-    finishCareerIntro();
-    capture("gritline-16-safehouse");
-    act({SafehouseDrive});
+    if (screen_!=Screen::Race || !race_ || !race_->openWorld() || activeModel_!=careerStarterCar ||
+        career_.character()!=CareerCharacter::MiraSantos || career_.funds()!=2000u)
+        throw std::runtime_error("A new career did not start in the Gritline 16");
     capture("career-status-driving");
     setMap(true);
     capture("career-status-map");
@@ -170,6 +165,10 @@ void Game::captureCareer(const std::filesystem::path& out) {
     act({3});
     if (screen_!=Screen::Race || race_->racers.size()!=fieldSize)
         throw std::runtime_error("The Gritline 16 career race did not open with a full grid");
+    if (std::ranges::any_of(race_->racers,[](const auto& racer) {
+            return careerCarRating(racer.vehicle.model,racer.gridTune).raceClass!=1u;
+        }) || std::ranges::all_of(race_->racers,[](const auto& racer) { return racer.vehicle.model==careerStarterCar; }))
+        throw std::runtime_error("The starter race did not use a varied class 1 field");
     capture("gritline-16-career-grid");
     view_=CameraView::Cockpit;
     scene_.cameraCut();

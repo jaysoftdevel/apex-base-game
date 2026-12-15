@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vehicle.hpp"
+#include "lane_indicator.hpp"
 #include "road_markings.hpp"
 #include <array>
 #include <span>
@@ -14,7 +15,10 @@ struct TrafficCar {
     TrafficCar(jsd::PhysicsWorld&,CarClass,Color,unsigned id);
     Vehicle vehicle;
     unsigned id;
+    unsigned occupiedSeats=1u;
+    const CityStreet* routeStreet{};
     int turnSignal{};
+    LaneIndicator indicator{};
     float lightFadeSeconds{};
     float impactCooldown{},scrapeCooldown{};
     void respondToImpact(float severity);
@@ -39,9 +43,13 @@ struct TrafficHorn {
 
 class AmbientTraffic {
 public:
-    static constexpr unsigned maxCars=18;
-    static constexpr std::array spawnModels{productionCar,CarClass::QuarryRs,
-        CarClass::Ironwood57,CarClass::MeridianR6};
+    static constexpr unsigned maxCars=48;
+    static unsigned targetPopulation(bool motorway,float urbanDensity,float hours);
+    static constexpr std::array spawnModels{careerStarterCar,CarClass::GritlineCompact,CarClass::GritlineSedan,
+        CarClass::GritlineWagon,CarClass::GritlineRoadster,CarClass::GritlineVan,CarClass::GritlinePickup};
+    static CarClass modelFor(unsigned seed);
+    static unsigned occupantsFor(CarClass model,unsigned seed);
+    static float cruiseFactor(unsigned driver);
     static void prepareNetwork();
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt);
     void finishTick(jsd::PhysicsWorld&);

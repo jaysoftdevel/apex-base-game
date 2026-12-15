@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.111 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.112 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -330,7 +330,7 @@ Orchard Run starts beside a covered grandstand and an eight-bay pit building. Th
 
 ## Career
 
-Choose **New career** on the title screen and select one of six drivers. Their story leads into a 33-second, real-time film at Moorland Safehouse on Willow Valley Road. The opening uses the selected digital actor, dawn and interior lighting, and synchronized environmental sound. Skip with **Enter**, **A**, or **Esc**. The private garage contains a worn Gritline 16 and the new driver has **$2,000** for fuel, service, and upgrades.
+Choose **New career** on the title screen, select one of six drivers, and confirm the difficulty. Driving starts in the worn Gritline 16 on the Moorland Safehouse driveway. The new driver has **$2,000** for fuel, service, and upgrades.
 
 Finish events to earn prize money and driver experience. Finish position, venue, car class and rival skill affect the payout. The top career status bar displays the current driver, level, progress toward the next level, cash, active car class and score, and body integrity. It stays visible in the career garage, on the map, and during driving. The **Progression tree** shows driver levels 1 through 20 and the requirements for powertrain, chassis, and body upgrades. The character, experience, cash, fitted parts, mileage, fuel, and wear are stored in `career.txt`.
 
@@ -342,13 +342,15 @@ Westbank Motor Exchange displays the Daybreak 20. Park inside its marked bay and
 
 Every timed event has a minimum career level and an entry range within car classes **1–20**. The map, minimap, career event list, and roadside prompts reveal races as the driver's level and the fitted car meet those requirements. The eight outer sprints, circuits and endurance events follow the same rules. Free-drive outside a career uses the car's class alone. A car starts in its factory class and can move up to three classes higher, capped at class 20. The Gritline 16 starts in class 1 and can reach class 4. Fitted performance hardware raises the score and can change class. Cosmetic work raises the score only. Quick setup adjustments leave the rating unchanged. The workshop previews the score and class before fitting a kit.
 
+Rivals use different models and fitted upgrades within the player's numbered class. In classes with few eligible models the grid repeats eligible cars. Difficulty affects reaction, cornering pace, and braking margins.
+
 Each workshop has its own building and working floor. **Independent shops** stock entry-level kits and admit drivers from level 1. **Performance shops** admit drivers from level 5 and stock the middle tier. **Specialists** admit drivers from level 12 and stock race-grade equipment. Each kit still has an individual level, price, and fitment requirements. Workshop map markers and entry prompts appear when the driver reaches the required level. Choose Vine Farm or Beacon Hill for early performance work and Fen Cross or Slate End for early bodywork.
 
 ## Time and weather
 
 A full in-game day takes **30 minutes**. A translucent panel in the upper-right driving HUD shows local time, current weather, and a countdown to the next forecast condition. Time advances while driving and during the live Results background, continues across open-world race entries, and pauses in the full map and other menus. Sunlight, shadows, the sky, streetlights, building lights, and headlights respond to the time of day.
 
-New careers start on dry roads at 06:34, following the garage scene. Sandbox sessions start at 15:12. Clear spells last 1½–3½ minutes of active play. Other conditions last roughly 40 seconds to 2¼ minutes. The weather schedule randomly chooses a different condition and a duration at each change, with heavy rain and sea fog appearing less often. Transitions take about 11 seconds. Rain changes visibility, sound, spray, road sheen, and tire grip. Roads stay damp after rain and dry gradually.
+New careers start on dry roads at 06:34. Sandbox sessions start at 15:12. Clear spells last 1½–3½ minutes of active play. Other conditions last roughly 40 seconds to 2¼ minutes. The weather schedule randomly chooses a different condition and a duration at each change, with heavy rain and sea fog appearing less often. Transitions take about 11 seconds. Rain changes visibility, sound, spray, road sheen, and tire grip. Roads stay damp after rain and dry gradually.
 
 ## Saving and continuing
 

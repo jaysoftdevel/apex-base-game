@@ -12,31 +12,43 @@ void Interface::careerStatus(const Career& profile,CareerCarRating rating,float 
     const unsigned previous=careerExperienceForLevel(level);
     const unsigned next=careerExperienceForLevel(level+1u);
     const float xp=level==careerMaximumLevel?1.f:float(profile.experience()-previous)/float(next-previous);
-    const float body=rf::clamp(integrity);
-    const Color condition=body<.25f?warning:body<.65f?Color{.99f,.69f,.31f,1.f}:Color{.55f,.89f,.73f,1.f};
+    const bool classCapped=rating.raceClass>=rating.classLimit;
+    const unsigned classFloor=(rating.raceClass-1u)*ratingPointsPerClass;
+    const float performance=classCapped?1.f:float(rating.performanceScore-classFloor)/float(ratingPointsPerClass);
+    const float health=rf::clamp(integrity);
+    const Color condition=health<.25f?warning:health<.65f?Color{.99f,.69f,.31f,1.f}:Color{.55f,.89f,.73f,1.f};
+    unsigned finishes=0,podiums=0;
+    for (unsigned i=0;i<performanceClassCount;++i) {
+        const auto& record=profile.record(PerformanceClass(i));
+        finishes+=record.finishes;
+        podiums+=record.podiums;
+    }
 
-    renderer_.roundedRect(29,4,1222,30,6.f,{.020f,.034f,.046f,.95f});
-    renderer_.rect(39,10,3,18,driver.accent);
-    for (const float x:{523.f,745.f,988.f}) renderer_.rect(x,10,1,18,rule);
+    renderer_.roundedRect(29,3,1222,40,6.f,{.018f,.031f,.043f,.97f});
+    renderer_.roundedRect(39,8,3,30,1.5f,driver.accent);
+    for (const float x:{269.f,538.f,726.f,1005.f}) renderer_.rect(x,9,1,28,rule);
     const auto meter=[&](float x,float width,float value,Color color) {
-        renderer_.roundedRect(x,26,width,3,1.5f,rule);
-        if (value>0.f) renderer_.roundedRect(x,26,width*value,3,1.5f,color);
+        renderer_.roundedRect(x,31.f,width,5.f,2.5f,{.16f,.24f,.30f,1.f});
+        if (value>0.f) renderer_.roundedRect(x,31.f,width*rf::clamp(value),5.f,2.5f,color);
     };
+    label(driver.name,51,6,18,white,Display);
+    label(std::to_string(finishes)+" FINISHES   "+std::to_string(podiums)+" PODIUMS",51,26,10.5f,muted,Mono);
+    label("DRIVER LEVEL "+std::to_string(level)+" / "+std::to_string(careerMaximumLevel),285,10,12,driver.accent,Mono);
+    right(std::to_string(profile.experience())+" XP",523,10,11.5f,white,Mono);
+    meter(285,238,xp,driver.accent);
 
-    const float nameSize=std::min(16.f,16.f*195.f/std::max(1.f,measure(driver.name,16.f,Display)));
-    label(driver.name,50,8,nameSize,white,Display);
-    label("LEVEL "+std::to_string(level),259,10,13,driver.accent,Mono);
-    label(level==careerMaximumLevel?"MAX LEVEL":std::to_string(profile.experience()-previous)+" / "+
-        std::to_string(next-previous)+" XP",347,8,11,muted,Mono);
-    meter(346,158,xp,driver.accent);
+    label("CASH",553,13,11.5f,muted,Mono);
+    const auto cash=dollars(profile.funds());
+    const float cashSize=std::min(19.f,19.f*113.f/std::max(1.f,measure(cash,19.f,Display)));
+    right(cash,711,10,cashSize,white,Display);
 
-    label("CASH",541,11,11,muted,Mono);
-    right(dollars(profile.funds()),724,7,17,white,Display);
-    label("CAR CLASS "+std::to_string(rating.raceClass),765,9,13,lime,Mono);
-    right("SCORE "+std::to_string(rating.score),971,10,11,muted,Mono);
-    label("BODY INTEGRITY",1007,8,11,muted,Mono);
-    right(std::to_string(std::lround(100.f*body))+"%",1230,7,15,condition,Mono);
-    meter(1006,223,body,condition);
+    label("CAR CLASS "+std::to_string(rating.raceClass)+" / "+std::to_string(maximumRaceClass),742,10,12,lime,Mono);
+    right(std::to_string(rating.performanceScore)+" PERF",989,10,11.5f,white,Mono);
+    meter(742,247,performance,lime);
+
+    label("CAR INTEGRITY",1021,10,12,muted,Mono);
+    right(std::to_string(std::lround(100.f*health))+"%",1234,8,15,condition,Mono);
+    meter(1021,213,health,condition);
 }
 
 } // namespace relay

@@ -22,24 +22,32 @@ struct WetSurfaceFilm {
         soil=smooth(.045f,.84f,moisture);
     }
 
-    float rippleStrength() const { return (.08f+.98f*impacts)*pools; }
+    static float unresolvedFilm(float distance) { return smooth(18.f,96.f,distance); }
 
-    void coatAsphalt(gfx::Material& material,StreetReflections street,float parallaxFade) const {
+    float rippleStrength(float distance) const {
+        return (.075f+.91f*impacts)*pools*(1.f-.88f*unresolvedFilm(distance));
+    }
+
+    void coatAsphalt(gfx::Material& material,StreetReflections street,float parallaxFade,float distance) const {
         const auto band=unsigned(street);
-        material.indirectSpecular=std::array{0.f,.064f,.096f,.11f}[band]+
-            asphalt*std::array{0.f,.44f,.755f,.82f}[band];
-        material.wetness*=damp*std::array{.26f,.64f,.87f,.98f}[band];
-        material.clearcoat=asphalt*std::array{0.f,.13f,.35f,.53f}[band];
-        const float smoothFilm=std::array{.47f,.335f,.214f,.184f}[band];
-        material.clearcoatRoughness=rf::mix(.49f,smoothFilm+.060f*impacts,asphalt);
-        // Water levels the smallest aggregate while the retention map keeps the larger patches.
-        material.normalScale*=1.f-.53f*asphalt;
+        const float footprint=street>=StreetReflections::ScreenSpace?unresolvedFilm(distance):0.f;
+        const float indirect=std::array{0.f,.064f,.096f,.11f}[band];
+        const float film=asphalt*std::array{0.f,.34f,.65f,.73f}[band];
+        material.indirectSpecular=indirect+film*(1.f-.28f*footprint);
+        material.wetness*=damp*std::array{.26f,.59f,.78f,.86f}[band];
+        material.clearcoat=asphalt*std::array{0.f,.10f,.24f,.36f}[band];
+        const float smoothFilm=std::array{.47f,.39f,.280f,.250f}[band];
+        // Keep ground coverage in the retention map. Broaden the specular lobe
+        // at distance without losing the rougher finish of road repairs.
+        material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
+            smoothFilm+.044f*impacts+.14f*footprint,.72f*asphalt);
+        material.normalScale*=1.f-asphalt*(.42f+.18f*footprint);
         material.detail.relief*=1.f-.66f*asphalt;
         material.detail.roughness*=1.f-.64f*asphalt;
         material.parallaxDepthMetres*=parallaxFade*(1.f-.81f*asphalt);
     }
 
-    void coatPaving(gfx::Material& material,StreetReflections street,bool outdoors) const {
+    void coatPaving(gfx::Material& material,StreetReflections street,bool outdoors,float distance) const {
         const float film=outdoors?paving:1.f;
         material.indirectSpecular=film*std::array{0.f,.35f,.77f,1.f}[unsigned(street)];
         material.clearcoat*=film;
@@ -54,20 +62,24 @@ struct WetSurfaceFilm {
             const float leveling=hybrid?(outdoors?.41f:.28f):(outdoors?.29f:.16f);
             material.clearcoatRoughness*=1.f-leveling*film;
             if (outdoors) {
-                material.clearcoatRoughness+=.046f*film*impacts;
-                material.normalScale*=1.f-.34f*film;
+                const float footprint=unresolvedFilm(distance);
+                material.indirectSpecular*=1.f-.22f*footprint;
+                material.clearcoatRoughness+=film*(.046f*impacts+.077f*footprint);
+                material.normalScale*=1.f-film*(.34f+.12f*footprint);
             }
         }
     }
 
-    void coatPools(gfx::Material& material,StreetReflections street) const {
+    void coatPools(gfx::Material& material,StreetReflections street,float distance) const {
         const auto band=unsigned(street);
-        material.indirectSpecular=pools*std::array{0.f,.45f,.87f,1.f}[band];
+        const float footprint=street>=StreetReflections::ScreenSpace?unresolvedFilm(distance):0.f;
+        material.indirectSpecular=pools*std::array{0.f,.45f,.87f,1.f}[band]*(1.f-.30f*footprint);
         const float smoothPool=std::array{.76f,.32f,.145f,.086f}[band];
-        material.roughness=rf::mix(.78f,smoothPool+.063f*impacts,pools);
+        material.roughness=rf::mix(.78f,smoothPool+.063f*impacts+.15f*footprint,pools);
         material.wetness=std::array{0.f,.46f,.73f,.89f}[band]*pools;
         material.clearcoat=std::array{0.f,.31f,.68f,.86f}[band]*pools;
-        material.clearcoatRoughness=rf::mix(.24f,.071f+.078f*impacts,pools);
+        material.clearcoatRoughness=rf::mix(.24f,.085f+.078f*impacts+.12f*footprint,pools);
+        material.normalScale*=1.f-.80f*footprint;
         material.albedo=blend({.15f,.158f,.169f,1},material.albedo,pools);
     }
 };

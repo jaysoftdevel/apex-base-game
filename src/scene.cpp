@@ -76,13 +76,14 @@ VehicleArt& Scene::vehicleArt(CarClass model) {
 void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loading) {
     // Construct the current field and the spawn fleet before their first visible frame.
     // Only the player's finest LOD is made resident here; traffic still streams it near the camera.
-    std::bitset<carCount> missingModels;
+    std::bitset<carModelCount> missingModels;
     const auto queue=[&](CarClass model) {
         const auto index=unsigned(model);
         if (!vehicles_.at(index)) missingModels.set(index);
     };
     for (const auto& racer:race.racers) queue(racer.vehicle.model);
-    if (race.openWorld()) for (const auto model:AmbientTraffic::spawnModels) queue(model);
+    if (race.openWorld() || (city_ && !city_->parkingBays.empty()))
+        for (const auto model:AmbientTraffic::spawnModels) queue(model);
 
     const bool prepareTraffic=race.openWorld() && !trafficPrepared_;
     const bool preparePlayer=!race.racers.empty() && options_.geometry>0u;
@@ -91,7 +92,7 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     const auto report=[&](std::string_view phase) {
         if (loading) loading(phase,float(completed)/float(total));
     };
-    for (unsigned index=0;index<carCount;++index) {
+    for (unsigned index=0;index<carModelCount;++index) {
         if (!missingModels.test(index)) continue;
         report("Preparing vehicle models");
         vehicleArt(static_cast<CarClass>(index));

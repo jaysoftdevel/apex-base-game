@@ -168,8 +168,7 @@ void Game::loadSession(bool manual) {
             next->readCheckpoint(in,static_cast<RaceCheckpoint>(version),true);
             if (openWorld) recoverFormerSafehouse(*next,layout_);
             prepareCity(next->racers.front().vehicle.state.position,next.get());
-            next->addObstacles(scene_.cityArt().obstacles);
-            next->addPromenade(scene_.cityArt().promenade);
+            next->addCityScenery(scene_.cityArt());
             if (careerMode) next->keepPlayerCondition();
             if (kind==SessionKind::Race) {
                 const auto format=seriesRace?RaceFormat::Championship:careerMode && rules?RaceFormat::Career:

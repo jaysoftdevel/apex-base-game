@@ -2,7 +2,6 @@
 #include "display.hpp"
 #include "load_progress.hpp"
 #include "performance_trace.hpp"
-#include "scene/career_intro.hpp"
 
 #include <iomanip>
 #include <iostream>
@@ -49,7 +48,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         if (timing) timing->presentMs+=std::chrono::duration<double,std::milli>(Clock::now()-began).count();
     };
     const bool showCareerStatus=menu_.careerMode && careerSaveReady_ && !benchmark_ && !benchmarkSuite_ &&
-        screen_!=Screen::Title && screen_!=Screen::Difficulty && screen_!=Screen::CareerRoster && screen_!=Screen::CareerIntro;
+        screen_!=Screen::Title && screen_!=Screen::Difficulty && screen_!=Screen::CareerRoster;
     ui_.setCareerStatusVisible(showCareerStatus);
     const auto drawCareerStatus=[&] {
         if (!showCareerStatus) return;
@@ -59,17 +58,9 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         const bool onTrack=live && (screen_==Screen::Race || screen_==Screen::Pause || screen_==Screen::Results);
         const auto rating=careerCarRating(model,onTrack?activeTune_:owned.tune,
             onTrack?live->bodyStyle:owned.body.installed);
-        const auto& damage=live && screen_!=Screen::Results?live->damage:owned.wear;
-        ui_.careerStatus(career_,rating,1.f-damage.body);
+        const auto& damage=onTrack?live->damage:owned.wear;
+        ui_.careerStatus(career_,rating,damage.condition());
     };
-    if (screen_==Screen::CareerIntro) {
-        const float aspect=float(platform_.width)/float(std::max(1,platform_.height));
-        careerIntro_->draw(careerIntroSeconds_,dt,aspect);
-        ui_.careerIntroCaption(*pendingCareerCharacter_,careerIntroSeconds_);
-        renderer_.end();
-        if (present) presentFrame();
-        return {};
-    }
     if (screen_==Screen::CareerRoster || screen_==Screen::CareerProgress) {
         if (screen_==Screen::CareerRoster) ui_.prepareCareerPortraits();
         renderer_.beginUi({.021f,.031f,.039f,1.f});
@@ -277,7 +268,7 @@ void Game::updateMusic(const Input& input) {
             radioToastTime_=2.8f;
         }
     }
-    const auto frontEnd=screen_==Screen::Title || screen_==Screen::CareerRoster || screen_==Screen::CareerIntro ||
+    const auto frontEnd=screen_==Screen::Title || screen_==Screen::CareerRoster ||
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
         (!race_ && (screen_==Screen::Settings || screen_==Screen::Graphics ||
                     screen_==Screen::Audio || screen_==Screen::Controls));
@@ -286,12 +277,10 @@ void Game::updateMusic(const Input& input) {
             MusicProgram::Radio:
         frontEnd?MusicProgram::Menu:MusicProgram::Off;
     const float musicGain=audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game);
-    audio_.setMusic(program,screen_==Screen::CareerIntro?musicGain*.17f:musicGain,
-        program==MusicProgram::Radio && menu_.radioMuted);
+    audio_.setMusic(program,musicGain,program==MusicProgram::Radio && menu_.radioMuted);
 }
 bool Game::frame(double seconds,const Input& input) try {
     if (input.quit || quit_) {
-        if (screen_==Screen::CareerIntro) audio_.stopCareerOpening();
         if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
         saveSession(false);
         if (menu_.careerMode) { recordCareerCar(); saveCareer(); }
@@ -306,23 +295,6 @@ bool Game::frame(double seconds,const Input& input) try {
     std::optional<FrameMeasurement> measurement;
     if (measure) measurement.emplace(timing);
     const float dt=float(std::clamp(seconds,.0001,.125));
-    if (screen_==Screen::CareerIntro) {
-        if (input.ui.accept || input.ui.back || careerIntroSeconds_>=career_intro::durationSeconds) {
-            finishCareerIntro();
-            return true;
-        }
-        updateMusic({});
-        platform_.dimensions();
-        constexpr unsigned keyboardFocus=0x200u; // SDL_WINDOW_INPUT_FOCUS
-        const bool focused=!input.lostFocus && (!platform_.window || (SDL_GetWindowFlags(platform_.window)&keyboardFocus)!=0);
-        if (focused && platform_.width>0 && platform_.height>0) {
-            audio_.careerOpening(careerIntroSeconds_,audioGain(menu_.audio.game));
-            render(dt,{});
-            careerIntroSeconds_+=float(std::clamp(seconds,0.,.20));
-            preloadMenuCity();
-        } else audio_.stopCareerOpening();
-        return true;
-    }
     const bool focusPause=input.lostFocus && screen_==Screen::Race;
     const bool back=input.ui.back || focusPause || (input.lostFocus && screen_==Screen::GraphicsTest);
     const bool toggleMap=!back && input.map && screen_==Screen::Race && race_;

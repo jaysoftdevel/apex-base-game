@@ -103,15 +103,19 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         auto& p=racer.progress;
         unsigned model{};
         const auto sourceSlots=earliest?earlyCheckpointRide.size():priorCheckpointRide.size();
-        if (!(in>>model) || model>=(previousRoster?sourceSlots:checkpointCarSlots(format))) invalid();
+        if (!(in>>model)) invalid();
+        const bool rival=&racer!=&racers.front();
+        const bool trafficModel=rival && format==currentRaceCheckpoint && model<carModelCount && trafficVariant(CarClass(model));
+        if (!trafficModel && model>=(previousRoster?sourceSlots:checkpointCarSlots(format))) invalid();
         const bool changedModel=!previousRoster && model!=unsigned(v.model);
         if (changedModel && !migrateFleet) invalid();
         const auto& spec=v.spec();
-        const auto source=changedModel?checkpointVehicleSpec(CarClass(model)):spec;
+        const auto source=changedModel?(trafficModel?carSpec(CarClass(model)):checkpointVehicleSpec(CarClass(model))):spec;
+        const bool legacyRival=rival && migrateFleet;
         if (!(in>>v.fuel>>v.gear>>v.rpm>>v.steering>>v.tireHeat>>v.nitrousKg>>v.bodyDirt>>v.bodyWetness) ||
             !within(v.fuel,0.f,(previousRoster?150.f:source.tank)) || v.gear < -1 || v.gear>(previousRoster?9:source.gearCount) ||
             !within(v.rpm,0.f,previousRoster?19500.f:source.redline*2.f) || !within(v.steering,-2.f,2.f) || !within(v.tireHeat,0.f,5.f) ||
-            !within(v.nitrousKg,0.f,previousRoster || changedModel?20.f:v.setup.nitrousCapacity+.001f) || !within(v.bodyDirt,0.f,1.f) ||
+            !within(v.nitrousKg,0.f,previousRoster || changedModel || legacyRival?20.f:v.setup.nitrousCapacity+.001f) || !within(v.bodyDirt,0.f,1.f) ||
             !within(v.bodyWetness,0.f,1.f)) invalid();
         for (auto& option:v.bodyStyle.options) {
             unsigned index{};
@@ -154,8 +158,8 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
             v.gear=std::min(v.gear,spec.gearCount);
             const auto rpmFraction=rf::clamp((v.rpm-source.idle)/(source.redline-source.idle));
             v.rpm=spec.idle+(spec.redline-spec.idle)*rpmFraction;
-            v.nitrousKg=std::min(v.nitrousKg,v.setup.nitrousCapacity);
         }
+        if (changedModel || legacyRival) v.nitrousKg=std::min(v.nitrousKg,v.setup.nitrousCapacity);
         if (previousRoster) {
             state.position.y+=spec.ride-(earliest?earlyCheckpointRide[model]:priorCheckpointRide[model]);
             v.fuel=std::min(v.fuel,spec.tank);

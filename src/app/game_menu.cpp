@@ -56,7 +56,6 @@ void Game::goBack() {
     case Screen::Safehouse: departSafehouse(false); break;
     case Screen::Career: careerHub(true); break;
     case Screen::CareerRoster: pendingCareerCharacter_.reset(); show(Screen::Title); break;
-    case Screen::CareerIntro: finishCareerIntro(); break;
     case Screen::CareerProgress: show(Screen::Career); break;
     case Screen::CareerEvent: show(eventReturn_); break;
     case Screen::Repair: show(repairReturn_); break;
@@ -115,7 +114,6 @@ void Game::act(Choice choice) {
             chooseDifficulty(StartMode::Career);
         }
         break;
-    case Screen::CareerIntro: break;
     case Screen::CareerProgress: show(Screen::Career); break;
     case Screen::Career:
         if (row==0) startCareerWorld();

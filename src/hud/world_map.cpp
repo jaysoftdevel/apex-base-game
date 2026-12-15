@@ -321,16 +321,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         }
     }
 
-    struct MapLabel { std::string_view name; V3 position; };
-    constexpr std::array names{
-        MapLabel{"WESTBANK",{-1280.f,0.f,132.f}},MapLabel{"EXCHANGE",{-775.f,0.f,180.f}},
-        MapLabel{"NORTH QUARTER",{-530.f,0.f,1080.f}},MapLabel{"CIVIC CENTER",{219.f,0.f,468.f}},
-        MapLabel{"EASTBANK", {900.f,0.f,102.f}},MapLabel{"ORCHARDS",{455.f,0.f,-1392.f}},
-        MapLabel{"EAST FIELDS",{1126.f,0.f,547.f}},MapLabel{"THE GLASS",{-242.f,0.f,936.f}},
-        MapLabel{"HIGHRIDGE",{-200.f,0.f,2495.f}},MapLabel{"GLASSHOUSE",{2595.f,0.f,480.f}},
-        MapLabel{"GRANARY",{225.f,0.f,-3350.f}},MapLabel{"BEACON RIDGE",{-2920.f,0.f,470.f}}
-    };
-    std::array<Rect,names.size()+2> labelBounds{};
+    std::array<Rect,mapDistricts.size()+3u> labelBounds{};
     std::size_t labelsDrawn=0;
     const auto districtLabel=[&](std::string_view name,V3 anchor,Color ink) {
         const auto at=project(anchor);
@@ -353,7 +344,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     };
     if (art.industrialDistrict) districtLabel("FOUNDRY WORKS",*art.industrialDistrict,{.92f,.72f,.45f,1});
     if (art.palisadeCenter) districtLabel("PALISADE ROW",*art.palisadeCenter,{.80f,.83f,.69f,1});
-    for (const auto& feature:names) districtLabel(feature.name,feature.position,{.58f,.76f,.87f,1});
+    for (const auto& feature:mapDistricts) districtLabel(feature.name,feature.position,{.58f,.76f,.87f,1});
+    districtLabel("THE GLASS",{-242.f,0.f,936.f},{.58f,.76f,.87f,1});
 
     struct Pin { int index; V3 point, badge; };
     std::vector<Pin> pins;

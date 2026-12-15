@@ -1,7 +1,6 @@
 #include "game.hpp"
 #include "city_preload.hpp"
 #include "display.hpp"
-#include "scene/career_intro.hpp"
 
 #include <iostream>
 

@@ -2,6 +2,7 @@
 #include "career_profile.hpp"
 #include "view_bounds.hpp"
 #include "draw_helpers.hpp"
+#include "vehicle_headlighting.hpp"
 
 #include <algorithm>
 
@@ -312,48 +313,35 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     if (navigation && race.freeDrive()) drawNavigation(*navigation);
     else drawnNavigation_=nullptr;
 
-    const float npcHeadlights=smooth(.08f,.30f,lighting.beamPower);
+    const float npcHeadlights=smooth(.12f,.58f,lighting.beamPower);
     const float tailNight=1.f-smooth(-.13f,.065f,weather.sunDirection().y);
-    const float wetReflections=streetReflections(options_,renderer_.settings().effective)==StreetReflections::Off?
-        0.f:smooth(.14f,.79f,weather.wetness);
     constexpr float racerBodyReach=168.f,trafficBodyReach=154.f;
     constexpr float racerTailReach=330.f,trafficTailReach=252.f;
+    constexpr float racerHeadReach=428.f,trafficHeadReach=338.f;
     constexpr unsigned farDetail=vehicleMeshLods-1u;
-    constexpr float reflectionReach=102.f;
-    const unsigned reflectionBudget=std::array{0u,2u,3u,4u}[options_.localLights];
-    std::array<NpcRearLights,5> rearCandidates{};
+    const float reflectionReach=rf::mix(62.f,103.f,lighting.rearRoadFilm);
+    const unsigned reflectionBudget=std::array{1u,2u,3u,4u}[options_.localLights];
+    std::array<RearLights,5> rearCandidates{};
     auto rearReflectors=std::span(rearCandidates).first(reflectionBudget+1u);
     // The street lights have already been submitted by drawWorld.
     lightSprites_.clear();
     const auto queueNpcRear=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
                                float distance,unsigned lod,unsigned index,float reach,float visibility) {
-        if (tailNight<=0.f || visibility<=0.f ||
+        if ((npcHeadlights<=0.f && vehicle.brake<=.06f) || visibility<=0.f ||
             (vehicle.damage.missing(CrashPart::LeftTaillight) && vehicle.damage.missing(CrashPart::RightTaillight))) return;
-        const NpcRearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
-            smooth(.06f,.88f,vehicle.brake),visibility};
+        const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
+            smooth(.06f,.88f,vehicle.brake),npcHeadlights,visibility};
         addNpcRearGlow(rear,camera.position,tailNight,reach);
-        if (!reflectionBudget || wetReflections<=0.f || distance>=reflectionReach) return;
-        auto farthest=std::ranges::max_element(rearReflectors,{},&NpcRearLights::distance);
+        if (lighting.rearRoadFilm<=0.f || distance>=reflectionReach) return;
+        const auto area=rf::transformPoint(pose,{0.f,-.62f,-6.5f});
+        if (!viewBounds.sees(area,{5.5f,3.8f,12.f},reflectionReach+12.f)) return;
+        auto farthest=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
         if (distance<farthest->distance) *farthest=rear;
     };
-    const bool projectNpcBeams=options_.localLights>=3u && npcHeadlights>.04f;
-    struct NearbyBeam {
-        const VehicleArt* art{};
-        const Damage* damage{};
-        Mat4 pose{};
-        float distance=30.f;
-        unsigned lod{}, index{};
-    };
-    // Share a fixed, allocation-free road lighting budget between opponents and traffic.
-    std::array<NearbyBeam,2> npcBeams{};
-    const auto queueNpcBeam=[&](const VehicleArt& art,const Damage& damage,const Mat4& pose,
-                                float distance,unsigned lod,unsigned index) {
-        if (!projectNpcBeams || distance>=30.f ||
-            (damage.missing(CrashPart::LeftHeadlight) && damage.missing(CrashPart::RightHeadlight))) return;
-        auto farthest=std::ranges::max_element(npcBeams,{},&NearbyBeam::distance);
-        if (distance<farthest->distance) *farthest={&art,&damage,pose,distance,lod,index};
-    };
     const auto exhaustSample=vfx.takeExhaustSample();
+    const auto visibleHeadlightSpill=[&](V3 center,const Mat4& pose,float distance) {
+        return npcHeadlights>.04f && seesTrafficBeam(viewBounds,center,pose,distance);
+    };
     std::optional<DriverAppearance> appearance;
     if (character) {
         const auto& profile=careerProfile(*character);
@@ -366,13 +354,20 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const V3 center=rf::transformPoint(pose,{});
         const V3 delta=center-camera.position;
         const float squared=rf::dot(delta,delta);
-        const float reach=i && tailNight>0.f?racerTailReach:racerBodyReach;
-        if (squared>reach*reach || (i && squared>15.f*15.f &&
-            !viewBounds.sees(center,{vehicle.spec().length*.5f,1.0f,vehicle.spec().length*.5f},reach,3.f))) continue;
+        const float reach=i && (tailNight>0.f || npcHeadlights>.04f)?racerHeadReach:racerBodyReach;
+        if (squared>reach*reach) continue;
         const float distance=std::sqrt(squared);
+        if (i && squared>15.f*15.f &&
+            !viewBounds.sees(center,{vehicle.spec().length*.5f,1.f,vehicle.spec().length*.5f},reach,3.f)) {
+            if (visibleHeadlightSpill(center,pose,distance))
+                drawNpcBeam(vehicleArt(vehicle.model),farDetail,pose,distance,npcHeadlights,vehicle.damage,i);
+            continue;
+        }
         auto& art=i?vehicleArt(vehicle.model):playerArt;
         if (distance>racerBodyReach) {
             queueNpcRear(art,vehicle,pose,distance,farDetail,i,racerTailReach,1.f);
+            if (i) drawHeadlightOptics(art,farDetail,pose,vehicle.damage,camera.position,distance,npcHeadlights,
+                lighting.night,racerHeadReach,false);
             continue;
         }
         const float headlight=i==0?float(race.carLights):npcHeadlights;
@@ -381,8 +376,12 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             vehicle.bodyWetness,vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment,i!=0u || !bumperOnly || filmCamera};
         const auto id=(1ull<<46)+i*256u;
-        look.indicators=i==0 && distance<64.f?race.litIndicators():0u;
+        look.indicators=distance<108.f?race.litIndicators(i):0u;
+        if (i) look.headlampGain=trafficHeadlampGain;
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
+        drawHeadlightOptics(art,lod,pose,vehicle.damage,camera.position,distance,headlight,
+            lighting.night,racerHeadReach,i==0u);
+        drawTurnLights(art,lod,pose,look,camera.position,distance,i);
         if (exhaustSample && *exhaustSample==i%3u && look.drawInCamera)
             vfx.exhaust(vehicle,pose,art.fitment(),weather,distance);
         const auto driverView=i?DriverView::Exterior:
@@ -391,9 +390,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             i!=0u || !race.freeDrive(),driverView,i==0u && appearance?&*appearance:nullptr);
         if (i==0) {
             drawPlayerLights(art,lod,pose,look,lighting);
-            drawPlayerIndicators(art,lod,pose,distance,look);
         } else {
-            queueNpcBeam(art,vehicle.damage,pose,distance,lod,i);
+            if (visibleHeadlightSpill(center,pose,distance)) drawNpcBeam(art,lod,pose,distance,npcHeadlights,vehicle.damage,i);
             queueNpcRear(art,vehicle,pose,distance,lod,i,racerTailReach,1.f);
         }
     }
@@ -402,37 +400,51 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const auto pose=vehicle.pose(alpha);
         const auto center=rf::transformPoint(pose,{});
         const float distance=rf::distance(center,camera.position);
-        const float reach=tailNight>0.f?trafficTailReach:trafficBodyReach;
-        if (distance>reach || (distance>12.f && !viewBounds.sees(center,{2.8f,1.f,2.8f},reach,3.f))) continue;
+        const float reach=(tailNight>0.f || npcHeadlights>.04f)?trafficHeadReach:trafficBodyReach;
+        if (distance>reach) continue;
         const unsigned index=fieldSize+traffic.id;
         const float lightFade=smooth(0.f,.7f,traffic.lightFadeSeconds);
+        if (distance>12.f && !viewBounds.sees(center,{2.8f,1.f,2.8f},reach,3.f)) {
+            if (visibleHeadlightSpill(center,pose,distance))
+                drawNpcBeam(vehicleArt(vehicle.model),farDetail,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
+            continue;
+        }
         auto& art=vehicleArt(vehicle.model);
         if (distance>trafficBodyReach) {
             queueNpcRear(art,vehicle,pose,distance,farDetail,index,trafficTailReach,lightFade);
+            drawHeadlightOptics(art,farDetail,pose,vehicle.damage,camera.position,distance,npcHeadlights*lightFade,
+                lighting.night,trafficHeadReach,false);
+            if (visibleHeadlightSpill(center,pose,distance))
+                drawNpcBeam(art,farDetail,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
             continue;
         }
         VehicleLook look{vehicle.color,vehicle.bodyStyle,&vehicle.damage,npcHeadlights,vehicle.brake,
             vehicle.bodyWetness,vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment};
+        look.headlampGain=trafficHeadlampGain*lightFade;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
         if (traffic.turnSignal &&
             std::fmod(weather.seconds*1.35+double(traffic.id%7u)*.061,1.)<.48)
             look.indicators=1u<<unsigned(traffic.turnSignal>0);
+        else if (!traffic.turnSignal) look.indicators=traffic.indicator.lit();
         const auto lod=art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry,&vehicleStructures);
+        drawHeadlightOptics(art,lod,pose,vehicle.damage,camera.position,distance,npcHeadlights*lightFade,
+            lighting.night,trafficHeadReach,false);
+        drawTurnLights(art,lod,pose,look,camera.position,distance,index);
         if (exhaustSample && *exhaustSample==(fieldSize+traffic.id)%3u)
             vfx.exhaust(vehicle,pose,art.fitment(),weather,distance);
-        drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,false);
-        queueNpcBeam(art,vehicle.damage,pose,distance,lod,index);
+        drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,false,
+            DriverView::Exterior,nullptr,traffic.occupiedSeats);
+        if (visibleHeadlightSpill(center,pose,distance))
+            drawNpcBeam(art,lod,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
         queueNpcRear(art,vehicle,pose,distance,lod,index,trafficTailReach,lightFade);
     }
-    for (const auto& beam:npcBeams)
-        if (beam.art) drawNpcBeam(*beam.art,beam.lod,beam.pose,beam.distance,npcHeadlights,*beam.damage,beam.index);
     if (!lightSprites_.empty()) renderer_.particles(lightSprites_);
-    const auto spare=std::ranges::max_element(rearReflectors,{},&NpcRearLights::distance);
+    const auto spare=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
     const float reflectionEdge=std::min(reflectionReach,spare->distance);
     for (const auto& rear:rearReflectors) {
         if (rear.art && &rear!=&*spare)
-            drawNpcRearReflection(rear,tailNight,wetReflections,smooth(0.f,12.f,reflectionEdge-rear.distance));
+            drawRearLightSpill(rear,lighting.rearRoadFilm,smooth(0.f,12.f,reflectionEdge-rear.distance));
     }
     gfx::Material coneMaterial;
     coneMaterial.roughness=.54f;

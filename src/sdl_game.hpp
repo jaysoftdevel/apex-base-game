@@ -37,7 +37,6 @@ inline constexpr int allowFrequencyChange=1;
 inline constexpr U8 windowClose=14, displayChanged=18;
 inline constexpr U32 exclusiveFullscreen=1;
 inline constexpr int keyF=9, keyL=15, keyM=16, keyT=23, keyF3=60, keyDelete=76, keypadEnter=88, rightMouse=3;
-inline constexpr int keyH=11,keyX=27,keyZ=29;
 inline constexpr int keyEquals=46, keyHome=74, keypadMinus=86, keypadPlus=87;
 inline constexpr U16 shiftMod=0x0003, commandMod=0x0fc0, modeMod=0x4000;
 inline constexpr U16 rightAltMod=0x0200,leftAltOrGuiMod=0x0d00;

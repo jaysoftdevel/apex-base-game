@@ -101,7 +101,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const bool availableEvent=raceUnlocked(nearbyVenue,carClass,driverLevel);
     const auto* fuelSite=race.freeDrive()?cityLayout().nearbyFuel(v.state.position):nullptr;
     const bool prompt=facility || fuelSite || bool(availableEvent);
-    const float topInset=careerStatusVisible_?32.f:0.f;
+    const float topInset=careerStatusVisible_?careerStatusInset:0.f;
     const float promptY=(guidance?101.f:27.f)+topInset;
     const V3 carForward=rf::transformVector(v.pose(interpolation),{0,0,1});
     RivalIntervals rivals;
@@ -285,11 +285,14 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     }
 
     constexpr float mx=128.f,my=577.f,mr=78.f;
-    dashboard({29.f,492.f,198.f,196.f},routeColor);
+    dashboard({29.f,470.f,198.f,218.f},routeColor);
     disk(renderer_,mx,my,mr,{.024f,.047f,.061f,.97f});
     const float zoom=rf::clamp(v.speed/56.f);
     const float targetRange=open?rf::mix(104.f,294.f,zoom*(2.f-zoom)):rf::mix(89.f,205.f,zoom*(2.f-zoom));
-    if (minimapRace_!=&race || minimapRange_<=0.f) minimapRange_=targetRange;
+    if (minimapRace_!=&race || minimapRange_<=0.f) {
+        minimapRange_=targetRange;
+        minimapDistrict_.reset();
+    }
     minimapRace_=&race;
     minimapRange_=rf::mix(minimapRange_,targetRange,rf::dampingWeight(4.2f,dt));
     const float range=minimapRange_;
@@ -435,18 +438,17 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             const std::array projected{plot(quad[0]),plot(quad[1]),plot(quad[2]),plot(quad[3])};
             minimapDeck(renderer_,projected,mx,my,mr-3.8f,color);
         });
-    const auto courseVenue=open?(availableEvent?nearbyVenue:open->district(v.state.position)):race.track.venue();
-    if (!open || raceUnlocked(courseVenue,carClass,driverLevel)) {
-        const auto& course=open?open->track(courseVenue):race.track;
+    if (!open) {
+        const auto& course=race.track;
         const auto& coursePoints=course.points();
-        auto courseTint=trackInfo(courseVenue).accent;
-        courseTint.a=open?.62f:.98f;
+        auto courseTint=track.accent;
+        courseTint.a=.98f;
         for (std::size_t i=course.closed()?0u:1u,j=course.closed()?coursePoints.size()-1:0u;i<coursePoints.size();j=i++) {
             if (!course.closed() && (coursePoints[i].s<0.f || coursePoints[j].s>course.length())) continue;
             const auto a=coursePoints[j].position-center,b=coursePoints[i].position-center;
             if (std::min(a.x,b.x)>range || std::max(a.x,b.x)<-range ||
                 std::min(a.z,b.z)>range || std::max(a.z,b.z)<-range) continue;
-            draw(plot(coursePoints[j].position),plot(coursePoints[i].position),courseTint,open?1.85f:2.65f);
+            draw(plot(coursePoints[j].position),plot(coursePoints[i].position),courseTint,2.65f);
         }
     }
     const auto target=race.freeDrive() && guidance?navigation->target():std::optional<Waypoint>{};
@@ -550,6 +552,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     }
     const auto streetName=upper(road);
     const auto surfaceName=upper(surfaceSpec(surface).name);
+    const auto districtName=minimapDistrict_.update(playerPosition);
+    label(districtName,mx-measure(districtName,13.f,Mono)*.5f,478.f,13.f,{.75f,.91f,.96f,1},Mono);
     label(streetName,mx-measure(streetName,12.f,Mono)*.5f,656.f,12.f,white,Mono);
     label(surfaceName,mx-measure(surfaceName,10.f,Mono)*.5f,673.f,10.f,{.65f,.75f,.80f,1},Mono);
 
@@ -668,14 +672,6 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         dashboard({456.f,656.f,109.f,30.f},race.carLights?track.accent:muted);
         label("L",466.f,662.f,13.f,race.carLights?track.accent:muted,Mono);
         label(race.carLights?"Lights auto":"Lights off",484.f,662.f,12.f,white);
-        if (race.indicatorMode) {
-            constexpr Color amber{1.f,.62f,.14f,1.f};
-            const auto active=race.litIndicators();
-            dashboard({573.f,656.f,110.f,30.f},active?amber:muted);
-            if (race.indicatorMode&2u) label("<",587.f,662.f,15.f,active?amber:muted,Mono);
-            if (race.indicatorMode&1u) label(">",653.f,662.f,15.f,active?amber:muted,Mono);
-            label(race.indicatorMode==3u?"HAZARD":"TURN",609.f,662.f,10.f,active?amber:muted,Mono);
-        }
     }
 
     std::string notification;

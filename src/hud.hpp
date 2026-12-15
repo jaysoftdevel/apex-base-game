@@ -6,6 +6,7 @@
 #include "scene.hpp"
 #include "race_records.hpp"
 #include "units.hpp"
+#include "hud/map_district.hpp"
 #include <algorithm>
 #include <filesystem>
 
@@ -14,7 +15,7 @@ struct BenchmarkReadout;
 enum class CareerCharacter : unsigned char;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics, GraphicsTest,
     Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
-    CareerRoster, CareerIntro, CareerProgress,
+    CareerRoster, CareerProgress,
 #ifndef NDEBUG
     DebugWeather
 #endif
@@ -113,11 +114,9 @@ public:
     Choice safehouse(CarClass,const Tune&,bool career,bool active,bool disabled,unsigned index,unsigned count,
                      std::string_view status,const UiInput&,int& focus,const BodyStyle& look={});
     void graphicsTest(std::string_view condition,float progress);
-    void openingTitles(float seconds,float reveal,float fade,bool showSkip);
     void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);
     void prepareCareerPortraits();
     Choice careerRoster(const UiInput&,int& focus);
-    void careerIntroCaption(CareerCharacter,float seconds);
     void setCareerStatusVisible(bool visible) { careerStatusVisible_=visible; }
     void careerStatus(const Career&,CareerCarRating,float integrity);
     Choice career(const Career&,std::string_view status,const UiInput&,int& focus);
@@ -138,6 +137,7 @@ public:
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
                  float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);
 private:
+    static constexpr float careerStatusInset=44.f;
     bool careerStatusVisible_{};
     enum Face { Regular, Display, Mono };
     struct Glyph {
@@ -170,11 +170,13 @@ private:
     gfx::TextureId fontAtlas_{};
     gfx::TextureId titleShade_{};
     std::array<gfx::TextureId,2> careerPortraitAtlases_{};
+    gfx::TextureId careerRosterPhoto_{};
     bool careerPortraitsPrepared_{};
     bool usableFont_{};
     UnitSystem units_=UnitSystem::Metric;
     float minimapRange_{};
     const Race* minimapRace_{};
+    hud_detail::MinimapDistrict minimapDistrict_;
     std::span<const MapBuilding> minimapBuildingSource_;
     std::vector<std::size_t> minimapBuildings_;
     V3 minimapBuildingCenter_{};

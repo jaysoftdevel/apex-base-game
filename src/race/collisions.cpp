@@ -190,6 +190,7 @@ void Race::collisions(float dt) {
             continue;
         }
         const auto solid=a.vehicle?event.b:event.a;
+        if (solid==motorwayStructure_) transferBarrierImpact(event,a.vehicle?event.normal:event.normal*-1.f);
         auto* post=roadside(solid);
         if (post) collideRoadside(*post,event,true);
         if (closing<2.45f) continue;

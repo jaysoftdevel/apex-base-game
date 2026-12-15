@@ -1,5 +1,4 @@
 #include "game.hpp"
-#include "scene/career_intro.hpp"
 
 #include <iostream>
 
@@ -14,11 +13,9 @@ void Game::chooseCareerCharacter() {
     show(Screen::CareerRoster);
 }
 
-void Game::beginCareerIntro() {
-    careerIntro_=std::make_unique<career_intro::Film>(renderer_,scene_,
-        unsigned(*pendingCareerCharacter_),careerStarterCar);
-    careerIntroSeconds_=0.f;
-    show(Screen::CareerIntro);
+std::pair<V3,V3> Game::newCareerSpawn() {
+    const auto& home=cityLayout().facility(Facility::Safehouse);
+    return {home.at(0.f,home.apron*.5f),home.outward};
 }
 
 void Game::archiveCareer() const {
@@ -37,14 +34,11 @@ void Game::archiveCareer() const {
     throw std::runtime_error("There are no unused career archive slots");
 }
 
-void Game::finishCareerIntro() {
+void Game::startNewCareer() {
     const auto character=*pendingCareerCharacter_;
     pendingCareerCharacter_.reset();
-    audio_.stopCareerOpening();
-    careerIntro_.reset();
     Career starter(character);
-    const auto& home=cityLayout().facility(Facility::Safehouse);
-    const auto launch=std::pair{home.stall(),home.outward};
+    const auto launch=newCareerSpawn();
     auto next=prepareOpenWorldRace(starter.active(),starter.car().tune,launch);
     next->keepPlayerCondition();
     starter.car().install(next->racers.front().vehicle);
@@ -64,13 +58,17 @@ void Game::finishCareerIntro() {
     weather_=WorldWeather(std::random_device{}(),6.+34./60.);
     navigation_.clear();
     menu_.careerMode=true;
+    menu_.driveInGarage=false;
+    activeWorkshop_=nullptr;
     menu_.tournamentRace=menu_.worldReturn=false;
     menu_.venue=Venue::Westbank;
     menu_.model=career_.active();
     menu_.tune=career_.car().tune;
     race_=std::move(next);
+    scene_.prepareCareerDriver(character);
     beginDriving(layout_.district(launch.first),menu_.model,menu_.tune);
-    enterSafehouse(home);
+    saveCareer();
+    saveSession(false);
 }
 
 } // namespace relay::app

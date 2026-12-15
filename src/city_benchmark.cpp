@@ -94,8 +94,7 @@ CityBenchmark::CityBenchmark(const WorldArt& city)
       start_(race_.track.project(cityLayout().junctions()[foundryWestJunction].position).s-122.f) {
     while (race_.countdown()>0.f) race_.tick(1.f/120.f,{},true);
     race_.takeImpacts();
-    race_.addObstacles(city.obstacles);
-    race_.addPromenade(city.promenade);
+    race_.addCityScenery(city);
 }
 
 void CityBenchmark::move(double seconds,BenchmarkLight light) {

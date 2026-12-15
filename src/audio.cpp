@@ -1,5 +1,4 @@
 #include "audio.hpp"
-#include "career_foley.hpp"
 #include "sdl_game.hpp"
 
 #include <algorithm>
@@ -78,7 +77,8 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     target.load=car.engineLoad();
     target.shift=rf::clamp(car.shiftTimer/std::max(.05f,car.setup.shiftSeconds));
     target.engineGain=car.disabled()?0.f:(1.f-.48f*car.damage.engine)*(identity?.80f:1.f);
-    target.profile=unsigned(playableCar(car.model)?car.model:productionCar);
+    const auto calibration=vehicleCalibrationFamily(car.model);
+    target.profile=unsigned(playableCar(calibration)?calibration:productionCar);
     target.gear=car.gear;
     const float spool=rf::clamp((car.rpm-spec.idle)/std::max(350.f,spec.torqueRpm-spec.idle));
     const float exhaustEnergy=std::sqrt(rf::clamp(target.load))*rf::clamp(car.throttle);
@@ -231,20 +231,6 @@ void RacingAudio::setListener(V3 position,V3 right,V3 vehicleVelocity,bool cabin
     listenerValid_=true;
 }
 
-void RacingAudio::openingAudio(float dt,V3 position,V3 right,std::span<const VehicleAudioPhysics> cars,
-                               float volume,bool outdoors) {
-    if (!mixer_ || cars.empty()) return;
-    setListener(position,right,cars.front().velocity,false,true,dt);
-    silenced_=false;
-    VehicleAudioFrame frame{listener_,right_,cars};
-    frame.rain=outdoors?.14f:0.f;
-    frame.wind=outdoors?.23f:0.f;
-    frame.generation=generation_;
-    frame.volume=volume;
-    frame.listenerVelocity=listenerVelocity_;
-    mixer_->updateVehicleAudio(dt,frame);
-}
-
 void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool honk,
         std::span<const RoadsideImpact> roadside) {
     static_assert(fieldSize<=vehicleAudioCars);
@@ -373,22 +359,6 @@ void RacingAudio::setMusic(MusicProgram program,float volume,bool muted) {
     if (music_) music_->select(program,volume,muted);
 }
 
-void RacingAudio::careerOpening(float seconds,float gain) {
-    if (!device_) return;
-    auto score=careerFoley_?nullptr:std::make_unique<CareerFoley>();
-    SDL_LockAudioDevice(device_);
-    if (score) careerFoley_=std::move(score);
-    careerFoley_->sync(seconds,gain,sampleRate_);
-    SDL_UnlockAudioDevice(device_);
-}
-
-void RacingAudio::stopCareerOpening() {
-    if (!device_ || !careerFoley_) return;
-    SDL_LockAudioDevice(device_);
-    careerFoley_->stop();
-    SDL_UnlockAudioDevice(device_);
-}
-
 RadioInfo RacingAudio::radioInfo() const { return music_?music_->radioInfo():RadioInfo{}; }
 RadioInfo RacingAudio::radioNowPlaying() const { return music_?music_->nowPlaying():RadioInfo{}; }
 RadioInfo RacingAudio::nextRadioTrack() { return music_?music_->nextTrack():RadioInfo{}; }
@@ -400,7 +370,6 @@ void RacingAudio::callback(void* context,unsigned char* bytes,int length) noexce
     if (audio.mixer_) audio.mixer_->mix(stereo);
     else std::ranges::fill(stereo,0.f);
     if (audio.music_) audio.music_->mix(stereo);
-    if (audio.careerFoley_) audio.careerFoley_->mix(stereo);
     const float master=audio.master_.load(std::memory_order_relaxed);
     for (std::size_t sample=0;sample+1u<stereo.size();sample+=2u) {
         audio.outputLimiter_.process(stereo[sample],stereo[sample+1u]);

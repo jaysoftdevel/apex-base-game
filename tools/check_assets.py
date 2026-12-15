@@ -1,6 +1,7 @@
 """Report missing Apex Relay runtime assets."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,11 +23,18 @@ FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
 ))
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
                      "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt")
-VEHICLES = ("daybreak-20", "gritline-16", *IMPORTED_VEHICLES)
+TRAFFIC_VARIANTS = ("gritline-compact", "gritline-sedan", "gritline-wagon", "gritline-roadster",
+                    "gritline-van", "gritline-pickup")
+GRITLINE_VEHICLES = ("gritline-16", *TRAFFIC_VARIANTS)
+VEHICLES = ("daybreak-20", *GRITLINE_VEHICLES, *IMPORTED_VEHICLES)
 GENERATED_VEHICLE_MAPS = {
     "Black leather grain", "Seat cloth grain", "Soft dash grain", "Tire grain",
     "Clear lacquer roughness", "Moulded trim grain", "Tire sidewall finish", "Carbon twill grain",
-    "Gritline paint wear", "Gritline cabin cloth",
+}
+GRITLINE_VEHICLE_MAPS = {
+    "Gritline paint wear", "Gritline cabin cloth", "Gritline woven fiber relief",
+    "Gritline moulded polymer relief", "Gritline tire rubber relief", "Gritline lamp prism relief",
+    "Gritline instrument faces and grilles",
 }
 WINDOW_PARTS = {"windshield", "window_rear", "window_roof", "window_side_neg", "window_side_pos"}
 LAMP_COVERS = {
@@ -34,6 +42,7 @@ LAMP_COVERS = {
     "taillamp_neg": "Tail cover", "taillamp_pos": "Tail cover",
 }
 STARTUP_ART = "startup/night-grid.jpg"
+CAREER_ROSTER = "career/roster.jpg"
 CAREER_ACTORS = tuple(f"career/{name}.glb" for name in ("mira", "jonah", "nadia", "elias", "tessa", "owen"))
 
 
@@ -70,8 +79,11 @@ def check_music(folder):
 
 
 def check_vehicle_maps(stream, path, document, binary_start, binary_size):
+    allowed = GENERATED_VEHICLE_MAPS
+    if path.stem in GRITLINE_VEHICLES:
+        allowed = GRITLINE_VEHICLE_MAPS
     for image in document.get("images", ()):
-        if (image.get("name") not in GENERATED_VEHICLE_MAPS or "uri" in image or
+        if (image.get("name") not in allowed or "uri" in image or
                 image.get("mimeType") != "image/png"):
             raise ValueError(f"{path} contains an unexpected image or decal")
         view = document["bufferViews"][image["bufferView"]]
@@ -148,12 +160,12 @@ def check_vehicle_fleet(folder):
             if binary_kind != b"BIN\0" or stream.tell() + binary_length != size:
                 raise ValueError(f"Invalid vehicle GLB data in {path}")
             check_vehicle_maps(stream, path, doc, stream.tell(), binary_length)
-        detailed=path.stem in IMPORTED_VEHICLES or path.stem=="gritline-16"
+        detailed=path.stem in IMPORTED_VEHICLES or path.stem in GRITLINE_VEHICLES
         check_vehicle_opacity(path, doc)
-        names={node.get("name","") for node in doc["nodes"]}
+        nodes={node.get("name",""): node for node in doc["nodes"]}
         for lod in range(3):
             prefix=f"LOD{lod}/"
-            core={prefix+"body",*(prefix+f"wheel{i}" for i in range(4))}
+            core={prefix+"body", prefix+"steering", *(prefix+f"wheel{i}" for i in range(4))}
             if detailed:
                 core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
                     "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
@@ -161,9 +173,15 @@ def check_vehicle_fleet(folder):
             if path.stem == "foundry-gt":
                 core.update(prefix + part for part in ("engine_bay", "window_rear",
                     "hood_trim", "rear_deck", *(f"brake{i}" for i in range(4))))
-            if not core.issubset(names):
-                missing = ", ".join(sorted(core - names))
+            if not core.issubset(nodes):
+                missing = ", ".join(sorted(core - nodes.keys()))
                 raise ValueError(f"{path} has incomplete LOD{lod} geometry ({missing})")
+            steering = nodes[prefix+"steering"]
+            position = steering.get("translation", ())
+            # Vehicles face +Z. Camera right is forward cross up, or -X.
+            if ("mesh" not in steering or len(position) != 3 or
+                    not math.isfinite(position[0]) or position[0] <= 0.):
+                raise ValueError(f"{path} must have a left-hand steering pivot at LOD{lod} (+X)")
         if not any(material["name"]=="Grille inlet" for material in doc["materials"]):
             raise ValueError(f"{path} has no authored front intake")
 
@@ -207,7 +225,7 @@ def check_vehicles(assets):
 
 
 def check_game(assets):
-    require_files(assets, ("type.rlf", STARTUP_ART, "career/CREDITS.txt", *CAREER_ACTORS))
+    require_files(assets, ("type.rlf", STARTUP_ART, "career/CREDITS.txt", CAREER_ROSTER, *CAREER_ACTORS))
     check_music(assets / "audio/music")
 
 

@@ -66,9 +66,9 @@ int runApexRelay(int argc,char** argv) {
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
-            captureOpening=mode=="--capture-opening",captureFleet=mode=="--capture-fleet";
+            captureFleet=mode=="--capture-fleet";
         const bool diagnostic=capture || benchmark || benchmarkSuite || profile || workshop || newCar || career ||
-            verifySession || verifyCityUpdate || captureOpening || captureFleet;
+            verifySession || verifyCityUpdate || captureFleet;
         const bool diagnosticWindow=diagnostic && argc==4 && std::string_view(argv[3])=="--windowed";
         const bool captureModel=newCar && argc==5 && std::string_view(argv[3])=="--model";
         auto capturedCar=productionCar;
@@ -82,7 +82,7 @@ int runApexRelay(int argc,char** argv) {
             }
             capturedCar=*selected;
         }
-        const bool captureSize=(capture || profile || benchmark || benchmarkSuite || workshop || newCar || captureOpening ||
+        const bool captureSize=(capture || profile || benchmark || benchmarkSuite || workshop || newCar ||
             verifyCityUpdate || captureFleet) &&
             argc==5 && std::string_view(argv[3])=="--size";
         int width=verifySession?480:benchmark || benchmarkSuite?1920:capture || verifyCityUpdate?1024:1280;
@@ -107,7 +107,6 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-career DIRECTORY [--windowed]\n"
                 "       apex-relay --capture-fleet DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
-                "       apex-relay --capture-opening DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --dev-garage\n"
                 "       apex-relay --gpu-info\n"
                 "       apex-relay --diagnose-fps DIRECTORY\n"
@@ -229,10 +228,6 @@ int runApexRelay(int argc,char** argv) {
             loadingScreen->update("Loading game data",.94f);
         }
         Game game(platform,renderer,audio,ui,data,std::move(prefs));
-        if (captureOpening) {
-            game.showOpening(nullptr,jsd::utf8_path(argv[2]));
-            return 0;
-        }
         if (verifySession) {
             game.verifySession();
             return 0;
@@ -275,7 +270,6 @@ int runApexRelay(int argc,char** argv) {
         }
         std::optional<PerformanceTrace> trace;
         if (tracePerformance) trace.emplace(platform,jsd::utf8_path(argv[2]));
-        game.showOpening(&*loadingScreen);
         game.startInteractive(trace?&*trace:nullptr,*loadingScreen);
         loadingScreen->update("Opening main menu",1.f,true);
         Controls controls(platform);
