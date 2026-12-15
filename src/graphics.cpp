@@ -266,7 +266,7 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     if (preset==GraphicsPreset::Minimal) {
         s=gfx::GraphicsSettings::minimal();
         s.renderScale=.50f;
-        s.viewDistance=500.f;
+        s.viewDistance=1000.f;
         s.sharpening=0.f;
         options.materialDetail=options.terrainDetail=options.clutter=options.particles=options.localLights=options.geometry=0;
         options.clutterRange=25;
@@ -281,7 +281,7 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
         s.antiAliasing=fast?A::SMAA:A::FXAA;
         s.renderScale=fast?.90f:software?.60f:.75f;
         s.upscaler=gfx::Upscaler::Spatial;
-        s.viewDistance=fast?600.f:500.f;
+        s.viewDistance=fast?1200.f:1000.f;
         s.textureQuality=fast?gfx::TextureQuality::Medium:gfx::TextureQuality::Low;
         s.anisotropy=fast?8:software?2:4;
         s.shadows=software?Q::Off:Q::Low;
@@ -306,7 +306,7 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     const bool max=preset==GraphicsPreset::Max;
     s=max?gfx::GraphicsSettings::max():gfx::GraphicsSettings::high();
     s.renderScale=max?.95f:.90f;
-    s.viewDistance=max?gfx::maximumViewDistance:1050.f;
+    s.viewDistance=max?gfx::maximumViewDistance:2100.f;
     s.tessellationBackend=gfx::TessellationBackend::Automatic;
     s.msaaSamples=max?8:4;
     s.upscaler=gfx::Upscaler::Temporal;

@@ -23,30 +23,28 @@ inline float lightBoundsDistanceSquared(rf::V3 eye,const rf::VisibilityBounds& b
 }
 
 inline rf::VisibilityBounds streetLampBounds(const rf::gfx::Light& light) {
-    const auto [center,radius]=rf::gfx::detail::spotInfluence(light.position,light.direction,light.radius,light.outerCone);
-    const rf::V3 lo{std::min(center.x-radius,light.position.x-1.f),
-        std::min(center.y-radius,light.position.y-1.f),std::min(center.z-radius,light.position.z-1.f)};
-    const rf::V3 hi{std::max(center.x+radius,light.position.x+1.f),
-        std::max(center.y+radius,light.position.y+1.f),std::max(center.z+radius,light.position.z+1.f)};
+    const auto cone=light.type==gfx::LightType::Spot?
+        gfx::detail::spotlightBounds(light.position,light.direction,light.radius,light.outerCone):
+        rf::VisibilityBounds{light.position,{light.radius,light.radius,light.radius}};
+    const auto low=cone.center-cone.halfExtent,high=cone.center+cone.halfExtent;
+    const rf::V3 lo{std::min(low.x,light.position.x-1.f),std::min(low.y,light.position.y-1.f),
+        std::min(low.z,light.position.z-1.f)};
+    const rf::V3 hi{std::max(high.x,light.position.x+1.f),std::max(high.y,light.position.y+1.f),
+        std::max(high.z,light.position.z+1.f)};
     return {(lo+hi)*.5f,(hi-lo)*.5f};
 }
 
-inline constexpr float motorwayLightActivation=1000.f;
-inline constexpr float motorwayDetailLimit=312.f;
-
-inline rf::VisibilityBounds motorwayLampBounds(const MotorwayLamp& lamp) {
-    const auto distant=streetLampBounds(lamp.distant);
-    auto lo=distant.center-distant.halfExtent;
-    auto hi=distant.center+distant.halfExtent;
-    for (const auto& beam:lamp.beams) {
-        const auto bounds=streetLampBounds(beam);
-        const auto low=bounds.center-bounds.halfExtent;
-        const auto high=bounds.center+bounds.halfExtent;
-        lo={std::min(lo.x,low.x),std::min(lo.y,low.y),std::min(lo.z,low.z)};
-        hi={std::max(hi.x,high.x),std::max(hi.y,high.y),std::max(hi.z,high.z)};
-    }
-    return {(lo+hi)*.5f,(hi-lo)*.5f};
+inline constexpr float streetPoolRange=1000.f;
+inline constexpr float streetPoolVisibility(float distance) {
+    const float t=std::clamp((distance-920.f)/(streetPoolRange-920.f),0.f,1.f);
+    return 1.f-t*t*(3.f-2.f*t);
 }
 
-void drawMotorwayLights(gfx::Renderer&,const WorldArt&,const ViewBounds&,const Race*,unsigned quality,float power);
+struct StreetShadows {
+    std::array<std::pair<rf::V3,float>,2> volumes{};
+    unsigned count{};
+};
+
+StreetShadows drawStreetLights(gfx::Renderer&,const WorldArt&,const ViewBounds&,const Race*,
+    unsigned quality,float power,bool castShadows,std::vector<gfx::ParticleSprite>& glows);
 }

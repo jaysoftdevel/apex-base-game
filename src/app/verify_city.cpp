@@ -275,18 +275,26 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         std::vector<std::array<unsigned,2>> guides(sections.size());
         std::vector<unsigned> entries(sections.size()),departures(sections.size());
         require(art.highwaySignLightOwners.size()==art.highwaySignLights.size(),"A motorway spotlight has no damage owner entry");
-        unsigned earlyGuides=0,confirmations=0;
+        unsigned earlyGuides=0,confirmations=0,entranceGates=0;
+        const HighwayGuideSign* firstGate=nullptr;
         for (const auto& sign:art.highwayGuideSigns) {
             require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
             const auto& ramp=sections[sign.exitRamp];
-            if (sign.kind==HighwayGuideKind::Entrance) {
+            if (sign.kind==HighwayGuideKind::Entrance || sign.kind==HighwayGuideKind::EntranceGate) {
+                const bool gate=sign.kind==HighwayGuideKind::EntranceGate;
                 const auto at=ramp.at(sign.station);
                 const float anchor=rf::dot(sign.rightSupport-at.center,at.right);
                 const float ledge=ramp.edge(at,-1.f)-Highway::barrierCenterOffset;
-                require(!ramp.mainline() && ramp.entrance && !ramp.connector() && sign.station<=20.f &&
+                require(!ramp.mainline() && ramp.entrance && !ramp.connector() && sign.station<=(gate?57.f:20.f) &&
                     std::abs(anchor-ledge)<.04f && highway.hasBarrier(sign.exitRamp,sign.station,-1.f) &&
                     rf::dot(rf::cross(at.right,V3{0,1,0}),sign.normal)<-.99f,
                     "A motorway entrance marker misses its barrier or faces away from the ramp");
+                if (gate) {
+                    require(sign.clearance>=5.60f && highway.hasBarrier(sign.exitRamp,sign.station,1.f),
+                        "A motorway entrance gate lacks clearance or an opposing shoulder");
+                    if (!firstGate) firstGate=&sign;
+                    ++entranceGates;
+                }
                 ++entries[sign.exitRamp];
                 continue;
             }
@@ -353,9 +361,19 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
                 std::string(sections[index].name));
         }
         require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");
+        require(entranceGates==std::ranges::count_if(sections,[](const auto& road) {
+            return !road.mainline() && road.entrance && !road.connector();
+        }),"Motorway entrances lack illuminated gates");
         std::cout<<art.highwayGuideSigns.size()<<" motorway guides, including "<<earlyGuides<<
-            " early warnings and "<<confirmations<<" numbered exit confirmations\n";
-        const auto fixture=art.highwaySignLights.front();
+            " early warnings, "<<confirmations<<" numbered exit confirmations and "<<entranceGates<<" entrance gates\n";
+        const auto& gateRamp=sections[firstGate->exitRamp];
+        const auto gateStation=gateRamp.at(firstGate->station);
+        const auto gatePosition=gateStation.center+V3{0,6.1f,0};
+        const auto fixture=std::ranges::min(art.highwaySignLights,{},[&](const auto& light) {
+            return rf::distance(light.position,gatePosition);
+        });
+        require(rf::distance(fixture.position,gatePosition)<3.5f,
+            "The entrance gate is missing its lighting fixtures");
         struct SignLight final : gfx::SceneObserver {
             V3 position;
             bool lit{};

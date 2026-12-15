@@ -371,20 +371,22 @@ void RaceEffects::exhaust(const Vehicle& car,const Mat4& pose,const VehicleFitme
     }
 }
 void RaceEffects::rainParticles(V3 position,V3 velocity,const WeatherFrame& weather,float dt) {
-    if (density_ && weather.rain>.02f) {
-        rainClock_+=dt;
-        if (rainClock_>1.f/45.f) {
-            rainClock_=std::fmod(rainClock_,1.f/45.f);
-            const unsigned drops=1u+unsigned(float(std::array{0u,7u,15u,24u}[density_])*weather.rain);
-            for (unsigned j=0;j<drops;++j) {
-                const auto rnd=[&](){return random01(++sequence_);};
-                const V3 p=position+velocity*.17f+V3{(rnd()-.5f)*37.f,3.2f+rnd()*11.f,(rnd()-.5f)*37.f};
-                const V3 falling=weather.wind*.54f+V3{0,-15.f,0};
-                emit(1,p,falling,gfx::ParticleStyle::Spark,{.69f,.83f,1.f,.17f+weather.rain*.14f},
-                    .012f,.57f,1.35f,-3.5f,.16f,5.1f);
-            }
-        }
-    } else rainClock_=0.f;
+    if (!density_ || weather.rain<=0.f) {
+        rainClock_=0.f;
+        return;
+    }
+    const float rain=rf::clamp(weather.rain);
+    const float fade=smooth(0.f,.20f,rain);
+    rainClock_+=45.f*dt*float(std::array{0u,8u,16u,25u}[density_])*rain;
+    const auto drops=unsigned(rainClock_);
+    rainClock_-=float(drops);
+    for (unsigned j=0;j<drops;++j) {
+        const auto rnd=[&](){return random01(++sequence_);};
+        const V3 p=position+velocity*.17f+V3{(rnd()-.5f)*37.f,3.2f+rnd()*11.f,(rnd()-.5f)*37.f};
+        const V3 falling=weather.wind*.54f+V3{0,-15.f,0};
+        emit(1,p,falling,gfx::ParticleStyle::Spark,{.69f,.83f,1.f,(.17f+rain*.14f)*fade},
+            .012f,.57f,1.35f,-3.5f,.16f,5.1f);
+    }
 }
 void RaceEffects::roadsideParticles(const RoadsideImpact& hit) {
     if (!(hit.energy>0.f) || !std::isfinite(hit.energy)) return;

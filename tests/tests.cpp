@@ -98,11 +98,11 @@ void sceneryVisibility() {
             return rf::VisibilityBounds{camera.position+
                 V3{distance*std::sin(angle),0.f,distance*std::cos(angle)},{.01f,.01f,.01f}};
         };
-        require(textureGuard.intersects(at(side-.009f,2999.f)) &&
-            textureGuard.intersects(at(-side+.009f,2999.f)) &&
-            textureGuard.intersects(at(0.f,2999.f)) &&
+        require(textureGuard.intersects(at(side-.009f,5998.f)) &&
+            textureGuard.intersects(at(-side+.009f,5998.f)) &&
+            textureGuard.intersects(at(0.f,5998.f)) &&
             !textureGuard.intersects(at(side+.009f,900.f)) &&
-            !textureGuard.intersects(at(0.f,3005.f)) &&
+            !textureGuard.intersects(at(0.f,6010.f)) &&
             !textureGuard.intersects({{0.f,604.f,900.f},{1.f,1.f,1.f}}) &&
             !view.frustum.intersects(at(0.f,1499.f)),
             "City texture read-ahead failed its range or widened the rendered camera");
@@ -1134,6 +1134,10 @@ void weatherAndSignals() {
         repeat.advance(.5); repeat.advance(.5);
         const auto after=trial.sample();
         const auto repeated=repeat.sample();
+        require(std::abs(before.cloud-after.cloud)<.08f && std::abs(before.rain-after.rain)<.09f &&
+            std::abs(before.fog-after.fog)<.08f && rf::length(before.wind-after.wind)<.80f &&
+            std::abs(before.wetness-after.wetness)<.08f,
+            "Weather, wind or road wetness changed abruptly during its blend");
         require(after.kind==repeated.kind && after.nextKind==repeated.nextKind &&
             std::abs(after.secondsUntilChange-repeated.secondsUntilChange)<.001f && std::abs(after.hours-repeated.hours)<.001f,
             "Weather events depend on frame duration for the same seed");
@@ -1154,7 +1158,6 @@ void weatherAndSignals() {
             consecutiveUnsettled|=before.kind!=Weather::Clear && after.kind!=Weather::Clear;
             require(after.kind==before.nextKind && before.secondsUntilChange<=1.001f,
                 "Weather did not change as scheduled");
-            require(std::abs(before.rain-after.rain)<.16f,"Weather snapped between events");
             age=1;
         }
         const auto a=signalAspect(i*.25,71u,false),b=signalAspect(i*.25,71u,true);

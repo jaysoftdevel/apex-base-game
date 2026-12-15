@@ -24,9 +24,6 @@ void WorldArt::indexBatches() {
     lampVisibility.build(unsigned(streetLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[streetLights[index]]);
     });
-    motorwayLampVisibility.build(unsigned(motorwayLamps.size()),[&](unsigned index) {
-        return motorwayLampBounds(motorwayLamps[index]);
-    });
     walkwayLightVisibility.build(unsigned(walkwayLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[walkwayLights[index]]);
     });
@@ -274,7 +271,7 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
         forecast.routeRevision=revision;
         forecast.delay=.16f;
         forecast.meshCount=0;
-        traceRoadAhead(forecast.points,car,heading,std::clamp(speed*4.25f+46.f,72.f,435.f),navigation);
+        traceRoadAhead(forecast.points,car,heading,std::clamp(speed*8.50f+92.f,144.f,870.f),navigation);
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
         const auto path=forecastSegments(forecast.points,segments);
         const float corridor=std::clamp(34.f+speed*.22f,36.f,53.f);
@@ -387,13 +384,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const int previewEdge=std::min(fullEdge,256);
         const bool prefetchFacades=options_.materialDetail>=2u && fullEdge>128;
         const float speed=roadReadAhead_.speed;
-        const float lead=std::clamp(72.f+speed*2.35f,72.f,226.f);
+        const float lead=std::clamp(144.f+speed*4.70f,144.f,452.f);
+        const float refinementLead=std::min(330.f,speed*5.4f);
         const float prepareDistance=std::min(buildingLimit,detailDistance+lead);
         const float routeCorridor=std::clamp(detailDistance*.43f,49.f,100.f);
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
         const auto route=speed>0.f?forecastSegments(roadReadAhead_.points,segments):
             std::span<const ForecastSegment>{};
-        struct ApproachingTile { const BuildingLod* tile; float distance,rank; };
+        struct ApproachingTile { const BuildingLod* tile; float predicted,rank; };
         std::array<ApproachingTile,10> approaching{};
         unsigned approachingCount=0;
         for (auto& tile:world.buildingLods) {
@@ -438,16 +436,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             if (where==approaching.end()) continue;
             if (approachingCount<approaching.size()) ++approachingCount;
             std::move_backward(where,approaching.begin()+approachingCount-1u,approaching.begin()+approachingCount);
-            *where={&tile,distance,rank};
+            const float predicted=std::max(0.f,std::min(distance,arrival?*arrival+routeCorridor:distance)-refinementLead);
+            *where={&tile,predicted,rank};
         }
         // The two prediction passes together can add at most twelve missing meshes
         // and twenty-four texture hints. Keep normal render demand ahead of both.
         unsigned missingMeshes=0,meshChecks=0,facadeTextures=16;
-        const float refinementLead=std::min(165.f,speed*2.7f);
         for (const auto& item:std::span(approaching).first(approachingCount)) {
             if (prefetchFacades) {
-                const float predicted=std::max(0.f,item.distance-refinementLead);
-                const int refinement=std::min(1024,buildingTextureEdge(predicted,fullEdge));
+                const int refinement=std::min(1024,buildingTextureEdge(item.predicted,fullEdge));
                 const auto rank=detailDistance+24.f+item.rank;
                 for (const auto color:item.tile->colorTextures)
                     prefetchTexture(color,mipReady(color,previewEdge)?refinement:previewEdge,rank,facadeTextures);
@@ -460,9 +457,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         }
         if (prefetchFacades) for (const auto& item:std::span(approaching).first(approachingCount)) {
             if (!facadeTextures) break;
-            const float predicted=std::max(0.f,item.distance-refinementLead);
-            if (predicted>=detailDistance*.86f) continue;
-            const int edge=richMaterials && predicted<165.f?512:256;
+            if (item.predicted>=detailDistance*.86f) continue;
+            const int edge=richMaterials && item.predicted<165.f?512:256;
             for (const auto surface:item.tile->surfaceTextures)
                 prefetchTexture(surface,edge,detailDistance+36.f+item.rank,facadeTextures);
         }
@@ -507,20 +503,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const bool economyLamps=outdoor && options_.localLights<=1;
     const bool lampShadows=outdoor && capturesReflectionViews && options_.localLights>=3 &&
         settings.shadows>=gfx::Quality::Medium;
-    std::array<std::pair<V3,float>,2> shadowInfluences{};
-    unsigned shadowCount=0;
+    StreetShadows streetShadows;
     if (outdoor) {
         lightSprites_.clear();
         const auto tier=options_.localLights;
-        unsigned budget=std::array{4u,7u,18u,26u}[tier];
-        const float reach=std::array{112.f,138.f,155.f,192.f}[tier];
-        const float extendedReach=std::array{290.f,345.f,410.f,480.f}[tier];
-        const unsigned farSlots=std::array{2u,3u,4u,6u}[tier];
         const float lampStrength=outdoor->streetLamps;
-        // Pedestrian and heritage fixtures share the street-light budget. Their small
-        // emitters do not need additional dynamic shadow maps or local contact shadows.
+        // Pedestrian and heritage accents use inexpensive pools around their fixtures.
         const auto submitAccent=[&](std::span<const Local> candidates,unsigned slots,float fade) {
-            unsigned submitted=0;
             const float edge=candidates.size()>slots?candidates[slots].distance:1.e6f;
             for (const auto& candidate:candidates.first(std::min(candidates.size(),std::size_t(slots)))) {
                 auto light=*candidate.light;
@@ -534,9 +523,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                     light.fogScattering=0.f;
                 }
                 renderer_.light(light);
-                ++submitted;
             }
-            return submitted;
         };
         const float monumentPower=1.f-smooth(-.11f,.095f,outdoor->sunDirection.y);
         if (monumentPower>0.f) {
@@ -563,8 +550,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 if (fixture.accent) insert(accents,accentCount,accentSlots+1u,{&spot,strength,distance});
                 else insert(keys,keyCount,keySlots+1u,{&spot,strength,distance});
             });
-            budget-=submitAccent(std::span(keys).first(keyCount),keySlots,5.f);
-            budget-=submitAccent(std::span(accents).first(accentCount),accentSlots,4.f);
+            submitAccent(std::span(keys).first(keyCount),keySlots,5.f);
+            submitAccent(std::span(accents).first(accentCount),accentSlots,4.f);
         }
         if (lampStrength>0.f) {
             const unsigned slots=std::array{1u,2u,5u,7u}[tier];
@@ -589,90 +576,16 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                     addGlow(light.position,colored(light.color,3.5f),.19f,lampStrength*glow,distance,glowRange);
                 }
             });
-            budget-=submitAccent(std::span(paths).first(count),slots,7.f);
+            submitAccent(std::span(paths).first(count),slots,7.f);
         }
-        drawMotorwayLights(renderer_,world,view,race,tier,lampStrength);
-        std::array<Local,27> lamps{};
-        std::array<Local,7> farLamps{};
-        unsigned lampCount=0,farCount=0;
-        // The indexed bounds include the road footprint. A mast can be above the image while
-        // its light is still visible on the road. Range selection uses the camera's XZ plane.
-        const auto lampInView=[&](const rf::VisibilityBounds& bounds) {
-            return lightBoundsDistanceSquared(eye,bounds)<streetLampVisibility*streetLampVisibility &&
-                view.frustum.intersects(bounds);
-        };
-        const auto addLamp=[&](unsigned index,const rf::VisibilityBounds& bounds) {
-            const auto lightIndex=world.streetLights[index];
-            if (!lampInView(bounds) || brokenLight(lightIndex)) return;
-            const auto& light=world.lights[lightIndex];
-            const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
-            if (distance<extendedReach) {
-                const float power=lampStrength*(1.f-smooth(extendedReach*.78f,extendedReach,distance));
-                if (distance<reach) insert(lamps,lampCount,budget+1u,{&light,power,distance});
-                else if (farSlots)
-                    insert(farLamps,farCount,farSlots+1u,{&light,power,distance});
-            }
-            if (distance>=streetLampVisibility || !view.frustum.intersects({light.position,{1.f,1.f,1.f}})) return;
-            const float strength=.19f+.81f*smooth(9.f,85.f,distance);
-            const float size=rf::mix(.29f,.84f,smooth(465.f,streetLampVisibility,distance));
-            const float attenuation=rf::mix(1.f,.65f,smooth(465.f,streetLampVisibility,distance));
-            addGlow(light.position+V3{0,-.055f,0},colored(light.color,4.8f),size,lampStrength*strength*attenuation,
-                distance,streetLampVisibility);
-        };
-        if (lampStrength>0.f) world.lampVisibility.query(lampInView,addLamp);
-        // The extra candidate defines the fade before a lamp leaves the lighting budget.
-        const float capacityEdge=lampCount>budget?lamps[budget].distance:1.e6f;
-        const auto selected=std::span(lamps).first(std::min(lampCount,budget));
-        float shadowEdge=48.f;
-        if (lampShadows) {
-            unsigned count=0;
-            for (const auto& local:selected) {
-                if (local.distance>=48.f) break;
-                if (local.light->castShadow && ++count==3u) {
-                    shadowEdge=local.distance;
-                    break;
-                }
-            }
-        }
-        for (const auto& local:selected) {
-            auto light=*local.light;
-            light.intensity*=local.strength*smooth(0.f,14.f,capacityEdge-local.distance);
-            if (light.intensity<.001f) continue;
-            const float shadow=(1.f-smooth(20.f,42.f,local.distance))*smooth(0.f,10.f,shadowEdge-local.distance);
-            light.castShadow=lampShadows && light.castShadow && shadowCount<shadowInfluences.size() && shadow>.001f;
-            light.shadowStrength=light.castShadow?shadow:0.f;
-            if (light.castShadow)
-                shadowInfluences[shadowCount++]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,
-                    light.outerCone);
-            light.contactShadowReach=0.f;
-            const float detail=1.f-smooth(reach*.37f,reach*.92f,local.distance);
-            light.sourceSpan=light.sourceSpan*detail;
-            light.sourceCrossSpan=light.sourceCrossSpan*detail;
-            light.fogScattering*=detail;
-            if (economyLamps) {
-                light.intensity*=rf::mix(1.f,.70f,detail);
-                const auto source=unsigned(local.light-world.lights.data());
-                if (!std::ranges::binary_search(world.intersectionLamps,source,{},&IntersectionLamp::light))
-                    light.radius=rf::mix(light.radius,std::min(light.radius,tier==0u?30.f:35.f),detail);
-                light.fogScattering=0.f;
-            }
-            renderer_.light(light);
-        }
-        const float farEdge=farCount>farSlots?farLamps[farSlots].distance:extendedReach;
-        for (const auto& candidate:std::span(farLamps).first(std::min(farSlots,farCount))) {
-            auto light=*candidate.light;
-            light.intensity*=candidate.strength*smooth(0.f,20.f,farEdge-candidate.distance);
-            if (light.intensity<.001f) continue;
-            light.castShadow=false;
-            light.contactShadowReach=light.fogScattering=0.f;
-            light.sourceSpan=light.sourceCrossSpan={};
-            renderer_.light(light);
-        }
+        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,lightSprites_);
     }
+    const auto& shadowInfluences=streetShadows.volumes;
+    const auto shadowCount=streetShadows.count;
     // Keep resources warm past the screen edge. Geometry only needs to cover the viewport and TAA jitter.
     constexpr float jitterMargin=1.008f;
     const rf::CullingFrustum viewport(rf::cameraVisibilityMatrix(eye,view.forward,camera.fovDegrees,aspect_,
-        camera.nearPlane,camera.farPlane>0.f?camera.farPlane:gfx::maximumViewDistance,jitterMargin));
+        camera.nearPlane,view.farDistance,jitterMargin),eye,view.forward,view.farDistance);
     OcclusionGrid occlusion(view.matrix);
     if (outdoor && !settings.wireframe) world.facadeVisibility.query([&](const rf::VisibilityBounds& bounds) {
         const float reach=std::min(limit,190.f);
@@ -884,6 +797,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         if (skyline) {
             auto material=batch.material;
             material.emissive=colored(material.emissive,skylineWindowLight*windowLight());
+            material.filterDistantEmission=true;
             if (skylineWindowLight<=0.f) material.emissiveTexture={};
             submit(material);
             return;
@@ -901,7 +815,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             batch.reflection==ReflectiveSurface::Asphalt?2048:
             richMaterials && inView && distance<48.f?1024:512;
         requestTexture(source.ormTexture,std::min(surfaceEdge,ormLimit),textureDistance+6.f);
-        requestTexture(source.emissiveTexture,colorEdge,textureDistance+3.f);
+        const int emissionEdge=outdoor && batch.windowEmission?windowTextureEdge(surfaceDistance,colorEdge):colorEdge;
+        requestTexture(source.emissiveTexture,emissionEdge,textureDistance+3.f);
         auto material=batch.material;
         if (displaced) {
             material.emissive={0,0,0,1};
@@ -912,8 +827,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             material.emissive={.21f*signPower,.21f*signPower,.21f*signPower,1.f};
         else if (outdoor && batch.fixture)
             material.emissive=colored(material.emissive,batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures);
-        if (outdoor && batch.windowEmission)
+        if (outdoor && batch.windowEmission) {
             material.emissive=colored(material.emissive,windowLight());
+            material.filterDistantEmission=true;
+        }
         if (batch.reflection==ReflectiveSurface::Asphalt && outdoor) {
             wet.coatAsphalt(material,street,options_.materialDetail<3?0.f:1.f-smooth(15.f,28.f,distance),distance);
         } else if (batch.reflection==ReflectiveSurface::StreetFilm) {
@@ -1196,6 +1113,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     };
     if (economyLamps) {
         for (const auto index:world.fuelLights) considerFixture(world.lights[index],true);
+        for (const auto index:world.hotelEntranceLights) considerFixture(world.lights[index],false);
     } else {
         const float reach=outdoor?84.f:16.f;
         world.fixtureVisibility.query([&](const rf::VisibilityBounds& bounds) {

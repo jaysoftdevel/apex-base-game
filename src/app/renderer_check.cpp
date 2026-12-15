@@ -140,8 +140,8 @@ void verifyRenderer(rf::Platform& platform) {
     nativeHigh.renderScale=1.f;
     nativeHigh.upscaler=gfx::Upscaler::Off;
     const auto maximum=relay::graphics(GraphicsPreset::Max).renderer;
-    if (maximum.viewDistance!=3200.f || scene_detail::buildingViewDistance(maximum.viewDistance,true)!=3600.f)
-        throw std::runtime_error("Max must render the city to 3200 metres and the skyline to 3600 metres");
+    if (maximum.viewDistance!=6400.f || scene_detail::buildingViewDistance(maximum.viewDistance,true)!=7200.f)
+        throw std::runtime_error("Max must render the city to 6400 metres and the skyline to 7200 metres");
     if (maximum.toneMapper!=gfx::ToneMapper::ACES || high.toneMapper!=gfx::ToneMapper::ACES ||
         maximum.textureQuality!=gfx::TextureQuality::Ultra ||
         maximum.reflections!=gfx::Quality::Ultra || high.reflections!=gfx::Quality::High ||
@@ -305,7 +305,8 @@ void verifyRenderer(rf::Platform& platform) {
             gfx::Material marker;
             marker.emissive={.01f,2.f,.01f,1.f};
             marker.castShadow=false;
-            renderer.primitive(gfx::Primitive::Box,{{0,0,distance},{32.f,32.f,8.f},0.f},marker);
+            const float size=std::max(32.f,settings.viewDistance*.015f);
+            renderer.primitive(gfx::Primitive::Box,{{0,0,distance},{size,size,8.f},0.f},marker);
             renderer.end();
             const auto distant=renderer.captureRgba();
             if (int(distant.rgba[center+1])<=int(distant.rgba[center])+40 ||
@@ -315,7 +316,7 @@ void verifyRenderer(rf::Platform& platform) {
             auto skylineCamera=camera;
             skylineCamera.farPlane=scene_detail::buildingViewDistance(settings.viewDistance,true);
             const float skylineDistance=rf::mix(settings.viewDistance,skylineCamera.farPlane,.5f);
-            gfx::Draw tower{sampleMesh,{{0,0,camera.position.z+skylineDistance},{64.f,64.f,12.f},0.f},marker};
+            gfx::Draw tower{sampleMesh,{{0,0,camera.position.z+skylineDistance},{size*2.f,size*2.f,12.f},0.f},marker};
             const auto distantDraw=[&](float range) {
                 renderer.resetHistory(true);
                 renderer.begin(skylineCamera,studio);
@@ -447,6 +448,82 @@ void verifyRenderer(rf::Platform& platform) {
             throw std::runtime_error("Windshield rain escaped the projected glazing");
     }
     std::cout<<"Windshield rain, wiper sweep and glazing mask passed\n";
+    {
+        // Bright lights behind a wall occupy the same screen tiles as the visible lamp.
+        gfx::Environment studio;
+        studio.sunIntensity=studio.ambientIntensity=studio.fogDensity=0.f;
+        studio.aerial.extinctionPerMetre=0.f;
+        studio.skyColor=studio.groundColor={0,0,0,1};
+        const auto litWall=[&](unsigned behind) {
+            renderer.resetHistory(true);
+            renderer.begin({{0,0,-6},{0,0,1},58.f,.08f},studio);
+            gfx::Material wall;
+            wall.albedo={.55f,.55f,.55f,1};
+            renderer.primitive(gfx::Primitive::Box,{{0,0,1},{5.5f,3.8f,.12f},0.f},wall);
+            for (unsigned i=0;i<behind;++i) {
+                auto distractor=gfx::spotLightLumens({float(i%8u)*.5f-1.75f,float(i/8u)*.34f-1.7f,8.f},
+                    {0,0,1},32000.f,24.f,1.f,1.42f,{.04f,1.f,.04f,1});
+                distractor.contactShadowReach=0.f;
+                renderer.light(distractor);
+            }
+            auto lamp=gfx::spotLightLumens({0,0,-3.f},{0,0,1},250.f,25.f,.75f,1.05f,{1.f,.008f,.006f,1});
+            lamp.stableDirectLighting=true;
+            lamp.contactShadowReach=0.f;
+            renderer.light(lamp);
+            renderer.end();
+            return renderer.captureRgba();
+        };
+        const auto reference=litWall(0),crowded=litWall(96);
+        const auto center=(std::size_t(reference.height/2)*reference.width+reference.width/2)*4u;
+        if (reference.rgba[center]<60 || renderer.statistics().lightTileOverflows!=0 ||
+            std::abs(int(reference.rgba[center])-int(crowded.rgba[center]))>3)
+            throw std::runtime_error("Dense light grid wall output differed (red "+
+                std::to_string(reference.rgba[center])+" to "+std::to_string(crowded.rgba[center])+", green "+
+                std::to_string(crowded.rgba[center+1u])+", maximum lights per cell "+
+                std::to_string(renderer.statistics().maxLightsPerCluster)+")");
+        for (int y=reference.height/2-12;y<=reference.height/2+12;++y) {
+            for (int x=reference.width/2-48;x<=reference.width/2+48;++x) {
+                const auto pixel=(std::size_t(y)*reference.width+x)*4u;
+                for (unsigned channel=0;channel<3u;++channel)
+                    if (std::abs(int(reference.rgba[pixel+channel])-int(crowded.rgba[pixel+channel]))>3)
+                        throw std::runtime_error("Overlapping lights produced a discontinuity across a tile boundary");
+            }
+        }
+        std::cout<<"Dense overlapping lights preserved the visible pool across screen tiles\n";
+
+        std::vector<unsigned char> windows(64u*64u*4u,255u);
+        for (unsigned y=0;y<64u;++y) for (unsigned x=0;x<64u;++x) {
+            const auto pixel=(std::size_t(y)*64u+x)*4u;
+            for (unsigned channel=0;channel<3u;++channel)
+                windows[pixel+channel]=x%8u<4u?240u:12u;
+        }
+        const auto windowMap=renderer.createTexture(64,64,windows,false);
+        gfx::Material facade;
+        facade.emissive={1,1,1,1};
+        facade.emissiveTexture=windowMap;
+        const auto contrast=[&](float metres,bool filtered) {
+            facade.filterDistantEmission=filtered;
+            renderer.resetHistory(true);
+            renderer.begin({{}, {0,0,1},58.f,.08f},studio);
+            renderer.primitive(gfx::Primitive::Box,{{0,0,metres},{metres*.62f,metres*.43f,.15f},0.f},facade);
+            renderer.end();
+            const auto image=renderer.captureRgba();
+            unsigned total=0;
+            for (int x=image.width/2-32;x<image.width/2+32;++x) {
+                const auto pixel=(std::size_t(image.height/2)*image.width+x)*4u;
+                total+=unsigned(std::abs(int(image.rgba[pixel])-int(image.rgba[pixel+4u])));
+            }
+            return total;
+        };
+        const auto nearSharp=contrast(40.f,false),nearFiltered=contrast(40.f,true);
+        const auto farSharp=contrast(980.f,false),farFiltered=contrast(980.f,true);
+        if (nearSharp!=nearFiltered || farSharp<40u || farFiltered*4u>=farSharp*3u)
+            throw std::runtime_error("Window contrast did not match the filtered range (near "+
+                std::to_string(nearSharp)+" to "+std::to_string(nearFiltered)+", far "+
+                std::to_string(farSharp)+" to "+std::to_string(farFiltered)+")");
+        renderer.destroyTexture(windowMap);
+        std::cout<<"Window emission is filtered in the distance and retains its near texture detail\n";
+    }
     const auto& shaders=renderer.shaderCacheStatistics();
     if (build.planned && (shaders.compiled!=build.compiled || shaders.loaded!=build.cached))
         throw std::runtime_error("Changing graphics presets requested a shader after full warm-up");

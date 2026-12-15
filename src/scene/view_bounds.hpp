@@ -12,16 +12,16 @@ namespace relay::scene_detail {
 
 struct ViewBounds {
     V3 origin, forward, right, up;
-    float vertical, horizontal;
+    float vertical, horizontal, farDistance;
     Mat4 matrix;
     rf::CullingFrustum frustum;
     ViewBounds(const gfx::Camera& camera,float aspect)
         : origin(camera.position),forward(rf::normalized(camera.direction)),
           right(rf::normalized(rf::cross(forward,std::abs(forward.y)>.999f?V3{0,0,1}:V3{0,1,0}))),
           up(rf::cross(right,forward)),vertical(std::tan(camera.fovDegrees*rf::pi/360)),horizontal(vertical*aspect),
-          matrix(rf::cameraVisibilityMatrix(origin,forward,camera.fovDegrees,aspect,camera.nearPlane,
-              camera.farPlane>0.f?camera.farPlane:gfx::maximumViewDistance)),
-          frustum(matrix) {}
+          farDistance(camera.farPlane>0.f?camera.farPlane:gfx::maximumViewDistance),
+          matrix(rf::cameraVisibilityMatrix(origin,forward,camera.fovDegrees,aspect,camera.nearPlane,farDistance)),
+          frustum(matrix,origin,forward,farDistance) {}
     bool sees(V3 point,V3 box,float range,float padding=0.f) const {
         const rf::VisibilityBounds bounds{point,box+V3{padding,padding,padding}};
         return bounds.distanceSquared(origin)<=range*range && frustum.intersects(bounds);
@@ -30,11 +30,9 @@ struct ViewBounds {
     rf::CullingFrustum textureGuard(const gfx::Camera& camera,float aspect,float reach) const {
         constexpr float guard=30.f*rf::pi/180.f;
         const float side=std::min(std::atan(horizontal)+guard,89.5f*rf::pi/180.f);
-        // This is a prefetch volume. A slightly farther near plane keeps the
-        // extracted far plane accurate over the 3 km streaming distance.
-        auto projection=rf::perspective(camera.fovDegrees*rf::pi/180.f,aspect,std::max(.50f,camera.nearPlane),reach);
+        auto projection=rf::perspective(camera.fovDegrees*rf::pi/180.f,aspect,camera.nearPlane,reach);
         projection.m[0]=1.f/std::tan(side);
-        return rf::CullingFrustum(projection*rf::lookAt(origin,origin+forward));
+        return rf::CullingFrustum(projection*rf::lookAt(origin,origin+forward),origin,forward,reach);
     }
 };
 
@@ -47,8 +45,7 @@ inline bool opaquePass(const gfx::Material& material) {
 }
 
 inline constexpr float buildingViewDistance(float baseRange,bool richMaterials) {
-    // Keep an extended backdrop on shorter presets and retain Max's existing skyline horizon.
-    const float horizon=richMaterials?3600.f:3200.f;
+    const float horizon=richMaterials?7200.f:gfx::maximumViewDistance;
     return std::max(baseRange,std::min(baseRange*(richMaterials?2.25f:2.f),horizon));
 }
 
