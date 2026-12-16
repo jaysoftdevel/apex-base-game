@@ -169,6 +169,8 @@ PlaceSign placeSign(const Waypoint& place) {
     case DestinationKind::Airport:
         return {PlaceIcon::Airport,{.70f,.89f,1.f,1},"International airport",
             "Follow Terminal Drive to the arrivals entrance and six-level parking garage."};
+    case DestinationKind::RailStation:
+        return {PlaceIcon::Metro,railMapColor,"Metro station","G1  /  Trains depart every five minutes in both directions."};
     case DestinationKind::Mall:
         return {PlaceIcon::Parking,{.55f,.81f,1.f,1},"Shopping mall","Drive inside the parking garage and use the ramps between decks."};
     case DestinationKind::Observatory: case DestinationKind::Windmill:
@@ -259,6 +261,13 @@ void placeIcon(gfx::Renderer& renderer,PlaceIcon icon,float x,float y,float size
         break;
     case PlaceIcon::Parking:
         stroke({{-3.8f,6.2f},{-3.8f,-6.2f},{1.6f,-6.2f},{4.2f,-4.4f},{4.2f,-.8f},{1.6f,1.f},{-3.8f,1.f}},2.f);
+        break;
+    case PlaceIcon::Metro:
+        stroke({{-5.8f,3.8f},{-5.8f,-5.f},{-3.5f,-7.f},{3.5f,-7.f},{5.8f,-5.f},
+            {5.8f,3.8f},{3.9f,5.1f},{-3.9f,5.1f},{-5.8f,3.8f}},1.1f);
+        stroke({{-5.3f,-1.7f},{5.3f,-1.7f}},1.0f);
+        stroke({{-3.8f,5.0f},{-5.7f,7.0f}}); stroke({{3.8f,5.0f},{5.7f,7.0f}});
+        tile(-3.9f,1.15f,1.7f,1.6f); tile(2.2f,1.15f,1.7f,1.6f);
         break;
     }
 }

@@ -176,7 +176,6 @@ void Scene::prepare(const LoadingProgress& loading,std::optional<V3> start,
         } else cityBuild_=std::make_unique<CityBuild>(renderer_,map_,origin,sceneryProgress);
         city_=&cityBuild_->world();
         cityStreamEye_=cityStreamAhead_=origin;
-        cityStreamDelay_=.15f;
         cityViewNeedsPrime_=true;
         if (loading) loading("Preparing city reflections",.96f);
         renderer_.setReflectionGeometry(city_->reflectionBoxes);
@@ -210,13 +209,9 @@ void Scene::warmCity(V3 center,float radius,const LoadingProgress& loading) {
 
 void Scene::streamCity(float dt) {
     if (!cityBuild_ || !cityBuild_->pendingClusters()) return;
-    cityStreamDelay_-=std::clamp(dt,0.f,.10f);
-    if (cityStreamDelay_>0.f) return;
-    // Keep making progress on slower machines, with a larger gap between slices.
-    cityStreamDelay_=dt>1.f/45.f?.055f:0.f;
     const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(1):
         std::span<const V3>(&cityStreamAhead_,1);
-    cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr);
+    cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr,dt);
 }
 
 void Scene::cameraCut() {

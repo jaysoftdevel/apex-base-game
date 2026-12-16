@@ -11,7 +11,8 @@ using namespace hud_detail;
 
 MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std::optional<Venue> activeRoute,
                               const Navigation* navigation,const UiInput& input,int& focus,MapView& view,
-                              const WorldArt& art,unsigned carClass,const Career* career,std::span<const airport::Aircraft> flights) {
+                              const WorldArt& art,unsigned carClass,const Career* career,
+                              std::span<const airport::Aircraft> flights,double metroClock) {
     header("GLASSPORT","City map");
     const unsigned driverLevel=career?career->level():careerMaximumLevel;
     constexpr Rect outline{MapView::left,MapView::top,MapView::width,MapView::height};
@@ -145,8 +146,10 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     boundary.reserve(beltway.size()/stride+2);
     for (std::size_t i=0;i+1<beltway.size();i+=stride) boundary.push_back(project(beltway[i].center));
     fillRegion(boundary,metropolitanMapColor);
-    constexpr auto airfield=airport::worldCorners(airport::boundary);
-    fill(airfield,{.13f,.23f,.25f,.43f});
+    constexpr auto& airfield=airport::worldOutline;
+    boundary.clear();
+    for (const auto point:airfield) boundary.push_back(project(point));
+    fillRegion(boundary,{.13f,.23f,.25f,.43f});
     for (unsigned i=0;i<airfield.size();++i)
         line(airfield[i],airfield[(i+1u)%airfield.size()],{.39f,.64f,.69f,.67f},1.f);
     for (const auto& runway:airport::runways) {
@@ -254,6 +257,10 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
     traceHighways(city.highway(),scale,locate(outline.x,outline.y+outline.h),
         locate(outline.x+outline.w,outline.y),fill);
+    const auto& rail=city.railway();
+    const auto& metroLine=rail.mapLine();
+    for (std::size_t i=1;i<metroLine.size();++i)
+        line(metroLine[i-1u],metroLine[i],railMapColor,view.zoom>2.f?1.64f:1.16f);
     const auto& places=world.waypoints();
     const auto target=navigation?navigation->target():std::optional<Waypoint>{};
     const auto waypointVisible=[&](const Waypoint& place) {
@@ -538,11 +545,12 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         label(text,x+22.f,610.f,10.2f,muted,Mono);
     };
     legend(168.f,"BELTWAY",beltwayMapColor,true);
-    legend(272.f,"MOTORWAY",crossTownMapColor,true);
-    legend(380.f,"STREET",streetColor(StreetKind::Avenue),true);
-    legend(476.f,"WATER",mapWater,false);
-    legend(570.f,"PARK",mapPark,false);
-    legend(663.f,"ROUTE",routeColor,true);
+    legend(257.f,"MOTORWAY",crossTownMapColor,true);
+    legend(364.f,"STREET",streetColor(StreetKind::Avenue),true);
+    legend(449.f,"METRO",railMapColor,true);
+    legend(533.f,"WATER",mapWater,false);
+    legend(617.f,"PARK",mapPark,false);
+    legend(695.f,"ROUTE",routeColor,true);
 
     if (target) {
         const bool clearHit=pointsAt(input,847.f,503.f,95.f,19.f);
@@ -614,8 +622,19 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             shopDescription=std::string(access.grade)+" workshop. Kits through "+
                 std::string(upgradeTiers[unsigned(access.highest)])+". Each kit has its own driver level and price.";
         }
+        std::string departure;
+        if (detail->destination==DestinationKind::RailStation) {
+            if (const auto* station=rail.findStation(detail->name)) {
+                const auto stop=static_cast<RailStop>(station-rail.stations().data());
+                const auto wait=[&](bool reverse) {
+                    const int seconds=int(std::ceil(rail.untilDeparture(stop,reverse,metroClock)));
+                    return std::to_string(seconds/60)+":"+(seconds%60<10?"0":"")+std::to_string(seconds%60);
+                };
+                departure="G1  /  Clockwise "+wait(false)+"  /  Counterclockwise "+wait(true);
+            }
+        }
         float lineY=571.f;
-        auto rest=shop?std::string_view(shopDescription):sign.description;
+        auto rest=!departure.empty()?std::string_view(departure):shop?std::string_view(shopDescription):sign.description;
         while (!rest.empty()) {
             auto stop=rest.size();
             while (stop>0 && measure(rest.substr(0,stop),13.f,Regular)>345.f) {

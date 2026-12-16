@@ -54,7 +54,7 @@ inline bool buildingLayer(SceneryLayer layer) {
 }
 
 inline bool structuralLayer(SceneryLayer layer) {
-    return layer==SceneryLayer::Main || buildingLayer(layer);
+    return layer==SceneryLayer::Main || layer==SceneryLayer::Infrastructure || buildingLayer(layer);
 }
 
 inline bool reflectionLayer(SceneryLayer layer) {

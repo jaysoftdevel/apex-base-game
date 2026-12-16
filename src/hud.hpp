@@ -10,6 +10,7 @@
 #include "hud/map_district.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <map>
 
 namespace relay {
 struct BenchmarkReadout;
@@ -138,7 +139,7 @@ public:
     void setCompactDrivingHud(bool value) { compactDrivingHud_=value; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr,
-                      std::span<const airport::Aircraft> flights={});
+                      std::span<const airport::Aircraft> flights={},double metroClock=0.);
     void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,CareerCarRating,std::string_view message={},
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
                  float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);
@@ -151,7 +152,20 @@ private:
         gfx::ImageRegion region;
         std::vector<unsigned char> data;
     };
-    struct Font { std::array<Glyph,95> glyphs; int size{},line{}; };
+    struct Font { std::array<Glyph,95> glyphs; int size{}; };
+    struct PlacedGlyph { const Glyph* shape; float x; };
+    struct TextRun {
+        float advance{};
+        std::vector<PlacedGlyph> glyphs;
+    };
+    struct Caption { gfx::TextureId texture; gfx::ImageRegion region; int x,y,width,height; };
+    struct CaptionPage { gfx::TextureId texture; int x{},y{},row{}; };
+    struct TextFace {
+        std::map<std::string,std::optional<Caption>,std::less<>> captions;
+        std::map<std::string,TextRun,std::less<>> runs;
+        std::string last;
+        TextRun transient;
+    };
     struct Button { std::string name,value; bool adjust{}, enabled=true; };
     struct Rect { float x,y,w,h; };
     void label(std::string_view text,float x,float y,float size,Color color,Face face=Regular);
@@ -159,6 +173,12 @@ private:
     void right(std::string_view text,float x,float y,float size,Color color,Face face=Regular);
     float measure(std::string_view text,float size,Face face) const;
     const Glyph& glyph(Face face,char c) const;
+    bool loadFonts(const std::filesystem::path&);
+    void fallbackFonts();
+    void prepareTextAtlas();
+    const TextRun& textRun(std::string_view,Face) const;
+    std::optional<Caption> bakeCaption(const TextRun&);
+    std::optional<std::array<int,3>> textAtlasRegion(int width,int height);
     void panel(Rect,Color background,Color accent);
     void partCard(Rect,std::string_view name,std::string_view status,
                   std::string_view price,Color accent,bool selected,bool fitted,bool ready);
@@ -172,12 +192,13 @@ private:
     void footer(std::string_view);
     gfx::Renderer& renderer_;
     std::array<Font,3> fonts_{};
-    gfx::TextureId fontAtlas_{};
+    std::array<CaptionPage,2> captionPages_{};
+    mutable std::array<TextFace,3> textFaces_;
+    int atlasWidth_{},atlasHeight_{};
     gfx::TextureId titleShade_{};
     std::array<gfx::TextureId,2> careerPortraitAtlases_{};
     gfx::TextureId careerRosterPhoto_{};
     bool careerPortraitsPrepared_{};
-    bool usableFont_{};
     UnitSystem units_=UnitSystem::Metric;
     bool compactDrivingHud_{};
     float minimapRange_{};

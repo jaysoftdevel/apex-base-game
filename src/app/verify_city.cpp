@@ -72,15 +72,26 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     act({int(DriverSkill::Skilled)});
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
-    unsigned motorwayPaintBatches=0;
+    require(worldArt.airportGuideSigns>=10u && worldArt.airportSpots.size()>=60u &&
+        std::ranges::all_of(worldArt.airportSpots,[](const gfx::Light& spot) {
+            return spot.type==gfx::LightType::Spot && !spot.castShadow && spot.stableDirectLighting &&
+                airport::contains(spot.position) && std::abs(rf::length(spot.direction)-1.f)<.001f;
+        }),"The airport is missing guide signs or correctly aimed architectural lights");
+    std::cout<<worldArt.airportGuideSigns<<" airport guide signs and "<<worldArt.airportSpots.size()
+        <<" stable architectural spotlights\n";
+    unsigned motorwayPaintBatches=0,streetPaintBatches=0,infrastructureBatches=0;
     for (const auto& batch:worldArt.batches) {
-        if (!batch.motorwayPaint) continue;
-        ++motorwayPaintBatches;
+        if (!batch.roadMarking && batch.layer!=SceneryLayer::Infrastructure) continue;
+        if (batch.motorwayPaint) ++motorwayPaintBatches;
+        else if (batch.roadMarking) ++streetPaintBatches;
+        if (batch.layer==SceneryLayer::Infrastructure) ++infrastructureBatches;
         require(batch.mesh.value && !batch.streamed && renderer_.requestMesh(batch.mesh,0.f),
-            "A motorway marking was published without a resident render mesh");
+            "An essential road mesh is absent from the resident scene");
     }
-    require(motorwayPaintBatches>0,"Glassport is missing motorway paint");
-    std::cout<<motorwayPaintBatches<<" motorway paint batches resident with the deck\n";
+    require(motorwayPaintBatches>0 && streetPaintBatches>0 && infrastructureBatches>0,
+        "Glassport is missing structural meshes or traffic markings");
+    std::cout<<motorwayPaintBatches<<" motorway and "<<streetPaintBatches<<" street marking batches and "
+        <<infrastructureBatches<<" structural road batches resident at startup\n";
     const auto fixtures=race_->roadsideSigns();
     std::vector<bool> matched(worldArt.roadsideSigns.size());
     std::vector<bool> taggedBatches(worldArt.batches.size());
@@ -169,6 +180,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             ++districtBuildings[district];
         }
         if (building.suburbanHouse) {
+            require(!airport::contains(building.center,airport::residentialSetback+
+                std::hypot(building.halfWidth,building.halfDepth)),"A house is inside the airport setback");
             require(frontage.outskirts && !frontage.rampDirection && !city.insideBeltway(building.center) &&
                 building.halfWidth<=6.8f && building.halfDepth<=6.8f,
                 "A suburban house has incorrect frontage or scale");
@@ -200,7 +213,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     require(std::ranges::all_of(suburbanHomes,[](unsigned count){return count>=80u;}),
         "A sector outside the Beltway is missing small houses");
     const auto outerHomes=suburbanHomes[0]+suburbanHomes[1]+suburbanHomes[2]+suburbanHomes[3];
-    std::cout<<outerHomes<<" small houses outside the Beltway across all four districts\n";
+    require(worldArt.residentialYards>=outerHomes,"A surveyed suburban house is missing its pair of yards");
+    std::cout<<outerHomes<<" small houses outside the Beltway and "<<worldArt.residentialYards
+        <<" properties with a front and back garden\n";
     require(rearWings>=50u,"Glassport lost its low-rise rear wings and farm annexes");
     for (const auto& fuel:city.fuelSites()) {
         for (float lateral=-FuelSite::halfWidth;lateral<=FuelSite::halfWidth;lateral+=.65f) {

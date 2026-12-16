@@ -122,6 +122,7 @@ add_executable(apex-relay
     src/audio.cpp
     src/music.cpp
     src/hud.cpp
+    src/hud/text_images.cpp
     src/app/capture_game.cpp
     src/app/capture_workshop.cpp
     src/app/city_preload.cpp
@@ -164,6 +165,7 @@ add_executable(apex-relay
     src/hud/world_map.cpp
     src/scene/aircraft.cpp
     src/scene/airport.cpp
+    src/scene/metro.cpp
     src/scene/city_lighting.cpp
     src/scene/street_lighting.cpp
     src/scene/vehicle_rear_lighting.cpp

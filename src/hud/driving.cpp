@@ -338,7 +338,9 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             for (auto& vertex:corners) vertex=plot(vertex);
             minimapFill(renderer_,corners,mx,my,mr-3.8f,color);
         };
-        mark(airport::boundary,{.15f,.25f,.28f,.53f});
+        auto site=airport::worldOutline;
+        for (auto& vertex:site) vertex=plot(vertex);
+        minimapFill(renderer_,site,mx,my,mr-3.8f,{.15f,.25f,.28f,.53f});
         for (const auto& apron:airport::aprons) mark(apron,{.25f,.40f,.43f,.80f});
         for (const auto& runway:airport::runways) mark(runway.pavement,{.53f,.65f,.73f,.90f});
         for (const auto& way:airport::taxiways) mark(way,{.38f,.51f,.57f,.78f});

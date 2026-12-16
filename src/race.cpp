@@ -68,7 +68,7 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
     : Race(venue,model,tune,laps,grid,freeDrive,mode,nullptr,rules) {}
 Race::Race(const OpenWorld& map,CarClass model,Tune tune,V3 ground,V3 forward)
     : Race(map.district(ground),model,tune,1,initialGrid(),true,RaceGrid::Solo,&map,{}) {
-    if (airport::contains(ground)) {
+    if (!airport::vehicleAccess(ground,true)) {
         const auto publicRoad=map.recoveryPoint(ground,forward);
         ground=publicRoad.first;
         forward=publicRoad.second;
@@ -112,6 +112,7 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
         auto& racer=racers.back();
         racer.gridTune=entry.tune;
         const float s=freeDrive_?-14.f:drag?-4.5f:-8.f-8.f*float(position/2);
+        racer.gridStation=s;
         racer.gridLane=freeDrive_?-1.82f:entries==1?0.f:drag?(float(position)-3.5f)*3.56f:position%2?-2.17f:2.17f;
         racer.vehicle.setup.torque*=field_[i].power;
         racer.aiOffset=racer.gridLane;
@@ -129,7 +130,7 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
     world_.box(bottom);
     const auto& highway=cityLayout().highway();
     motorwayStructure_=world_.staticTriangleMesh(highway.triangles(),.67f);
-    trafficCones_.reserve(highway.medianOpenings().size()*HighwayMedianOpening::coneCount);
+    trafficCones_.reserve((highway.medianOpenings().size()+1u)*HighwayMedianOpening::coneCount);
     jsd::BodySettings cone;
     cone.motion=jsd::MotionType::Dynamic;
     cone.continuous=true;
@@ -143,6 +144,14 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
             cone.position=road.at(opening.coneStation(index)).center+V3{0,TrafficCone::halfHeight+.006f,0};
             trafficCones_.push_back({world_.cylinder(cone,TrafficCone::halfHeight,TrafficCone::radius)});
         }
+    }
+    const auto& city=cityLayout();
+    const auto& airportGap=city.airportMedianOpening();
+    const auto& airportRoad=city.streets()[airportGap.section];
+    for (unsigned index=0;index<HighwayMedianOpening::coneCount;++index) {
+        cone.position=airportRoad.at(airportGap.coneStation(index));
+        cone.position.y=city.elevation(cone.position.x,cone.position.z)+TrafficCone::halfHeight+.006f;
+        trafficCones_.push_back({world_.cylinder(cone,TrafficCone::halfHeight,TrafficCone::radius)});
     }
 }
 const RacingLine& Race::racingLine() const {
@@ -340,9 +349,9 @@ void Race::tick(float dt,const Control& input,bool demo) {
         world_.step(dt);
         player.vehicle.finishTick(world_);
         traffic_.finishTick(world_);
-        if (airport::contains(player.vehicle.state.position)) {
+        if (!airport::vehicleAccess(player.vehicle.state.position,true)) {
             auto prior=player.vehicle.previous;
-            if (airport::contains(prior.position)) resetPlayer();
+            if (!airport::vehicleAccess(prior.position,true)) resetPlayer();
             else {
                 prior.velocity={};
                 prior.angularVelocity={};

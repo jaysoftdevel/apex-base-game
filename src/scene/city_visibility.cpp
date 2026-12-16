@@ -30,6 +30,9 @@ void WorldArt::indexBatches() {
     walkwayLightVisibility.build(unsigned(walkwayLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[walkwayLights[index]]);
     });
+    entryLightVisibility.build(unsigned(entryLights.size()),[&](unsigned index) {
+        return streetLampBounds(lights[entryLights[index]]);
+    });
     monumentLightVisibility.build(unsigned(monumentSpots.size()),[&](unsigned index) {
         const auto& light=monumentSpots[index].light;
         const auto [center,radius]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,light.outerCone);
@@ -39,16 +42,23 @@ void WorldArt::indexBatches() {
         return rf::VisibilityBounds{signalHeads[index].position,{2.38f,2.57f,2.38f}};
     });
     fixtureLights.clear();
-    fixtureLights.reserve(lights.size()-std::min(lights.size(),streetLights.size()+walkwayLights.size()));
+    fixtureLights.reserve(lights.size()-std::min(lights.size(),streetLights.size()+walkwayLights.size()+entryLights.size()));
     auto lamp=streetLights.begin();
     auto walkway=walkwayLights.begin();
+    auto doorway=entryLights.begin();
     for (unsigned index=0;index<lights.size();++index) {
         if (lamp!=streetLights.end() && *lamp==index) ++lamp;
         else if (walkway!=walkwayLights.end() && *walkway==index) ++walkway;
+        else if (doorway!=entryLights.end() && *doorway==index) ++doorway;
         else fixtureLights.push_back(index);
     }
     airportLampVisibility.build(unsigned(airportLamps.size()),[&](unsigned index) {
         return rf::VisibilityBounds{airportLamps[index].position,{1.f,1.f,1.f}};
+    });
+    airportSpotVisibility.build(unsigned(airportSpots.size()),[&](unsigned index) {
+        const auto& spot=airportSpots[index];
+        const auto [center,radius]=gfx::detail::spotInfluence(spot.position,spot.direction,spot.radius,spot.outerCone);
+        return rf::VisibilityBounds{center,{radius,radius,radius}};
     });
     fixtureVisibility.build(unsigned(fixtureLights.size()),[&](unsigned index) {
         const auto& light=lights[fixtureLights[index]];
@@ -425,10 +435,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
         const auto route=speed>0.f?forecastSegments(roadReadAhead_.points,segments):
             std::span<const ForecastSegment>{};
-        const float neighborhood=std::array{113.f,145.f,175.f,195.f}[options_.geometry];
+        const float neighborhood=std::array{135.f,170.f,212.f,244.f}[options_.geometry];
         struct ApproachingTile { const BuildingLod* tile; float predicted,rank; };
         std::array<ApproachingTile,24> approachingMaterials{};
-        std::array<ApproachingTile,20> approachingMeshes{};
+        std::array<ApproachingTile,24> approachingMeshes{};
         unsigned materialCount=0,meshCount=0;
         const auto queueTile=[](auto& queue,unsigned& count,ApproachingTile candidate) {
             const auto where=std::upper_bound(queue.begin(),queue.begin()+count,candidate.rank,
@@ -503,13 +513,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 std::ranges::any_of(tile.streamedMeshes,[&](auto mesh) { return !renderer_.meshResident(mesh); }))
                 queueTile(approachingMeshes,meshCount,{&tile,predicted,rank});
         }
+        const unsigned lookAheadMeshBudget=std::clamp(16u+unsigned(speed*.22f),16u,28u);
         unsigned missingMeshes=0;
         for (const auto& item:std::span(approachingMeshes).first(meshCount)) {
-            if (missingMeshes>=16u) break;
+            if (missingMeshes>=lookAheadMeshBudget) break;
             for (const auto mesh:item.tile->streamedMeshes) {
-                if (missingMeshes>=16u) break;
+                if (missingMeshes>=lookAheadMeshBudget) break;
                 if (renderer_.meshResident(mesh)) continue;
-                renderer_.requestMesh(mesh,detailDistance*.50f+item.rank);
+                renderer_.requestMesh(mesh,43.f+item.rank);
                 ++missingMeshes;
             }
         }
@@ -573,6 +584,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     if (outdoor) {
         lightSprites_.clear();
         drawAirport(world,view,*outdoor,limit);
+        drawMetro(world,view,*outdoor,limit);
         const auto tier=options_.localLights;
         const float lampStrength=outdoor->streetLamps;
         // Pedestrian and heritage accents use inexpensive pools around their fixtures.
@@ -644,6 +656,36 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 }
             });
             submitAccent(std::span(paths).first(count),slots,7.f);
+            // House lamps have their own compact budget. The luminous fixture is part of the building mesh.
+            const unsigned doorwaySlots=std::array{1u,2u,4u,6u}[tier];
+            const float entryReach=std::array{22.f,26.f,33.f,40.f}[tier];
+            std::array<Local,7> entries{};
+            unsigned entryCount=0;
+            world.entryLightVisibility.query([&](const rf::VisibilityBounds& bounds) {
+                return lightBoundsDistanceSquared(eye,bounds)<entryReach*entryReach && view.frustum.intersects(bounds);
+            },[&](unsigned index,const rf::VisibilityBounds&) {
+                const auto& light=world.lights[world.entryLights[index]];
+                const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
+                if (distance<entryReach) insert(entries,entryCount,doorwaySlots+1u,
+                    {&light,lampStrength*(1.f-smooth(entryReach*.69f,entryReach,distance)),distance});
+            });
+            submitAccent(std::span(entries).first(entryCount),doorwaySlots,5.f);
+        }
+        if (lampStrength>.01f && airport::contains(eye,310.f)) {
+            const auto slots=std::array{2u,4u,8u,12u}[tier];
+            const auto reach=std::array{72.f,110.f,170.f,235.f}[tier];
+            std::array<Local,13> spots{};
+            unsigned count=0;
+            const auto visible=[&](const rf::VisibilityBounds& bounds) {
+                return lightBoundsDistanceSquared(eye,bounds)<reach*reach && view.frustum.intersects(bounds);
+            };
+            world.airportSpotVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+                const auto& spot=world.airportSpots[index];
+                const float distance=rf::distance(eye,spot.position);
+                const float strength=lampStrength*(1.f-smooth(reach*.70f,reach,distance));
+                if (strength>0.f && visible(bounds)) insert(spots,count,slots+1u,{&spot,strength,distance});
+            });
+            submitAccent(std::span(spots).first(count),slots,10.f);
         }
         streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,outdoor->weather,lightSprites_);
     }
@@ -857,7 +899,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const bool resident=wantDetail && (!batch.streamed || tileMeshReady || renderer_.requestMesh(batch.mesh,
             distance+(inView?0.f:nearbyCaster?12.f:28.f)));
         const auto mesh=resident?batch.mesh:batch.coarse;
-        if (!mesh.value) return;
+        if (!mesh.value) {
+            if (outdoor && inView && structuralLayer(batch.layer)) ++cityStreamingStats_.visibleStructuresPending;
+            return;
+        }
         const int textureEdge=batch.ledDisplay?(distance<53.f?(richMaterials?fullEdge:1024):512):
             buildingSurface?buildingTextureEdge(surfaceDistance,fullEdge):
             batch.reflection==ReflectiveSurface::Asphalt?

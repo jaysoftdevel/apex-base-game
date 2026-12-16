@@ -138,6 +138,31 @@ void Scene::drawRoute(const Race& race,const gfx::Camera& camera) {
     marker.roughness=.39f;
     marker.castShadow=false;
     marker.emissive=colored(accent,1.04f);
+    if (airportRace(course.venue())) {
+        const auto start=course.at(0.f);
+        if (rf::flatDistance(camera.position,start.position)<156.f &&
+            view.sees(start.position,{38.f,1.f,38.f},160.f,3.f)) {
+            gfx::Material paint{{.84f,.90f,.85f,1.f}};
+            paint.roughness=.83f;
+            paint.castShadow=paint.castLocalShadow=false;
+            const auto bar=[&](float at,float offset,V3 size,uint64_t id) {
+                const auto point=course.at(at);
+                const auto position=course.lane(at,offset,airport::pavementLift+.034f);
+                const float heading=std::atan2(point.tangent.x,point.tangent.z);
+                submit(renderer_,markerMesh_,paint,objectBasis(position,heading)*rf::compose({}, {},size),id,false);
+            };
+            const float lineWidth=trackInfo(course.venue()).type==EventType::Drag?29.2f:13.6f;
+            bar(.01f,0.f,{lineWidth,.016f,.27f},28899100u);
+            for (std::size_t i=0;i<race.racers.size();++i) {
+                const auto& entry=race.racers[i];
+                const auto id=28899104u+uint64_t(i)*4u;
+                bar(entry.gridStation-2.95f,entry.gridLane,{2.62f,.016f,.125f},id);
+                for (const float side:{-1.f,1.f})
+                    bar(entry.gridStation-1.20f,entry.gridLane+side*1.25f,
+                        {.125f,.016f,3.54f},id+1u+unsigned(side>0.f));
+            }
+        }
+    }
     if (rf::flatDistance(camera.position,gate.position)<187.f &&
         view.sees(gate.position+V3{0,2.f,0},{width+1.f,2.f,width+1.f},190.f,3.f)) {
         for (float side:{-1.f,1.f}) {

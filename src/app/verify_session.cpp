@@ -428,8 +428,8 @@ void Game::verifySession() {
         withKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
         car.applyTune(withKit);
         car.nitrousFlow=1.f;
-        require(hoodFov()+3.f<ordinary && renderer_.statistics().speedEffectsApplied,
-            "An equipped car missed the nitrous zoom or effects");
+        require(hoodFov()>ordinary+3.f && renderer_.statistics().speedEffectsApplied,
+            "An equipped car missed the wider nitrous lens or effects");
         car.applyTune(withoutKit);
         require(std::abs(hoodFov()-ordinary)<.001f && !renderer_.statistics().speedEffectsApplied,
             "Removing nitrous left old zoom or effects active");

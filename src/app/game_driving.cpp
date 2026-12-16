@@ -94,6 +94,10 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
     beginDriving(venue,car,tune);
 }
 std::pair<V3,V3> Game::openWorldSpawn(std::optional<Venue> after) const {
+    if (after && airportRace(*after)) {
+        const auto& event=layout_.event(*after);
+        return {event.position,event.forward};
+    }
     const auto& course=layout_.track(after.value_or(Venue::River));
     const auto approach=course.at(!after?-74.f:course.closed()?9.f:course.length()+18.f);
     const auto lane=layout_.recoveryPoint(approach.position,approach.tangent);

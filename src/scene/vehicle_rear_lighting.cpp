@@ -1,6 +1,7 @@
 #include "scene.hpp"
 #include "draw_helpers.hpp"
 #include "view_bounds.hpp"
+#include "vehicle_rear_optics.hpp"
 
 namespace relay {
 
@@ -10,15 +11,13 @@ namespace {
 constexpr Color rearRed{1.f,.042f,.018f,1.f};
 }
 
-void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float pixelsAtOneMetre,float night,float reach) {
-    if (rear.distance<=18.f || rear.distance>=reach) return;
-    const float relative=rear.distance/rf::mix(365.f,480.f,night);
-    const float rangeFade=1.f-smooth(reach*.76f,reach,rear.distance);
-    const float signal=.84f*rear.running*night+rear.brake*rf::mix(.43f,.82f,night);
-    const float emission=signal*rear.visibility*rangeFade/(1.f+relative*relative);
+void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float pixelsAtOneMetre,
+                          float night,float fog,float reach) {
+    if (rear.distance<=24.f || rear.distance>=npcRearRange(reach,fog)) return;
+    const float emission=npcRearIntensity(rear.distance,night,fog,reach,rear.brake)*rear.visibility;
     if (emission<.003f) return;
-    const float appearance=smooth(18.f,54.f,rear.distance);
-    const float geometryHandoff=smooth(96.f,148.f,rear.distance);
+    const float appearance=smooth(24.f,72.f,rear.distance);
+    const float geometryHandoff=smooth(104.f,149.f,rear.distance);
     const auto& art=*rear.art;
     const auto& damage=*rear.damage;
     for (unsigned side=0;side<2;++side) {
@@ -32,14 +31,18 @@ void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float p
         if (depth<=.06f) continue;
         const float facing=smooth(.07f,.64f,rf::dot(normal,rf::normalized(sightLine*-1.f)));
         const float radius=lens.radius();
-        const float size=std::clamp(1.37f*std::sqrt(radius*rf::length(lens.span)),.045f,.148f);
-        // The small emitter takes over as the physical lens becomes subpixel.
-        // The renderer integrates that emitter across the pixel footprint.
-        const float unresolved=1.f-smooth(.72f,1.9f,size*.51f*pixelsAtOneMetre/depth);
-        const float strength=emission*output*facing*appearance*std::max(unresolved,geometryHandoff);
+        const float lensSize=std::clamp(1.70f*std::sqrt(radius*rf::length(lens.span)),.072f,.208f);
+        const float metresPerPixel=depth/pixelsAtOneMetre;
+        const float unresolved=1.f-smooth(.72f,1.9f,lensSize/metresPerPixel);
+        const float handoff=std::max(unresolved,geometryHandoff);
+        const float strength=emission*output*facing*appearance*handoff;
         if (strength<.003f) continue;
-        auto core=colored(rearRed,rf::mix(1.48f,1.90f,night)+1.16f*rear.brake);
-        core.a=std::min(strength,.68f);
+        // Hold the red source over roughly one internal pixel when the car mesh
+        // is gone. Stay on the lens near the car and retain depth occlusion.
+        const float farSize=metresPerPixel*rf::mix(1.10f,1.36f,night);
+        const float size=rf::mix(lensSize,std::max(lensSize,farSize),geometryHandoff);
+        auto core=colored(rearRed,rf::mix(2.85f,3.54f,night)+1.28f*rear.brake);
+        core.a=std::min(strength,1.f);
         lightSprites_.push_back({surface+normal*.025f,{},core,size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
     }
 }

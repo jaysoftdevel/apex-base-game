@@ -2,16 +2,10 @@
 
 #include <cctype>
 #include <cstdio>
-#include <jsd/asset_package.hpp>
-#include <sstream>
 
 namespace relay {
 
 using namespace hud_detail;
-
-namespace {
-constexpr int glyphPadding=8;
-}
 
 namespace hud_detail {
 std::string recordTime(unsigned milliseconds) {
@@ -50,100 +44,6 @@ std::string gearLabel(int gear) { return gear<0?"R":gear==0?"N":std::to_string(g
 std::string driverName(unsigned id) { return std::string(driver(id).name); }
 }
 
-Interface::Interface(gfx::Renderer& renderer,const std::filesystem::path& path) : renderer_(renderer) {
-    if (!jsd::assetFileExists(path/"type.rlf")) return;
-    const auto bytes=jsd::readAssetFile(path/"type.rlf",2u*1024u*1024u);
-    std::istringstream file(std::string(bytes.begin(),bytes.end()));
-    char magic[4]{};
-    if (!file.read(magic,4) || std::string_view(magic,4)!="RLF1")
-        return;
-    const auto value=[&]() {
-        std::array<unsigned char,2> raw{};
-        file.read(reinterpret_cast<char*>(raw.data()),2);
-        return int(unsigned(raw[0])+256u*unsigned(raw[1]));
-    };
-    for (auto& f:fonts_) {
-        f.size=value();f.line=value();
-        if (f.size<12 || f.size>128 || f.line<f.size || f.line>196)
-            return;
-        for (auto& g:f.glyphs) {
-            g.width=value();g.height=value();
-            g.x=static_cast<int16_t>(value()); g.y=static_cast<int16_t>(value());
-            g.advance=float(value())/64.f;
-            if (g.width>152 || g.height>174 || std::abs(g.x)>64 || std::abs(g.y)>160 || !file)
-                return;
-            g.data.resize(std::size_t(g.width*g.height));
-            file.read(reinterpret_cast<char*>(g.data.data()),static_cast<std::streamsize>(g.data.size()));
-        }
-    }
-    if (!file) return;
-    constexpr int atlasWidth=1024;
-    int x=glyphPadding,y=glyphPadding,row=0;
-    for (auto& font:fonts_) for (auto& g:font.glyphs) {
-        if (g.width==0 || g.height==0) continue;
-        if (x+g.width+glyphPadding>atlasWidth) {
-            x=glyphPadding;
-            y+=row+glyphPadding*2;
-            row=0;
-        }
-        g.region={float(x),float(y),float(x+g.width),float(y+g.height)};
-        row=std::max(row,g.height);
-        x+=g.width+glyphPadding*2;
-    }
-    const int atlasHeight=y+row+glyphPadding;
-    if (atlasHeight>2048) return;
-    std::vector<unsigned char> rgba(std::size_t(atlasWidth)*atlasHeight*4,255);
-    for (std::size_t i=3;i<rgba.size();i+=4) rgba[i]=0;
-    for (auto& font:fonts_) for (auto& g:font.glyphs) {
-        if (g.width==0 || g.height==0) continue;
-        const int left=int(g.region.u0),top=int(g.region.v0);
-        for (int j=0;j<g.height;++j) for (int i=0;i<g.width;++i)
-            rgba[(std::size_t(top+j)*atlasWidth+left+i)*4+3]=g.data[std::size_t(j)*g.width+i];
-        g.region={float(left-glyphPadding)/atlasWidth,float(top-glyphPadding)/atlasHeight,
-            float(left+g.width+glyphPadding)/atlasWidth,float(top+g.height+glyphPadding)/atlasHeight};
-        std::vector<unsigned char>{}.swap(g.data);
-    }
-    fontAtlas_=renderer_.createTexture(atlasWidth,atlasHeight,rgba,false);
-    usableFont_=true;
-}
-Interface::~Interface() {
-    if (careerRosterPhoto_.value) renderer_.destroyTexture(careerRosterPhoto_);
-    for (const auto texture:careerPortraitAtlases_)
-        if (texture.value) renderer_.destroyTexture(texture);
-    if (fontAtlas_.value) renderer_.destroyTexture(fontAtlas_);
-    if (titleShade_.value) renderer_.destroyTexture(titleShade_);
-}
-const Interface::Glyph& Interface::glyph(Face face,char c) const {
-    const auto code=static_cast<unsigned char>(c);
-    return fonts_[face].glyphs[(code>=32 && code<127)?std::size_t(code-32):std::size_t('?' - 32)];
-}
-float Interface::measure(std::string_view text,float size,Face face) const {
-    if (!usableFont_) return float(text.size())*size*.61f;
-    float w=0;
-    for (char c:text) w+=glyph(face,c).advance;
-    return w*size/float(fonts_[face].size);
-}
-void Interface::label(std::string_view text,float x,float y,float size,Color color,Face face) {
-    if (text.empty()) return;
-    if (!usableFont_) {
-        renderer_.text(x,y+size*.24f,text,size*.107f,color);
-        return;
-    }
-    const float scale=size/float(fonts_[face].size);
-    for (char c:text) {
-        const auto& g=glyph(face,c);
-        if (g.width>0 && g.height>0)
-            renderer_.imageRegion(fontAtlas_,x+float(g.x-glyphPadding)*scale,y+float(g.y-glyphPadding)*scale,
-                float(g.width+glyphPadding*2)*scale,float(g.height+glyphPadding*2)*scale,g.region,color);
-        x+=g.advance*scale;
-    }
-}
-void Interface::mono(std::string_view text,float x,float y,float size,Color color) {
-    label(text,x,y,size,color,Mono);
-}
-void Interface::right(std::string_view text,float x,float y,float size,Color color,Face face) {
-    label(text,x-measure(text,size,face),y,size,color,face);
-}
 void Interface::panel(Rect shape,Color background,Color accent) {
     renderer_.roundedRect(shape.x,shape.y,shape.w,shape.h,7,{.22f,.29f,.33f,background.a*.69f});
     renderer_.roundedRect(shape.x+1,shape.y+1,shape.w-2,shape.h-2,6,background);

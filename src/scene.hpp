@@ -36,6 +36,7 @@ public:
     struct CityStreamingStats {
         unsigned visibleTextureRequests{}, visibleMipsPending{}, lookAheadTextureRequests{};
         unsigned buildingTilesDetailed{}, buildingTilesWaiting{}, buildingLookAheadMeshes{};
+        unsigned visibleStructuresPending{};
         float horizonMetres{}, predictionMetres{};
     };
     const CityStreamingStats& cityStreamingStats() const { return cityStreamingStats_; }
@@ -81,6 +82,7 @@ private:
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
     void drawAirport(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
+    void drawMetro(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
     void drawAircraft(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
     void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&,
                           std::span<const Wheel>);
@@ -96,7 +98,8 @@ private:
         unsigned lod{}, index{};
         float distance=1.e6f, brake{}, running{}, visibility{};
     };
-    void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,float night,float reach);
+    void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,
+        float night,float fog,float reach);
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);
     void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
     void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
@@ -116,7 +119,6 @@ private:
     WorldArt* city_{};
     V3 cityStreamEye_{},cityStreamAhead_{};
     std::optional<rf::CullingFrustum> cityStreamGuard_;
-    float cityStreamDelay_{};
     bool cityViewNeedsPrime_{};
     std::array<std::unique_ptr<WorldArt>,unsigned(WorkshopRoom::Count)> workshopRooms_;
     std::array<std::unique_ptr<WorldArt>,unsigned(WorkshopRoom::Count)> siteRooms_;

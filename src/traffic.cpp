@@ -18,7 +18,7 @@ constexpr V3 up{0,1,0};
 constexpr float spawnCell=64.f;
 constexpr float brakeResponse=.45f;
 constexpr unsigned horizonTrafficSlots=4u;
-enum class Travel { Street, Junction, Highway, Ramp, Accelerate, Decelerate, MergeIn, MergeOut };
+enum class Travel { Street, Junction, ExpressFork, Highway, Ramp, Accelerate, Decelerate, MergeIn, MergeOut };
 struct LanePoint { V3 position; float station; };
 struct SpeedLimitChange { float station, speed; };
 struct Lane {
@@ -236,12 +236,14 @@ struct TrafficNetwork {
                 for (unsigned exit:node.streets) {
                     // Ambient routes follow through streets. A dead-end stub has no guaranteed turning bulb.
                     if (exit==entry) continue;
+                    if (node.motorwayFork && (city.streets()[entry].airportExpress==
+                        city.streets()[exit].airportExpress || i>0u)) continue;
                     const bool outgoing=city.streets()[exit].junctions[0]==index;
                     const auto& departures=streetLanes[exit][outgoing];
                     if (departures.empty()) continue;
                     const V3 exitHeading=lanes[departures.front()].heading(0.f);
                     const auto last=unsigned(departures.size()-1);
-                    const int turn=node.streets.size()>2u?turnDirection(forward,exitHeading):0;
+                    const int turn=node.streets.size()>2u && !node.motorwayFork?turnDirection(forward,exitHeading):0;
                     const bool right=turn>0,left=turn<0;
                     if ((left && i>0) || (right && i+1<approaches.size())) continue;
                     const auto target=departures[right?last:left?0u:std::min(i,last)];
@@ -249,9 +251,11 @@ struct TrafficNetwork {
                     const float span=rf::flatDistance(start,end);
                     const float control=span*(right?.43f:.31f);
                     const bool turning=rf::dot(forward,exitHeading)<.9f;
-                    const unsigned link=add(Travel::Junction,std::min(speed,lanes[target].limit));
+                    const unsigned link=add(node.motorwayFork?Travel::ExpressFork:Travel::Junction,
+                        std::min(speed,lanes[target].limit));
                     lanes[link].freightOnly=freightOnly || lanes[target].freightOnly;
-                    if (turning) lanes[link].turnSpeedCap=right?6.2f:8.1f;
+                    if (node.motorwayFork) lanes[link].turnSpeedCap=13.1f;
+                    else if (turning) lanes[link].turnSpeedCap=right?6.2f:8.1f;
                     lanes[link].junction=index;
                     lanes[link].overnightFlash=overnightFlash;
                     lanes[link].turnSignal=turn;
@@ -766,7 +770,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
 void AmbientTraffic::finishTick(jsd::PhysicsWorld& world) {
     for (auto& car:cars_) car.vehicle.finishTick(world);
     const auto trespassing=[](const TrafficCar& car,V3 position) {
-        return airport::contains(position) && (!car.airportDelivery || airport::toLocal(position).z>=airport::airsideFenceZ);
+        return !airport::vehicleAccess(position,car.airportDelivery);
     };
     for (auto& car:cars_) {
         if (!trespassing(car,car.vehicle.state.position)) continue;

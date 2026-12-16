@@ -194,7 +194,9 @@ def require_files(root, paths):
 
 def check_world(assets):
     require_files(assets, ("glassport/daylight.hdr", "glassport/sunset.hdr"))
-    require_files(assets / "glassport/materials", (*FACADE_TEXTURES, "sign-sheeting.png"))
+    require_files(assets / "glassport/materials", (*FACADE_TEXTURES, "sign-sheeting.png",
+        "yard-clay-pavers.png", "yard-weathered-cedar.png", "yard-mulch.png",
+        "city-granite-plinth.png", "asphalt-shingle-laps.png"))
 
 
 def check_engine_bank(directory):

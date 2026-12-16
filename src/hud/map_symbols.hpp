@@ -69,7 +69,8 @@ void traceHighways(const Highway& highway,float scale,V3 lo,V3 hi,Draw draw) {
 
 void airRadarIcon(gfx::Renderer&,V3 screen,V3 heading,float size,Color color);
 
-enum class PlaceIcon { Flag, Bridge, Bend, Chicane, Tuning, Body, Wrench, Key, Fuel, Pin, Monument, Hotel, Parking, Airport };
+inline constexpr Color railMapColor{.34f,.86f,.77f,1.f};
+enum class PlaceIcon { Flag, Bridge, Bend, Chicane, Tuning, Body, Wrench, Key, Fuel, Pin, Monument, Hotel, Parking, Airport, Metro };
 struct PlaceSign { PlaceIcon icon; Color color; std::string_view type, description; };
 
 void disk(gfx::Renderer&,float x,float y,float radius,Color);

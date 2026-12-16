@@ -87,7 +87,7 @@ void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& p
     if (power<=.004f || distance<=22.f || distance>=reach) return;
     const auto tint=art.headlightTint();
     const float relative=distance/270.f;
-    const float energy=power*rf::mix(.19f,1.f,night)*(1.f-.61f*damage.engine)/(1.f+relative*relative);
+    const float energy=power*rf::mix(player?.19f:.40f,1.f,night)*(1.f-.61f*damage.engine)/(1.f+relative*relative);
     const float glow=energy*smooth(22.f,59.f,distance)*(1.f-smooth(reach*.80f,reach,distance));
     if (glow<=.003f) return;
     const float intensity=player?3.7f:2.08f;

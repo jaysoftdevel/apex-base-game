@@ -2,10 +2,22 @@
 
 #include "world_art.hpp"
 
+#include <algorithm>
+
 namespace relay {
 
 airport::AirTrafficFrame Race::airTraffic() const {
-    auto traffic=airport::airTraffic(airTrafficClock(),airportSeed_);
+    const bool runwayClosed=!openWorld_ && airportRace(track.venue());
+    auto traffic=airport::airTraffic(runwayClosed?0.0:airTrafficClock(),airportSeed_);
+    if (runwayClosed) {
+        auto active=std::span(traffic.aircraft).first(traffic.count);
+        const auto parked=std::ranges::remove_if(active,[](const auto& aircraft) {
+            return aircraft.phase!=airport::FlightPhase::Docked;
+        });
+        traffic.count=unsigned(parked.begin()-active.begin());
+        traffic.jetways.fill(0.f);
+        for (const auto& aircraft:traffic.planes()) traffic.jetways[aircraft.stand]=1.f;
+    }
     for (auto& flight:std::span(traffic.aircraft).first(traffic.count)) {
         flight.position=airport::toWorld(flight.position);
         flight.heading=airport::worldDirection(flight.heading);
@@ -46,10 +58,11 @@ void Race::updateAirportGates(float dt) {
             gate.previousLift=0.f;
             continue;
         }
-        const bool open=std::ranges::any_of(traffic_.cars(),[&](const TrafficCar& car) {
-            return car.airportDelivery && arm.requestsAccess(car.vehicle.state.position,
-                std::abs(car.vehicle.longitudinalSpeed()),gate.lift);
-        });
+        const bool open=arm.requestsAccess(player.state.position,std::abs(player.longitudinalSpeed()),gate.lift) ||
+            std::ranges::any_of(traffic_.cars(),[&](const TrafficCar& car) {
+                return car.airportDelivery && arm.requestsAccess(car.vehicle.state.position,
+                    std::abs(car.vehicle.longitudinalSpeed()),gate.lift);
+            });
         gate.hold=open?1.7f:std::max(0.f,gate.hold-dt);
         gate.previousLift=gate.lift;
         const float target=gate.hold>0.f?1.f:0.f;

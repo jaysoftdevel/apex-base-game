@@ -15,12 +15,15 @@
 #include "scene/city_shadows.hpp"
 #include "scene/street_lighting.hpp"
 #include "scene/view_bounds.hpp"
+#include "scene/vehicle_rear_optics.hpp"
+#include "scenery/residential_yards.hpp"
 #include "scene/wet_reflections.hpp"
 #include "city_benchmark.hpp"
 #include "city_survey.hpp"
 #include "driver_fit.hpp"
 #include "legacy_vehicle_limits.hpp"
 #include "navigation.hpp"
+#include "navigation/road_routes.hpp"
 #include "occlusion_grid.hpp"
 #include "paint_finishes.hpp"
 #include "vehicle/tire_contact.hpp"
@@ -42,6 +45,32 @@ void require(bool result,const char* message) {
     if (!result)
         throw std::runtime_error(message);
 }
+void suburbanYardsAndTrafficLights() {
+    using namespace scene_detail;
+    constexpr float highwayReach=470.f,streetReach=369.f,visibilityDistance=200.f;
+    for (const float rainFog:{.024f,.12f,.24f,.56f}) {
+        for (const float reach:{streetReach,highwayReach}) {
+            const auto day=npcRearIntensity(visibilityDistance,0.f,rainFog,reach,0.f);
+            const auto night=npcRearIntensity(visibilityDistance,1.f,rainFog,reach,0.f);
+            require(day>.57f && night>day && night==npcRearIntensity(visibilityDistance,1.f,0.f,reach,0.f),
+                "NPC tail markers faded below the required near-field range in clear or rainy weather");
+            require(npcRearIntensity(visibilityDistance,1.f,rainFog,reach,1.f)>night,
+                "A brake lamp must remain brighter than a running lamp");
+        }
+    }
+    require(npcRearIntensity(visibilityDistance,1.f,.93f,highwayReach,0.f)==0.f &&
+        npcRearIntensity(78.f,1.f,.93f,streetReach,0.f)>.6f,
+        "Sea fog must obscure distant taillights while keeping nearby lamps visible");
+    const auto house=scenery::Parcel{{92,12,120},{.6f,0,.8f},{.8f,0,-.6f},9.4f,11.8f};
+    const auto lot=scenery::reserveYards(house,3.8f,6.1f);
+    const auto front=lot.property.at(0.f,lot.property.depth*.5f)-house.at(0.f,house.depth*.5f);
+    const auto back=house.at(0.f,-house.depth*.5f)-lot.property.at(0.f,-lot.property.depth*.5f);
+    require(std::abs(rf::dot(front,house.front)-lot.frontDepth)<.001f &&
+        std::abs(rf::dot(back,house.front)-lot.backDepth)<.001f &&
+        lot.property.width>house.width,
+        "Front and back yards must follow the actual footprint and street orientation");
+}
+
 void temporalScaleUnderLoad() {
     app::TemporalScaleBudget budget;
     budget.reset(.95f);
@@ -278,6 +307,13 @@ void worldConnections() {
             !world.nearbyEvent(event.position+V3{0,0,27.f}),"The race has an invalid approach zone");
         const auto& course=world.track(event.venue);
         const auto approach=course.at(-10.f);
+        if (airportRace(event.venue)) {
+            const auto paving=city.paving(event.position.x,event.position.z);
+            require(paving.street==&city.streets()[city.airportEventLane()] && paving.road<-2.5f &&
+                airport::pavementAt(approach.position)==airport::Pavement::Asphalt,
+                "An airport event lacks its public staging lane or airfield grid");
+            continue;
+        }
         if (course.motorway() && !course.mixedCourse()) {
             const auto paving=city.paving(event.position.x,event.position.z);
             require(paving.street && paving.street->rampDirection>0 && paving.road<-1.f &&
@@ -3973,9 +4009,13 @@ void expandedCity() {
     require(airport!=waypoints.end(),"The map lost the airport waypoint");
     const auto originalPins=std::span(waypoints).first(static_cast<std::size_t>(airport-waypoints.begin()));
     constexpr unsigned previousVenues=unsigned(Venue::NorthwoodCircuit);
+    constexpr unsigned firstAirportVenue=unsigned(Venue::RunwayTwelveSprint);
+    const auto airportEvents=std::ranges::find(waypoints,std::optional{Venue::RunwayTwelveSprint},&Waypoint::event);
     const auto newFuelCount=city.fuelSites().size()-CityLayout::publishedFuelCount;
-    const auto tailPins=std::span(waypoints).last(venueCount-previousVenues+newFuelCount);
-    const auto outerPins=tailPins.first(venueCount-previousVenues);
+    require(airportEvents!=waypoints.end(),"Airport races have no map entries");
+    const auto earlierPins=std::span(waypoints).first(std::size_t(airportEvents-waypoints.begin()));
+    const auto tailPins=earlierPins.last(firstAirportVenue-previousVenues+newFuelCount);
+    const auto outerPins=tailPins.first(firstAirportVenue-previousVenues);
     require(std::ranges::all_of(tailPins.last(newFuelCount),&Waypoint::fuel),
         "A new fuel stop displaced a previously published waypoint");
     std::array<unsigned,20> classCoverage{};
@@ -4012,7 +4052,7 @@ void expandedCity() {
                 "A motorway event lost the motorway or its mixed route");
             if (track.mixedCourse()) ++mixedEvents;
             else ++motorwayEvents;
-        } else if (venue>=Venue::HighridgeCircuit) {
+        } else if (venue>=Venue::HighridgeCircuit && !airportRace(venue)) {
             const auto& event=world.event(venue);
             const auto position=event.position;
             const unsigned district=std::abs(position.x)>std::abs(position.z)?
@@ -4050,7 +4090,7 @@ void expandedCity() {
             require(progress.finish>0 && progress.completion(track,1)==1.f,"Point-to-point timing did not recognize the finish");
         }
     }
-    require(raceTypes==std::array<unsigned,5>{15u,16u,2u,7u,2u} && motorwayEvents==6u && mixedEvents==4u &&
+    require(raceTypes==std::array<unsigned,5>{16u,17u,3u,7u,2u} && motorwayEvents==6u && mixedEvents==4u &&
         std::ranges::all_of(regionalEvents,[](unsigned count) { return count>=4u; }) &&
         newOuterEvents==std::array<unsigned,4>{2u,2u,2u,2u} &&
         std::ranges::all_of(classCoverage,[](unsigned count) { return count>0u; }),
@@ -4119,7 +4159,7 @@ void riverAndAirport() {
         city.bounds().lo.x==-4536.f && city.bounds().lo.z==-4536.f,"The drivable map radius did not increase by 20 percent");
     const auto rotated=airport::worldDirection({1.f,0.f,0.f});
     require(std::abs(rotated.z+.5f)<.0001f && rotated.x>.86f,"The airport is rotated away from its 30 degree alignment");
-    for (const auto corner:airport::worldCorners(airport::boundary))
+    for (const auto corner:airport::worldOutline)
         require(corner.x<city.bounds().hi.x-30.f && corner.z<city.bounds().hi.z-30.f,
             "The airport crosses the map's northeast boundary");
     require(city.landUse(airportCenter)==LandUse::Airport && city.occupiesService(airportCenter) &&
@@ -4135,10 +4175,37 @@ void riverAndAirport() {
         for (unsigned i=0;i<count;++i) {
             const auto p=street.at(street.length*float(i)/float(count));
             const auto q=street.at(street.length*float(i+1u)/float(count));
-            require(!airport::boundary.intersects(airport::toLocal(p),airport::toLocal(q),street.halfWidth+street.sidewalk),
-                "A neighborhood road crosses the reserved airport grounds");
+            if (!street.airportAccess)
+                require(!airport::siteIntersects(p,q,street.halfWidth+street.sidewalk),
+                    "A neighborhood road crosses the reserved airport grounds");
+            require(airport::vehicleAccess(p,false) && airport::vehicleAccess(q,false),
+                "A public road crosses the controlled airport");
         }
     }
+    const auto terminal=airport::toWorld(airport::arrival);
+    const auto dropoff=airport::toWorld({1670,0,airport::terminalDropoffZ});
+    const auto dock=airport::toWorld({3025,0,2692});
+    const auto airside=airport::toWorld(airport::runways.front().pavement.center());
+    require(!airport::vehicleAccess(terminal,true) && !airport::vehicleAccess(terminal,false) &&
+        airport::vehicleAccess(dropoff,true) && !airport::vehicleAccess(dropoff,false) &&
+        airport::vehicleAccess(dock,true) && !airport::vehicleAccess(dock,false) &&
+        !airport::vehicleAccess(airside,true) && !airport::vehicleAccess(airside,false),
+        "Airport vehicle permissions disagree with the terminal or runway boundary");
+    for (const auto& road:city.streets()) {
+        if (!road.airportAccess) continue;
+        for (float station=0.f;station<=road.length;station+=4.f)
+            for (float side:{-1.f,0.f,1.f}) {
+                const auto local=airport::toLocal(road.at(station,side*road.halfWidth));
+                require(!airport::passengerPrecinct.contains(local),
+                    "A drivable airport road overlaps the pedestrian terminal precinct");
+                require(!airport::aviationGallery.contains(local,3.f) &&
+                    rf::flatDistance(local,airport::compassPlaza)>17.25f,
+                    "A public airport road cuts through a landmark");
+            }
+    }
+    const auto indentedCorner=airport::toWorld({1127,0,2260});
+    require(!airport::contains(indentedCorner) && airport::contains(indentedCorner,airport::residentialSetback),
+        "The visible airport footprint lacks a setback around its contour");
     for (const auto& runway:airport::runways) {
         const auto rectangle=runway.pavement;
         require(rectangle.width()>2100.f && rectangle.depth()>=45.f,"An airport runway lacks a full-width strip");
@@ -4161,8 +4228,67 @@ void riverAndAirport() {
     navigation.select(city,city.roadPosition(home.approach),target);
     require(!navigation.unavailable() && navigation.plannedPath().size()>12u &&
         rf::flatDistance(navigation.plannedPath().back(),target.position)<12.f &&
-        std::ranges::none_of(navigation.plannedPath(),[](V3 point){return airport::contains(point,-1.f);}),
-        "The public airport route fails to arrive outside the restricted property");
+        std::ranges::all_of(navigation.plannedPath(),[](V3 point){return airport::vehicleAccess(point,false);}),
+        "The public airport route fails to arrive outside the controlled property");
+    for (const auto& garage:airport::garages) {
+        const auto frontage=airport::toWorld({garage.throat.center().x,0,airport::publicParkingZ});
+        const auto publicRoad=city.nearestRoad(frontage,true);
+        require(rf::flatDistance(frontage,city.roadPosition(publicRoad))<2.f &&
+            airport::vehicleAccess(airport::toWorld(garage.building.center()),false) &&
+            airport::parkingDriveWeight(airport::toWorld(garage.throat.center()))>.95f,
+            "An airport car park is disconnected from the public road");
+    }
+    for (const auto& business:airport::businesses) {
+        const auto front=airport::toWorld({business.building.center().x,0,business.building.north});
+        const auto publicRoad=city.nearestRoad(front,true);
+        require(airport::contains(front) && airport::vehicleAccess(front,false) &&
+            rf::flatDistance(front,city.roadPosition(publicRoad))<40.f,
+            "An airport business has no public frontage");
+        if (business.hasDriveThrough()) {
+            const auto& lane=city.streets()[publicRoad.street];
+            require(lane.name==business.name && lane.travelDirection()==1 && lane.length>60.f &&
+                std::abs(airport::toLocal(lane.at(lane.length*.5f)).z-airport::hotelDriveZ)<.02f,
+                "A hotel has no separate one-way drop-off lane");
+            auto route=world.roadWaypoint(lane.at(lane.length*.6f));
+            navigation.select(city,target.position,route);
+            require(!navigation.unavailable(),"A hotel drop-off lane is unreachable");
+        }
+    }
+    const auto& eventLane=city.streets()[city.airportEventLane()];
+    require(eventLane.oneWay==1 && eventLane.name==airport::raceCheckInRoad &&
+        eventLane.access==CityStreet::AirportAccess::Public,"The airport events lack a dedicated public check-in lane");
+    for (const auto label:{airport::galleryName,airport::plazaName}) {
+        const auto pin=std::ranges::find(world.waypoints(),label,&Waypoint::name);
+        require(pin!=world.waypoints().end() && pin->destination==DestinationKind::Airport &&
+            airport::vehicleAccess(pin->position,false),"An airport landmark lacks public access");
+        navigation.select(city,target.position,*pin);
+        require(!navigation.unavailable(),"The airport landmark is unreachable");
+    }
+    for (const auto venue:{Venue::RunwayTwelveSprint,Venue::RunwayThirtyDrag,Venue::TowerCircuit}) {
+        const auto& course=world.track(venue);
+        const auto& checkIn=world.event(venue);
+        const auto pin=std::ranges::find(world.waypoints(),std::optional{venue},&Waypoint::event);
+        require(pin!=world.waypoints().end() && pin->road.street==city.airportEventLane() &&
+            rf::flatDistance(checkIn.position,eventLane.at(eventLane.project(checkIn.position).along))<.04f &&
+            airport::vehicleAccess(checkIn.position,false),"An airport race check-in is on a through carriageway");
+        navigation.select(city,target.position,*pin);
+        require(!navigation.unavailable(),"The airport check-in cannot be reached by public road");
+        for (float station=-34.f;station<course.length()+(course.closed()?0.f:120.f);station+=2.8f) {
+            for (float edge:{-course.halfWidth(),0.f,course.halfWidth()})
+                require(airport::pavementAt(course.lane(station,edge))==airport::Pavement::Asphalt,
+                    "A closed airport course leaves the paved runway or taxiway");
+        }
+        Race eventRace(venue,careerStarterCar,{},1u,initialGrid());
+        require(eventRace.traffic().empty() && std::ranges::all_of(eventRace.airTraffic().planes(),[](const auto& aircraft) {
+            return aircraft.phase==airport::FlightPhase::Docked;
+        }),"Civil traffic occupies a closed airfield course");
+        for (const auto& entrant:eventRace.racers)
+            require(airport::pavementAt(entrant.vehicle.state.position)==airport::Pavement::Asphalt &&
+                !airport::vehicleAccess(entrant.vehicle.state.position,true),
+                "An airport starting grid is outside the closed apron and runways");
+    }
+    require(std::abs(world.track(Venue::RunwayThirtyDrag).length()-804.672f)<.01f,
+        "The airport half mile has the wrong timing distance");
     const auto fuel=std::ranges::find(city.fuelSites(),"Airport Parkway Fuel",&FuelSite::name);
     require(fuel!=city.fuelSites().end() && !airport::contains(fuel->forecourt) &&
         rf::flatDistance(fuel->forecourt,airport::parkwayEnd)<500.f,
@@ -4177,9 +4303,20 @@ void riverAndAirport() {
     require(fuelRoad.airportExpress && !navigation.unavailable() && navigation.remaining()>180.f &&
         rf::flatDistance(navigation.plannedPath().back(),fuel->bay())<.2f,
         "Guidance crosses the airport parkway median when routing from the opposite carriageway");
+    const auto returnFuel=std::ranges::find(city.fuelSites(),"Airport Parkway Return Fuel",&FuelSite::name);
+    require(returnFuel!=city.fuelSites().end() && returnFuel->streetSide*fuel->streetSide<0.f &&
+        city.streets()[returnFuel->approach.street].airportExpress,"The M3 lacks one fuel station per carriageway");
+    const auto returnPin=std::ranges::find(world.waypoints(),returnFuel->name,&Waypoint::name);
+    require(returnPin!=world.waypoints().end(),"The return carriageway fuel station has no map entry");
+    navigation.select(city,oppositeLane,*returnPin);
+    require(!navigation.unavailable() && rf::flatDistance(navigation.plannedPath().back(),returnFuel->bay())<.2f,
+        "The second M3 fuel station is unreachable");
     require(city.roundabouts().size()>=2u,"The two airport approaches lack public turnarounds");
 
     const auto arms=airport::entryBarriers();
+    for (const auto& gate:arms)
+        require(gate.hinge.y+gate.length+airport::boomHalfExtent(gate).y<airport::grade+airport::checkpointClearance,
+            "The raised gate boom clips the overhead structure");
     const auto& arm=arms[0];
     const V3 probe=arm.center(0.f);
     require(streetSpeedLimitKph(city,probe)==15u && streetSpeedLimitKph(city,airport::toWorld(airport::arrival))==30u,
@@ -4200,12 +4337,27 @@ void riverAndAirport() {
     Control brake;
     brake.brake=1.f;
     for (unsigned i=0;i<125u;++i) race.tick(step,brake);
-    require(race.airportGateLift(0,1.f)<.03f && race.airportGateLift(1,1.f)<.03f && struck() &&
-        !airport::contains(race.racers.front().vehicle.state.position),"The checkpoint admitted an unauthorized player");
+    require(race.airportGateLift(0,1.f)>.95f && !struck(),
+        "The checkpoint did not admit the player at the posted approach speed");
     const auto clear=city.roadPosition(city.airportArrival());
     race.racers.front().vehicle.place(race.world(),clear,{1,0,0});
     for (unsigned i=0;i<480u;++i) race.tick(step,brake);
     require(race.airportGateLift(0,1.f)<.03f && struck(),"The checkpoint fails to close after a vehicle clears it");
+    auto& player=race.racers.front().vehicle;
+    const auto towardTerminal=airport::worldDirection({0,0,1});
+    auto nearPlaza=airport::toWorld({1740,airport::grade,airport::passengerPrecinct.south-.80f});
+    nearPlaza.y=city.elevation(nearPlaza.x,nearPlaza.z);
+    player.place(race.world(),nearPlaza,towardTerminal);
+    auto attempt=player.state;
+    attempt.velocity=towardTerminal*21.f;
+    player.restoreMotion(race.world(),attempt);
+    for (unsigned i=0;i<30u;++i) {
+        race.tick(step,{});
+        require(airport::vehicleAccess(player.state.position,true),
+            "The player car can cross into the closed terminal precinct");
+    }
+    require(airport::toLocal(player.state.position).z>airport::passengerPrecinct.south-2.f,
+        "Crossing the pedestrian boundary reset the player away from the terminal");
 
     const airport::Lamp first{{},airport::LampType::Approach,0},second{{},airport::LampType::Approach,1};
     const airport::Lamp edge{{},airport::LampType::Edge,0};
@@ -4218,10 +4370,12 @@ void airportFlightsAndParkway() {
     const auto& city=cityLayout();
     const auto& highway=city.highway();
     unsigned entries=0,exits=0;
+    unsigned entrance=~0u,exit=~0u;
     for (const auto& road:highway.sections()) {
         if (road.interchange!=airport::interchange) continue;
         entries+=road.entrance;
         exits+=!road.entrance;
+        (road.entrance?entrance:exit)=unsigned(&road-highway.sections().data());
         require(!road.mainline() && !road.connector() && road.mergeHighway==0u &&
             road.mergeSide<0.f && city.streets()[road.street].airportAccess,
             "The airport slip road does not connect to the Beltway");
@@ -4233,18 +4387,52 @@ void airportFlightsAndParkway() {
             "An airport motorway slip street has a raised merge");
     }
     require(entries==1u && exits==1u,"Airport Parkway lost the Beltway entrance or exit");
+    const auto& ontoRing=highway.sections()[entrance];
+    const auto& fromRing=highway.sections()[exit];
+    const auto fork=city.streets()[ontoRing.street].junctions[0];
+    const auto& forkNode=city.junctions()[fork];
+    require(forkNode.motorwayFork && city.streets()[fromRing.street].junctions[0]==fork &&
+        forkNode.streets.size()==3u,"The M3 slip roads do not share an exclusive motorway fork");
     float parkwayLength=0.f;
+    RoadPoint postedCheck{};
     for (const auto& road:city.streets()) if (road.airportExpress) {
         parkwayLength+=road.length;
+        const auto id=unsigned(&road-city.streets().data());
+        if (road.junctions[0]==fork) {
+            require(road.heading(0.f,true).z>.995f && road.curved(),"The M3 fork does not approach both slips tangentially");
+            postedCheck={id,road.length*.83f};
+        }
         require(road.lanesPerDirection()==3u,"Airport Parkway lost a through lane");
         for (const bool first:{false,true}) {
-            if (city.junctions()[road.junctions[first?0u:1u]].streets.size()==2u)
-                require(!city.roadMarkings(static_cast<unsigned>(&road-city.streets().data()),first).signalled,
-                    "An airport parkway through lane ends at a traffic signal");
+            const auto& node=city.junctions()[road.junctions[first?0u:1u]];
+            if (node.streets.size()==2u || node.motorwayFork) {
+                const auto& mark=city.roadMarkings(id,first);
+                require(!mark.signalled && mark.crossing==0.f && mark.stop==0.f,
+                    "An airport parkway through lane has a signal or stop line");
+            }
         }
     }
-    require(parkwayLength>1000.f && streetSpeedLimitKph(city,rf::mix(airport::parkwayStart,airport::parkwayEnd,.55f))==90u,
+    require(parkwayLength>1000.f && streetSpeedLimitKph(city,city.roadPosition(postedCheck))==90u,
         "Airport Parkway has no continuous expressway section");
+    using namespace route_detail;
+    const auto& ring=highway.sections().front();
+    const auto deck=ring.atRouteDistance(fromRing.mergeDistance-130.f);
+    const auto towardAirport=fastestRoute(city,{}, {city.airportArrival(),1}, HighwayContact{
+        .height=deck.center.y,.distance=deck.distance,.offset=-Highway::laneCenter(2),.section=0u});
+    const auto usesRamp=[](std::span<const RoadLeg> route,unsigned index) {
+        return std::ranges::any_of(route,[=](const RoadLeg& leg) {
+            return leg.surface==RouteSurface::Ramp && leg.section==index;
+        });
+    };
+    require(usesRamp(towardAirport,exit),"Guidance to the airport bypasses the direct M3 slip road");
+    const auto nextExit=std::ranges::min_element(highway.sections(),{},[&](const HighwaySection& road) {
+        if (road.mainline() || road.connector() || road.entrance || road.mergeHighway || road.mergeSide>=0.f)
+            return std::numeric_limits<float>::max();
+        return ring.station(road.mergeDistance-ontoRing.mergeDistance);
+    });
+    const auto towardRing=fastestRoute(city,{city.airportArrival(),-1},
+        {{nextExit->street,city.streets()[nextExit->street].length*.6f},-1},std::nullopt);
+    require(usesRamp(towardRing,entrance),"Guidance from the airport bypasses the direct M40 entrance");
 
     constexpr auto count=airport::stands.size();
     std::array<unsigned,8> phases{};
@@ -4304,6 +4492,90 @@ void airportFlightsAndParkway() {
         "The timetable failed to serve every gate and runway");
 }
 
+void metroNetwork() {
+    const auto& city=cityLayout();
+    const auto& metro=city.railway();
+    const auto& guide=metro.points();
+    constexpr float consistLength=Railway::spacing*float(Railway::carriageCount);
+    require(metro.length()>10000.f && metro.period()>=2.*Railway::headway &&
+        std::fmod(metro.period(),Railway::headway)==0. &&
+        rf::flatDistance(guide.front().center,guide.back().center)<.01f,
+        "The metro has an incomplete loop or an irregular timetable");
+    const auto chainGap=[&](float a,float b) { return std::abs(std::remainder(a-b,metro.length())); };
+    for (std::size_t i=1;i<guide.size();++i) {
+        const auto a=guide[i-1u].center,b=guide[i].center;
+        require(std::abs(a.y-b.y)<Railway::maximumGrade*rf::flatDistance(a,b)+.004f &&
+            b.y-Railway::deckDepth-city.elevation(b.x,b.z)>6.5f,
+            "The metro deck is too steep or too low to clear streets");
+        for (const float side:{-Railway::deckHalfWidth,0.f,Railway::deckHalfWidth}) {
+            const auto across=guide[i].right*side;
+            auto probe=b+across;
+            probe.y=450.f;
+            if (const auto deck=city.highway().contact(probe))
+                require(b.y-Railway::deckDepth-deck->height>9.9f,"A rail bridge cuts through a motorway");
+        }
+        for (std::size_t j=0;j+1u<i;++j) {
+            if (chainGap(guide[i].distance,guide[j].distance)<40.f) continue;
+            require(rf::flatDistance(b,guide[j].center)>2.f*Railway::deckHalfWidth+1.f,
+                "The metro alignment crosses itself");
+        }
+    }
+
+    const OpenWorld world;
+    constexpr unsigned terminal=unsigned(RailStop::Airport);
+    const auto& home=city.facility(Facility::Safehouse);
+    for (unsigned i=0;i<metro.stations().size();++i) {
+        const auto& station=metro.stations()[i];
+        require(city.insideBeltway(station.center)==(i!=terminal) &&
+            (i!=terminal || airport::contains(station.center,165.f)) &&
+            airport::vehicleAccess(station.approach,false) &&
+            metro.reserves(station.entrance) && metro.reserves(station.center),
+            "A metro station is outside its district or has no public entrance");
+        const auto pin=std::ranges::find(world.waypoints(),station.name,&Waypoint::name);
+        require(pin!=world.waypoints().end() && pin->destination==DestinationKind::RailStation,
+            "A metro station has no map marker");
+        Navigation route;
+        route.select(city,city.roadPosition(home.approach),*pin);
+        require(!route.unavailable() && rf::flatDistance(route.plannedPath().back(),pin->position)<12.f,
+            "A metro station approach is unreachable from the public road network");
+        for (float distance:{-50.f,50.f}) {
+            const auto sample=metro.at(station.distance+distance);
+            require(std::abs(sample.center.y-station.center.y)<.045f &&
+                rf::dot(sample.forward,station.forward)>.999f,
+                "A metro platform curves, tilts or steps away from a stopping train");
+        }
+        for (bool reverse:{false,true}) {
+            const auto stop=RailStop(i);
+            const double departure=metro.untilDeparture(stop,reverse,0.);
+            require(departure>=0. && departure<Railway::headway &&
+                std::abs(metro.untilDeparture(stop,reverse,departure+1.)-(Railway::headway-1.))<1.e-6,
+                "A metro station lost its five-minute departure interval");
+            const auto frame=metro.service(departure);
+            require(std::ranges::any_of(frame.trains(),[&](const MetroTrain& train) {
+                return train.reverse==reverse && chainGap(train.distance,station.distance)<.021f;
+            }),"A metro departure has no train at the platform");
+        }
+    }
+    for (double t=0.;t<metro.period();t+=1.) {
+        const auto frame=metro.service(t);
+        const auto repeat=metro.service(t+metro.period());
+        require(frame.count==repeat.count && frame.count>=4u,"Metro service dropped trains between rotations");
+        for (unsigned i=0;i<frame.count;++i) {
+            const auto& train=frame.units[i];
+            require(train.id==repeat.units[i].id && chainGap(train.distance,repeat.units[i].distance)<.03f,
+                "The metro clock changes a train's route between cycles");
+            require(rf::flatDistance(metro.trackPoint(train.distance,false),
+                metro.trackPoint(train.distance,true))>10.f,"Opposite rail directions share one running surface");
+            for (unsigned j=0;j<i;++j) {
+                const auto& other=frame.units[j];
+                if (train.reverse==other.reverse)
+                    require(chainGap(train.distance,other.distance)>consistLength+55.f,
+                        "A second metro train enters an occupied block");
+            }
+        }
+    }
+}
+
 void pairedAccessAndOuterDestinations() {
     const auto& city=cityLayout();
     const auto& highway=city.highway();
@@ -4351,7 +4623,7 @@ void pairedAccessAndOuterDestinations() {
     for (std::size_t n=0;n<places.size();++n) {
         const auto& place=places[n];
         const bool site=place.destination && outerLandmark(*place.destination);
-        const bool event=place.event && *place.event>=Venue::NorthwoodCircuit;
+        const bool event=place.event && *place.event>=Venue::NorthwoodCircuit && !airportRace(*place.event);
         if (place.facility==Facility::Safehouse) require(distances[n]==0.f,"The current garage is not at distance zero");
         if (!(site || event)) continue;
         landmarks+=site;
@@ -4395,7 +4667,18 @@ void motorwayConeCrossing() {
     require(!blocked(crossing) && blocked(road.at(opening.start-3.f)) && blocked(road.at(opening.end+3.f)),
         "A crossover is blocked or loses the adjacent concrete walls");
     const auto& cones=race.trafficCones();
-    require(cones.size()==openings.size()*HighwayMedianOpening::coneCount,"A motorway opening is missing cones");
+    require(cones.size()==(openings.size()+1u)*HighwayMedianOpening::coneCount,"A motorway opening is missing cones");
+    const auto& city=cityLayout();
+    const auto& airportGap=city.airportMedianOpening();
+    const auto& m3=city.streets()[airportGap.section];
+    require(m3.airportExpress && airportGap.end-airportGap.start>=35.f,"The M3 median opening is too short");
+    for (unsigned index=0;index<HighwayMedianOpening::coneCount;++index) {
+        const auto& prop=cones[cones.size()-HighwayMedianOpening::coneCount+index];
+        const auto state=race.world().state(prop.body);
+        require(state.motion==jsd::MotionType::Dynamic &&
+            rf::flatDistance(state.position,m3.at(airportGap.coneStation(index)))<.02f,
+            "The airport crossover is missing a pushable cone");
+    }
     const auto body=cones[centerCone].body;
     const auto before=race.world().state(body);
     require(before.motion==jsd::MotionType::Dynamic && race.world().massProperties(body).massKg<6.,
@@ -4466,6 +4749,7 @@ void fullRace(Venue venue,CarClass model,bool strict,const WeatherFrame* weather
 }
 int main() {
     try {
+        suburbanYardsAndTrafficLights();
         temporalScaleUnderLoad();
         sceneryVisibility();
         geometry();
@@ -4474,6 +4758,7 @@ int main() {
         worldConnections();
         riverAndAirport();
         airportFlightsAndParkway();
+        metroNetwork();
         pairedAccessAndOuterDestinations();
         waterfrontRecovery();
         waypointRouting();

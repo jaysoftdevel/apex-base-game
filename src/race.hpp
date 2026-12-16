@@ -85,7 +85,7 @@ struct Racer {
     Control input;
     float stuck{}, reverseTime{}, impactCooldown{}, steerMemory{}, advanceMark{}, withoutProgress{}, caution{}, lastRescueAt{};
     unsigned recoveries{},consecutiveRescues{};
-    float aiOffset{}, gridLane{};
+    float aiOffset{}, gridLane{}, gridStation{};
     float scrapeCooldown{};
     Tune gridTune{};
     LaneIndicator indicator{};
