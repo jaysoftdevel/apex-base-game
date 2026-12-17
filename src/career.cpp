@@ -191,13 +191,12 @@ unsigned carPrice(CarClass model) {
 }
 std::vector<CarClass> dealerStock(DealerTier tier) {
     std::vector<CarClass> stock;
-    for (const auto model:playableCars) {
+    for (const auto model:carsByPerformance()) {
         const auto price=carPrice(model);
         const auto segment=price<25000u?DealerTier::Budget:price<75000u?DealerTier::Mainstream:
             price<160000u?DealerTier::Premium:DealerTier::Exotic;
         if (segment==tier) stock.push_back(model);
     }
-    std::sort(stock.begin(),stock.end(),[](auto first,auto second) { return carPrice(first)<carPrice(second); });
     return stock;
 }
 Career::Career(CareerCharacter character) : character_(character) {
@@ -209,7 +208,7 @@ Career::Career(CareerCharacter character) : character_(character) {
 }
 std::vector<CarClass> Career::garage() const {
     std::vector<CarClass> models;
-    for (const auto model:playableCars) if (owns(model)) models.push_back(model);
+    for (const auto model:carsByPerformance()) if (owns(model)) models.push_back(model);
     return models;
 }
 bool Career::select(CarClass model) {

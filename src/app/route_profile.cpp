@@ -112,7 +112,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     options.renderer.gpuProfiling=true;
     scene_.setGraphics(options);
     renderer_.setSettings(options.renderer);
-    scene_.setAspect(float(platform_.width)/float(platform_.height));
+    scene_.setViewport(platform_.width,platform_.height);
     const auto& city=cityLayout();
     const std::array routes{motorwayRoute(city),cityRoute(city)};
     scene_.prepare({},routes.front().at(0.f));
@@ -125,14 +125,16 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     streaming<<"scenario,frame,horizon_m,prediction_m,city_clusters_pending,visible_textures,visible_mips_pending,"
         "look_ahead_textures,look_ahead_upload_bytes,visible_upload_queue,look_ahead_upload_queue,"
         "oldest_texture_request_frames,building_tiles_detailed,building_tiles_waiting,building_look_ahead_meshes,"
-        "prepared_texture_ram_bytes,prepared_texture_jobs_pending,prepared_texture_upload_bytes,visible_structures_pending\n";
+        "prepared_texture_ram_bytes,prepared_texture_jobs_pending,prepared_texture_upload_bytes,visible_structures_pending,"
+        "visible_structures_missing_after_upload\n";
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
         <<platform_.width<<" x "<<platform_.height<<" fixed at 100% internal scale, VSync off.\n"
         <<warmupFrames<<" warm-up frames and "<<measuredFrames<<" measured frames per condition. "
         <<physicsSteps<<" simulation steps per frame at 120 Hz.\n"
         <<"The player follows fixed lane positions over the named roads. Traffic, physics and effects run normally.\n";
     if (driver.isSoftware()) details<<"Software rendering. GPU timings describe the software driver.\n";
-    else if (driver.isDirect3D12()) details<<"Direct lighting is included in the opaque geometry GPU pass.\n";
+    else if (driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11)
+        details<<"Direct lighting is included in the opaque geometry GPU pass.\n";
     for (const auto& route:routes) {
         details<<route.name<<" | "<<route.roads<<" | "<<route.length()<<" m\n";
         scene_.warmCity(route.at(0.f),145.f);
@@ -196,7 +198,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                     <<','<<stats.oldestTextureRequestFrames<<','<<world.buildingTilesDetailed
                     <<','<<world.buildingTilesWaiting<<','<<world.buildingLookAheadMeshes
                     <<','<<stats.texturePreparedRamBytes<<','<<stats.texturePreparedPending
-                    <<','<<stats.texturePreparedUploadBytes<<','<<world.visibleStructuresPending<<'\n';
+                    <<','<<stats.texturePreparedUploadBytes<<','<<world.visibleStructuresPending
+                    <<','<<scene_.missingProfiledCityMeshes()<<'\n';
             }
         }
     }

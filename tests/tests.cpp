@@ -129,20 +129,25 @@ void sceneryVisibility() {
             return rf::VisibilityBounds{camera.position+
                 V3{distance*std::sin(angle),0.f,distance*std::cos(angle)},{.01f,.01f,.01f}};
         };
-        require(textureGuard.intersects(at(side-.009f,5998.f)) &&
-            textureGuard.intersects(at(-side+.009f,5998.f)) &&
-            textureGuard.intersects(at(0.f,5998.f)) &&
+        const float reach=scene_detail::buildingTextureReach;
+        require(textureGuard.intersects(at(side-.009f,reach-2.f)) &&
+            textureGuard.intersects(at(-side+.009f,reach-2.f)) &&
+            textureGuard.intersects(at(0.f,reach-2.f)) &&
             !textureGuard.intersects(at(side+.009f,900.f)) &&
-            !textureGuard.intersects(at(0.f,6010.f)) &&
+            !textureGuard.intersects(at(0.f,reach+10.f)) &&
             !textureGuard.intersects({{0.f,604.f,900.f},{1.f,1.f,1.f}}) &&
             !view.frustum.intersects(at(0.f,1499.f)),
             "City texture read-ahead failed its range or widened the rendered camera");
     }
     constexpr int ultra=4096,low=256;
-    require(scene_detail::buildingTextureEdge(40.f,ultra)==ultra &&
-        scene_detail::buildingTextureEdge(140.f,ultra)==2048 &&
-        scene_detail::buildingTextureEdge(2800.f,ultra)==128 &&
-        scene_detail::buildingTextureEdge(40.f,low)==low &&
+    using scene_detail::buildingTextureEdge;
+    using scene_detail::textureDetailScale;
+    const auto hd=textureDetailScale(70.f,1080),uhd=textureDetailScale(70.f,2160);
+    require(buildingTextureEdge(18.f,ultra,hd)==ultra &&
+        buildingTextureEdge(80.f,ultra,hd)==1024 &&
+        buildingTextureEdge(80.f,ultra,uhd)==2048 &&
+        buildingTextureEdge(1000.f,ultra,uhd)==128 &&
+        buildingTextureEdge(40.f,low,hd)==low &&
         scene_detail::buildingStreetDistanceSquared({5.f,1.f,0.f},{{0.f,142.f,0.f},{1.f,4.f,1.f}})==16.f,
         "Building textures must resolve up to the preset limit on close facades and roofs");
     using scene_detail::architectureDetailRange;
@@ -686,12 +691,14 @@ void paintShopAndLegacyRoster() {
         std::string_view{"Emberline S"},
         std::string_view{"Caldera R"},
         std::string_view{"Foundry GT Endurance"},
+        std::string_view{"Aster GTS"},
     };
-    require(carCount==fictionalNames.size(),"The fleet roster changed its saved slot count");
+    require(factoryCarCount==fictionalNames.size() && unsigned(CarClass::AsterGts)==51u &&
+        retiredConcept(31u) && retiredConcept(50u),"The fleet reused a retired save slot");
     for (unsigned slot=0;slot<fictionalNames.size();++slot)
-        require(carSpec(CarClass(slot)).name==fictionalNames[slot],"The fictional lineup changed its saved slot order");
-    for (unsigned model=0;model<carCount;++model) {
-        const auto car=CarClass(model);
+        require(carSpec(factoryCarAt(slot)).name==fictionalNames[slot],"The fictional lineup changed its saved slot order");
+    for (unsigned index=0;index<factoryCarCount;++index) {
+        const auto car=factoryCarAt(index);
         for (unsigned p=0;p<upgradePartCount;++p) for (unsigned t=0;t<upgradeTiers.size();++t) {
             const auto part=static_cast<UpgradePart>(p);
             const auto tier=static_cast<UpgradeTier>(t);
@@ -702,8 +709,9 @@ void paintShopAndLegacyRoster() {
 }
 
 void partTuning() {
-    for (unsigned model=0;model<carCount;++model) {
-        const auto& spec=carSpec(static_cast<CarClass>(model));
+    for (unsigned model=0;model<factoryCarCount;++model) {
+        const auto car=factoryCarAt(model);
+        const auto& spec=carSpec(car);
         const auto stock=setupFor(spec,{});
         require(stock.brakeTorque==spec.brakeTorque && stock.grip==spec.grip && stock.spring==spec.spring &&
             stock.shiftSeconds==spec.shiftSeconds && stock.torque==spec.torque,"Factory upgrades changed the stock car");
@@ -725,7 +733,6 @@ void partTuning() {
         const auto nitrous=UpgradePart::Nitrous;
         auto used=Tune{};
         auto shop=WorkshopProgress{};
-        const auto car=static_cast<CarClass>(model);
         const bool fitted=shop.apply(car,used,nitrous,UpgradeTier::Performance);
         require(fitted==!spec.electric && (setupFor(spec,used).nitrousCapacity>0.f)==fitted &&
             !shop.canApply(car,nitrous,UpgradeTier::Racing,16u) &&
@@ -1719,8 +1726,8 @@ void racingLineGuidance() {
 }
 
 void tuningAndImpact() {
-    for (unsigned i=0;i<carCount;++i) {
-        const auto model=static_cast<CarClass>(i);
+    for (unsigned i=0;i<factoryCarCount;++i) {
+        const auto model=factoryCarAt(i);
         const auto& spec=carSpec(model);
         const auto baseline=setupFor(spec,{0,1,1});
         const auto power=setupFor(spec,{2,1,1});
@@ -1769,7 +1776,7 @@ void aerodynamicGrip() {
     constexpr float referenceSpeed=200.f/3.6f;
     for (unsigned i=0;i<carModelCount;++i) {
         const auto model=CarClass(i);
-        if (model==CarClass::Count) continue;
+        if (model==CarClass::Count || retiredConcept(i)) continue;
         const auto& spec=carSpec(model);
         const auto setup=setupFor(spec,{});
         const auto lowDrag=setupFor(spec,{0,0,1});
@@ -1881,8 +1888,8 @@ void speedSensitiveSteering() {
         steeringFromStick(.45f)>.20f && steeringFromStick(.45f)<.35f &&
         steeringFromStick(-.45f)==-steeringFromStick(.45f),"stick dead zone or progressive response changed");
     Track track(Venue::Westbank);
-    for (unsigned model=0;model<carCount;++model) {
-        const auto type=static_cast<CarClass>(model);
+    for (unsigned model=0;model<factoryCarCount;++model) {
+        const auto type=factoryCarAt(model);
         jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
         Vehicle car(world,type,{},carSpec(type).color,8.f);
         const float atRest=car.steeringLimit(0.f);
@@ -1961,8 +1968,8 @@ void stabilityAndDrift() {
         return std::atan2(rf::dot(rf::transformVector(car.pose(1.f),{1,0,0}),car.state.velocity),
             std::max(2.f,car.longitudinalSpeed()));
     };
-    for (unsigned i=0;i<carCount;++i) {
-        const auto model=static_cast<CarClass>(i);
+    for (unsigned i=0;i<factoryCarCount;++i) {
+        const auto model=factoryCarAt(i);
         jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
         Vehicle car(world,model,{},carSpec(model).color,15.f);
         const auto tick=[&](const Control& control) {
@@ -2703,8 +2710,8 @@ void collisionIntegration() {
 void visualCrashSeverity() {
     jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
     constexpr std::array speeds{5.f,14.5f,24.f,34.f};
-    for (unsigned index=0;index<carCount;++index) {
-        const auto model=CarClass(index);
+    for (unsigned index=0;index<factoryCarCount;++index) {
+        const auto model=factoryCarAt(index);
         const auto& spec=carSpec(model);
         Vehicle car(world,model,{},spec.color,10.f);
         car.place(world,V3{0,0,float(index)*8.f},V3{.8f,0,.6f});
@@ -4112,9 +4119,13 @@ void expandedCity() {
     }
     Career profile;
     std::vector<CarClass> stock;
+    const auto performance=[](CarClass model) { return careerCarRating(model).performanceScore; };
+    require(std::ranges::is_sorted(carsByPerformance(),{},performance),
+        "The garage does not order cars by their factory performance score");
     for (const auto tier:{DealerTier::Budget,DealerTier::Mainstream,DealerTier::Premium,DealerTier::Exotic}) {
         const auto offered=dealerStock(tier);
-        require(!offered.empty(),"An active dealership has no cars");
+        require(!offered.empty() && std::ranges::is_sorted(offered,{},performance),
+            "The dealer lineup is empty or out of performance order");
         stock.insert(stock.end(),offered.begin(),offered.end());
     }
     std::sort(stock.begin(),stock.end());
@@ -4134,7 +4145,7 @@ void expandedCity() {
     std::stringstream twoCars;
     profile.write(twoCars);
     const auto reloaded=Career::read(twoCars);
-    require(reloaded.active()==CarClass::QuarryRs && reloaded.garage()==std::vector{CarClass::QuarryRs,careerStarterCar} &&
+    require(reloaded.active()==CarClass::QuarryRs && reloaded.garage()==std::vector{careerStarterCar,CarClass::QuarryRs} &&
         reloaded.funds()==profile.funds(), "Career save lost the imported vehicle or its purchase price");
 
 }

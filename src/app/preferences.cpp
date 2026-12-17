@@ -247,7 +247,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     result.adaptivePerformance=storedPreset==unsigned(GraphicsPreset::Performance) && isPerformancePreset(m.graphics);
     m.preset=result.adaptivePerformance?GraphicsPreset::Performance:matchGraphicsPreset(m.graphics,m.graphicsTier);
     for (unsigned i=0;i<carCount;++i)
-        result.workshop[i].includeInstalled(static_cast<CarClass>(i),result.tuning[i]);
+        if (!retiredConcept(i)) result.workshop[i].includeInstalled(CarClass(i),result.tuning[i]);
     for (auto& car:result.body) car.retainPaint();
     m.tune=result.tuning[unsigned(m.model)];
     return result;

@@ -288,8 +288,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         weatherTime(countdown,weatherTop+20.f,12.f,weatherText);
     }
 
-    constexpr float mx=128.f,my=577.f,mr=78.f;
-    dashboard({29.f,470.f,198.f,218.f},routeColor);
+    constexpr float mx=minimapLeft+minimapWidth*.5f,my=minimapTop+107.f,mr=78.f;
+    dashboard({minimapLeft,minimapTop,minimapWidth,minimapHeight},routeColor);
     disk(renderer_,mx,my,mr,{.024f,.047f,.061f,.97f});
     const float zoom=rf::clamp(v.speed/56.f);
     const float targetRange=open?rf::mix(104.f,294.f,zoom*(2.f-zoom)):rf::mix(89.f,205.f,zoom*(2.f-zoom));

@@ -176,9 +176,10 @@ void Game::act(Choice choice) {
     case Screen::Garage:
         if (row==GarageModel) {
             if (!menu_.carModelSelection()) break;
-            const auto current=std::ranges::find(playableCars,menu_.model);
-            const auto index=current==playableCars.end()?0u:unsigned(current-playableCars.begin());
-            menu_.model=playableCars[cycle(index,choice.direction,unsigned(playableCars.size()))];
+            const auto& models=carsByPerformance();
+            const auto current=std::ranges::find(models,menu_.model);
+            const auto index=current==models.end()?0u:unsigned(current-models.begin());
+            menu_.model=models[cycle(index,choice.direction,unsigned(models.size()))];
             menu_.tune=garageTuning_[unsigned(menu_.model)];
             savePrefs();
             break;

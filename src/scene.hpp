@@ -31,6 +31,8 @@ public:
     void prepareDrivingVehicles(const Race&,const LoadingProgress& loading={});
     void prepareCareerDriver(CareerCharacter character) { drivers_.prepareCareerHead(unsigned(character)); }
     void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
+    bool preloadDrivingView(const Race&,RaceEffects&,CameraView,std::optional<CareerCharacter>,
+                            const LoadingProgress& loading={});
     void streamCity(float dt);
     std::size_t pendingCityClusters() const { return cityBuild_?cityBuild_->pendingClusters():0; }
     struct CityStreamingStats {
@@ -40,6 +42,7 @@ public:
         float horizonMetres{}, predictionMetres{};
     };
     const CityStreamingStats& cityStreamingStats() const { return cityStreamingStats_; }
+    unsigned missingProfiledCityMeshes() const;
     bool cityReady() const { return bool(city_); }
     const WorldArt& cityArt() const { return *city_; }
     gfx::Camera garage(float time,bool title,bool centered=false,
@@ -49,7 +52,7 @@ public:
                        const GarageSite* site=nullptr);
     gfx::Camera race(const Race&,RaceEffects&,CameraView view,float alpha,float dt,const OrbitInput& orbit={},
                      const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr,
-                     std::optional<CareerCharacter> character=std::nullopt);
+                     std::optional<CareerCharacter> character=std::nullopt,bool preloadView=false);
     VehicleArt& vehicleArt(CarClass);
     void preparePreviewRoom(WorkshopRoom);
     void previewGarage(const gfx::Camera&,V3 target,float time,float dt,CarClass=productionCar,
@@ -58,7 +61,10 @@ public:
     float cityCameraSurface(V3 position) const;
     static constexpr float garageCameraMinimum=.22f;
     void setGraphics(const GraphicsOptions& options) { options_=options; }
-    void setAspect(float aspect) { aspect_=aspect; }
+    void setViewport(int width,int height) {
+        viewportHeight_=std::max(1,height);
+        aspect_=float(std::max(1,width))/float(viewportHeight_);
+    }
     unsigned navigationMarks() const { return drawnNavigation_?navigationArrowCount_:0u; }
 
 private:
@@ -71,6 +77,7 @@ private:
         const Race* race{};
         float alpha=1.f;
         float deltaSeconds{};
+        bool preloadView{};
     };
     struct CityLighting { float beamPower, beamScattering, night, rearRoadFilm; };
     enum class Shot { Garage, Chase, Close, Hood, Orbit, Cockpit };
@@ -79,7 +86,8 @@ private:
     void forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation*);
     void applyLens(gfx::Camera&,Shot,float dt,float subjectDistance=0.f);
     CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
-                                const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f);
+                                const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f,
+                                bool preloadView=false);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
     void drawAirport(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
     void drawMetro(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
@@ -115,6 +123,7 @@ private:
     bool trafficPrepared_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);
     float aspect_=16.f/9.f;
+    int viewportHeight_=1080;
     std::unique_ptr<CityBuild> cityBuild_;
     WorldArt* city_{};
     V3 cityStreamEye_{},cityStreamAhead_{};
@@ -151,6 +160,7 @@ private:
         float prefetchDistance{};
     };
     CityStreamingStats cityStreamingStats_{};
+    std::vector<gfx::MeshId> profiledCityMeshes_;
     uint64_t worldTextureFrame_{};
     std::vector<WorldTextureDemand> worldTextureDemands_;
     std::vector<gfx::TextureId> pendingWorldTextures_;
@@ -169,8 +179,9 @@ private:
         struct MeshRequest { unsigned batch; float arrival; };
         std::array<V3,sampleCount> points{};
         std::array<MeshRequest,48> meshes{};
+        std::vector<float> buildingArrival;
         V3 heading{};
-        float speed{}, delay{};
+        float speed{}, delay{},buildingCorridor{};
         uint64_t routeRevision{};
         unsigned meshCount{};
     } roadReadAhead_;

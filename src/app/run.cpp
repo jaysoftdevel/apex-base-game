@@ -35,6 +35,17 @@ int runApexRelay(int argc,char** argv) {
         constexpr auto diagnosticRendering=rf::DesktopRendering::Automatic;
 #endif
         const auto mode=argc>1?std::string_view(argv[1]):std::string_view{};
+#ifdef _WIN32
+        if (mode=="--probe-renderer" && argc==2) {
+            try {
+                rf::Platform platform(true,320,180,false,title,{},desktopRendering);
+                return 0;
+            } catch (const std::runtime_error& error) {
+                std::cerr<<error.what()<<'\n';
+                return 30; // tools/windows.py can try the other installed renderer.
+            }
+        }
+#endif
         const bool devGarage=mode=="--dev-garage" && argc==2;
         const bool tracePerformance=mode=="--diagnose-fps" && argc==3;
         if (mode=="--gpu-info" && argc==2) {

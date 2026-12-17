@@ -39,7 +39,15 @@ void Game::fastTravelToEvent(Venue venue) {
     auto& vehicle=race_->racers.front().vehicle;
     const auto& arrival=layout_.event(venue);
     prepareCity(arrival.position);
+    const auto departure=vehicle.state;
     vehicle.place(race_->world(),arrival.position,arrival.forward);
+    try {
+        prepareDrivingView(*race_,weather_.sample(),lightsOn_,
+            menu_.careerMode?std::optional(career_.character()):std::nullopt);
+    } catch (const LoadingAborted&) {
+        vehicle.restoreMotion(race_->world(),departure);
+        throw;
+    }
     audio_.resetListener();
     step_=jsd::FixedStep(1./120.,16);
     reverseHold_=resetNotice_=fuelNoticeTime_=0.f;
@@ -86,6 +94,8 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
             condition->apply(next->racers.front().vehicle);
     }
     if (!freeDrive) next->racingLine();
+    prepareDrivingView(*next,weather_.sample(),lightsOn_,
+        menu_.careerMode?std::optional(career_.character()):std::nullopt);
     race_=std::move(next);
     activeEvent_=event;
     menu_.tournamentRace=tournament;
@@ -114,6 +124,7 @@ void Game::startOpenWorld(std::optional<Venue> after) {
     auto next=prepareOpenWorldRace(menu_.model,menu_.tune,start);
     if (const auto& condition=openCondition_[unsigned(menu_.model)])
         condition->apply(next->racers.front().vehicle);
+    prepareDrivingView(*next,weather_.sample(),lightsOn_);
     race_=std::move(next);
     menu_.tournamentRace=menu_.worldReturn=false;
     beginDriving(layout_.district(start.first),menu_.model,menu_.tune);
@@ -132,8 +143,6 @@ void Game::beginDriving(Venue venue,CarClass car,Tune tune) {
         activeEvent_.reset();
         activeRules_.reset();
     }
-    race_->setWeather(weather_.sample());
-    race_->carLights=lightsOn_;
     race_->racers[0].vehicle.setAutomatic(menu_.automaticTransmission);
     race_->racers[0].vehicle.bodyStyle=menu_.careerMode?career_.car().body.installed:body_[unsigned(car)].installed;
     step_=jsd::FixedStep(1./120.,16);

@@ -153,9 +153,10 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
                 false,!m.careerMode || !site},
               {m.driveInGarage?"Return to driving":"Back",""}};
         if (modelSelector) {
-            const auto current=std::ranges::find(playableCars,m.model);
-            const auto position=current==playableCars.end()?0:current-playableCars.begin()+1;
-            rows.insert(rows.begin(),{"Car model",std::to_string(position)+" / "+std::to_string(playableCars.size()),true});
+            const auto& models=carsByPerformance();
+            const auto current=std::ranges::find(models,m.model);
+            const auto position=current==models.end()?0:current-models.begin()+1;
+            rows.insert(rows.begin(),{"Car model",std::to_string(position)+" / "+std::to_string(models.size()),true});
         }
         list={56,194,307,35}; step=42;
         const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;

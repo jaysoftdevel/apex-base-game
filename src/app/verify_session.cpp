@@ -175,13 +175,16 @@ void Game::verifySession() {
     act({GarageModel});
     require(menu_.model==selected,"The normal garage changed model through the developer control");
     menu_.developmentGarage=true;
-    for (std::size_t i=1;i<=playableCars.size();++i) {
+    const auto& orderedCars=carsByPerformance();
+    const auto startingIndex=std::size_t(std::ranges::find(orderedCars,selected)-orderedCars.begin());
+    for (std::size_t i=1;i<=orderedCars.size();++i) {
         act({GarageModel});
-        require(menu_.model==playableCars[i%playableCars.size()],"The developer garage did not cycle its whole fleet");
+        require(menu_.model==orderedCars[(startingIndex+i)%orderedCars.size()],"The developer garage did not cycle its whole fleet");
     }
     require(menu_.tune.power==1u,"Selecting other models discarded their saved tuning");
     act({GarageModel,-1});
-    require(menu_.model==playableCars.back(),"The developer garage did not wrap backwards");
+    require(menu_.model==orderedCars[(startingIndex+orderedCars.size()-1u)%orderedCars.size()],
+        "The developer garage did not step backwards through the performance order");
     act({GarageModel});
     menu_.driveInGarage=true;
     act({GarageModel});
@@ -276,10 +279,15 @@ void Game::verifySession() {
     act({int(DriverSkill::Expert)});
     require(screen_==Screen::Race && race_->openWorld() && race_->racers.front().vehicle.model==selected,
         "Open World did not start with the Daybreak 20");
+    require(renderer_.statistics().pendingVisibleTextures==0u,
+        "Open World entered with visible textures queued");
     {
         Input capture;
         capture.screenshot=true;
+        const bool fps=menu_.showFps;
+        menu_.showFps=true;
         render(1.f/60.f,capture,false);
+        menu_.showFps=fps;
         const auto files=std::filesystem::directory_iterator(persistence_/"screenshots");
         require(files!=std::filesystem::directory_iterator{},"Free-drive HUD screenshot was missing");
         const auto clean=jsd::loadImage(files->path());
@@ -300,6 +308,7 @@ void Game::verifySession() {
             return affected*50u>unsigned((x1-x0)*(y1-y0));
         };
         require(hasOverlay(1055,1244,9,30),"The top-right radio panel is missing or leaked into the clean screenshot");
+        require(hasOverlay(30,190,696,714),"The FPS counter is missing below the minimap");
         screenshotToastTime_=0.f;
         std::cout<<"Free-drive radio stays out of the clean screenshot\n";
     }
@@ -533,6 +542,15 @@ void Game::verifySession() {
     require(rf::distance(driver.position,seatedEye)<.14f &&
         rf::dot(driver.direction,rf::transformVector(car.pose(1.f),{0,0,1}))>.94f,
         "The Daybreak 20 cockpit camera missed the driver's seat");
+    for (const auto model:{CarClass::FoundryGt,CarClass::ArgentX10,CarClass::QuarryRs,CarClass::GritlineLorry}) {
+        const auto& cabin=scene_.vehicleArt(model).driverFit();
+        require(bool(cabin.rim),"A cockpit is missing its steering rim");
+        const auto crown=rf::normalized(rf::transformVector(cabin.rim->chassis,{0,1,0}));
+        require(crown.z>.19f && crown.y>.83f,"A steering rim leans away from its column");
+        const auto wheel=rf::transformPoint(cabin.rim->chassis,{});
+        require(wheel.z-cabin.hips.z>.25f && wheel.z-cabin.hips.z<.60f,
+            "The driver's seat is outside its usable distance from the wheel");
+    }
     const float buildingDistance=scene_detail::buildingViewDistance(renderer_.settings().effective.viewDistance,
         menu_.graphics.materialDetail>=3);
     require(driver.farPlane==std::max(buildingDistance,scene_detail::streetLampVisibility),

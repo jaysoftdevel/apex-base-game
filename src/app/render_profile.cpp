@@ -13,7 +13,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
     scene_.prepare();
     if (platform_.window && !platform_.setVSync(false))
         throw std::runtime_error("Could not disable VSync for the render profile");
-    scene_.setAspect(float(platform_.width)/float(platform_.height));
+    scene_.setViewport(platform_.width,platform_.height);
     std::ofstream report(out/"profile.txt"),frames(out/"frames.csv");
     if (!report || !frames) throw std::runtime_error("Could not open the render profile");
     const auto write=[&](std::string_view line) { report<<line<<'\n'; std::cout<<line<<std::endl; };

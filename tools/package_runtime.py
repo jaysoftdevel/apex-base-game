@@ -296,6 +296,9 @@ def stage(game, sdl, engine, packs, out, platform="", runtimes=()):
             if windows else
             "\nLinux x86-64. Requires glibc 2.38+, GLIBCXX_3.4.32, and desktop OpenGL/SDL2 system libraries.\n"
         )
+        if platform == "windows-x64-dx11":
+            requirements = ("\nWindows 10 or 11 x64. Requires a hardware Direct3D 11 adapter at feature level 11_0 "
+                            "or higher and the current driver for that adapter.\n")
         if windows and not runtimes:
             requirements += "Requires the Microsoft Visual C++ x64 Redistributable for this toolset.\n"
         if platform.endswith("-headless"):

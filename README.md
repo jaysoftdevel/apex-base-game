@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.118 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.121 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -14,7 +14,7 @@ The radio uses the active keyboard layout. On German keyboards, press **+** for 
 
 Source builds copy the current assets into the game directory. For a pack-only player build, cook the three asset packs from the updated source tree. The world, audio and vehicle packs use a shared release format.
 
-Windows 10 and 11 x64 use native Direct3D 12 with feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. Windows 10 requires build 18363.1350 or later. Builds 19041 and 19042 require revision 789 or later. The Windows offline installer includes the Agility SDK runtime. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
+Windows 10 and 11 x64 support native Direct3D 12 and a separate Direct3D 11 compatibility build. The Direct3D 12 build requires feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3 or higher. Windows 10 requires build 18363.1350 or later for the Agility SDK. Builds 19041 and 19042 require revision 789 or later. The Direct3D 11 build requires a hardware adapter at feature level 11_0 or higher. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
 
 ### PC requirements to validate
 
@@ -106,9 +106,9 @@ Run `./clean.sh` to remove the game's entire build directory, including release,
 
 ### Windows source build
 
-Use Command Prompt with Python 3.10+, CMake 3.21+, and Visual Studio 2022 or 2026 with Desktop development with C++ and the Windows 11 SDK 22H2 or newer. Install a DirectX Shader Compiler (`dxc.exe`) supporting Shader Model 6.6. The build looks for it in the Windows SDK and on PATH. From the engine directory, `install_deps.bat --check` checks the toolchain, and `install_deps.bat --install` can install missing prerequisites with WinGet. The game compiles JSD, SDL2, and Jolt from source.
+Use Command Prompt with Python 3.10+, CMake 3.21+, and Visual Studio 2022 or 2026 with Desktop development with C++ and the Windows 11 SDK 22H2 or newer. Direct3D 12 builds use `dxc.exe` with Shader Model 6.6 support or newer. The build looks for it in the Windows SDK and on PATH. From the engine directory, `install_deps.bat --check` checks the toolchain, and `install_deps.bat --install` can install missing prerequisites with WinGet. The game compiles JSD, SDL2, and Jolt from source.
 
-For Windows 10 releases, build with Agility SDK 1.621.0 and DXC with Shader Model 6.10 support. Pass `--agility-sdk` or set `JSD_D3D12_AGILITY_ROOT` to the extracted SDK. A fresh CMake configuration also checks the Windows NuGet package cache. The build SDK can be newer than the target Windows installation.
+For a Windows 10 Direct3D 12 release with the latest shader path, use Agility SDK 1.621.0 and DXC with Shader Model 6.10 support. Pass `--agility-sdk` or set `JSD_D3D12_AGILITY_ROOT` to the extracted SDK. A fresh CMake configuration also checks the Windows NuGet package cache. The build SDK can be newer than the target Windows installation.
 
 ```bat
 build.bat --check
@@ -126,9 +126,13 @@ run.bat
 | `run.bat --benchmark-suite "D:\Benchmarks\Glassport" --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
 | `build.bat --build-tests` | Compile the game and tests for Windows x64 |
 | `test.bat --matrix` | Verify both compiled configurations, including the game version and renderer |
+| `build.bat --dx12 --build-tests` | Force the Direct3D 12 build under `build\win` |
+| `build.bat --dx11 --build-tests` | Build the Direct3D 11 game and tests under `build\win-dx11` |
+| `run.bat --dx11 --gpu-info` | Report the active Direct3D 11 GPU and feature level |
+| `test.bat --dx11 --matrix` | Check the Release and Debug Direct3D 11 builds |
 | `clean.bat` | Remove local build outputs and the Apex Relay build selected by `RACE_BUILD_DIR` |
 
-Release and Debug binaries, their matching SDL DLLs, and assets are under `build\win\Release` and `build\win\Debug`. The build records the generated SDL DLL name in each configuration. The launcher checks for that DLL before starting the game. The build reads `engine-relative.txt` when no engine path is given. `RACE_BUILD_TYPE`, `RACE_JOBS`, and `RACE_BUILD_DIR` override the Windows defaults. The build scripts also accept `--cmake`, `--generator`, and `--toolset`.
+Release and Debug binaries, their matching SDL DLLs, and assets are under `build\win` for Direct3D 12 and `build\win-dx11` for Direct3D 11. The build records the generated SDL DLL name in each configuration. The launcher checks for that DLL before starting the game. The build reads `engine-relative.txt` when no engine path is given. Use `RACE_BUILD_TYPE` and `RACE_JOBS` for the configuration and job count. The build scripts also accept `--cmake`, `--generator`, and `--toolset`.
 
 If MSVC reports C1001 in `relay-simulation`, `build.bat` retries with one compiler worker. If the compiler still crashes, it retries with conservative optimization for `src/race/roadside.cpp` and `src/race/progress.cpp`. The build directory keeps the original build log, the retry logs, and the compatibility setting if it was needed.
 
@@ -145,7 +149,9 @@ Both platforms read the game release from `VERSION` and require the JSD source r
 
 ### GPU selection on Windows
 
-Apex Relay uses **native Direct3D 12** on Windows. The game chooses a hardware DXGI adapter that supports feature level 12_0 or higher, Shader Model 6.6 and Resource Binding Tier 3. It prefers a high-performance adapter on systems with multiple GPUs. Enhanced barriers and variable-rate shading depend on device support and rendering settings. The optional Agility SDK enables the Shader Model 6.10 resolve on supported drivers. [Direct3D 12 hardware feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels)
+`build.bat` checks hardware DXGI adapters and selects **native Direct3D 12** when feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3 are available. Otherwise, a hardware adapter with feature level 11_0 or higher selects **Direct3D 11**. Build hosts without a supported adapter can compile Direct3D 12 for deployment. Use `--dx11` or `--dx12` to force a target. Set `RACE_BUILD_DIR` for a custom Direct3D 12 output directory and `RACE_D3D11_BUILD_DIR` for Direct3D 11. [Direct3D 12 hardware feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels)
+
+`run.bat` checks the installed game executables with their own graphics runtimes and prefers Direct3D 12 if it can initialize a hardware device. It tries the Direct3D 11 executable when Direct3D 12 is unavailable. Direct3D 11 uses a Shader Model 5 forward renderer with tiled lamp and vehicle lighting, one directional shadow map, HDR bloom, FXAA, sorted glass, and texture mip streaming. Its settings menu shows which graphics features are available. Use `build.bat --target relay-release` to package the detected renderer or specify `--dx11` or `--dx12` for a distribution target.
 
 The Windows graphics menu reports effective settings for the native renderer. Direct3D 12 supports FXAA, temporal antialiasing, screen-space reflections, HDR bloom, depth of field, and velocity-buffer motion blur. Screen-space ambient occlusion is available with the OpenGL renderer.
 
@@ -164,7 +170,7 @@ run.bat --route-profile "D:\Profiles\Routes" --size 1920x1080
 
 The route profile fixes the internal resolution at the requested size and disables VSync, interpolation, and dynamic scaling. It uses High on hardware renderers and Minimal on software renderers. Each route and weather condition records 120 measured frames after warm-up. The output folder contains per-frame timing and memory counters, percentiles, and route details.
 
-Run `test.bat --matrix` after building both configurations with tests to check hardware Direct3D 12 startup, rendered frames and the Windows regression suite.
+Run `test.bat --matrix` after building both configurations with tests to check native graphics startup, rendered frames and the Windows regression suite.
 
 ### Smart App Control
 

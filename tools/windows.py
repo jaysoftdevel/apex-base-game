@@ -12,10 +12,12 @@ import subprocess
 import sys
 
 from build_versions import read_version
+from windows_graphics import detect_direct3d
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGURATIONS = ("Release", "Debug")
+RENDERER_UNAVAILABLE = 30
 
 
 def require(condition, message):
@@ -44,8 +46,9 @@ def engine_path(root, explicit, engine_release):
     return engine
 
 
-def build_path(root):
-    return Path(os.environ.get("RACE_BUILD_DIR") or (root / "build/win")).absolute()
+def build_path(root, dx11=False):
+    env = "RACE_D3D11_BUILD_DIR" if dx11 else "RACE_BUILD_DIR"
+    return Path(os.environ.get(env) or (root / ("build/win-dx11" if dx11 else "build/win"))).absolute()
 
 
 def check_output_path(root, path, file=False):
@@ -186,8 +189,25 @@ def compile_game(report, configure, command, jobs, compatibility):
     report.run("Build-compatibility", serial)
 
 
+def build_api(options):
+    if getattr(options, "dx11", False):
+        return 11
+    if (getattr(options, "dx12", False) or getattr(options, "dxc", None)
+            or getattr(options, "agility_sdk", None)):
+        return 12
+    if detected := detect_direct3d():
+        return detected
+    # Cross builds and build servers can compile the renderer without an
+    # adapter. The launch path still requires a supported hardware device.
+    print("No eligible Direct3D device detected. Building Direct3D 12 for deployment.", flush=True)
+    return 12
+
+
 def build(root, options, release):
     from check_assets import check_source
+    dx11 = build_api(options) == 11
+    if dx11 and (options.dxc or options.agility_sdk):
+        raise RuntimeError("The Direct3D 11 build uses the Windows Shader Model 5 compiler. Omit --dxc and --agility-sdk.")
     target = getattr(options, "target", "apex-relay")
     if target == "relay-release" and options.configuration != "Release":
         raise RuntimeError("The distributable package uses the Release configuration.")
@@ -204,7 +224,9 @@ def build(root, options, release):
     from sign_windows import signing_settings
 
     jsd.source(engine, "jsd.engine", engine_release)
-    directory, cache = owned_build(root, build_path(root), release, allow_empty=True)
+    directory, cache = owned_build(root, build_path(root, dx11), release, allow_empty=True)
+    require(not cache or (cache.get("JSD_NATIVE_D3D11") == "ON") == dx11,
+            f"Build directory uses a different Direct3D renderer: {directory}")
     require(directory != engine and directory not in engine.parents,
             f"Build output overlaps the engine source tree: {directory}")
     cached_toolset = cache.get("CMAKE_GENERATOR_TOOLSET", "")
@@ -229,7 +251,9 @@ def build(root, options, release):
     if instance and cached_instance:
         require(Path(instance).resolve() == Path(cached_instance).resolve(),
                 f"Build directory uses another Visual Studio installation: {directory}")
-    graphics_options = []
+    graphics_options = [f"-DJSD_NATIVE_D3D11={'ON' if dx11 else 'OFF'}"]
+    if options.build_tests:
+        graphics_options.append("-DJSD_BUILD_TESTS=ON")
     if options.dxc:
         dxc = options.dxc.resolve()
         require(dxc.is_file(), f"DirectX Shader Compiler executable not found at {dxc}")
@@ -239,7 +263,8 @@ def build(root, options, release):
         require(sdk.is_dir(), f"DirectX Agility SDK directory not found at {sdk}")
         graphics_options.append("-DJSD_D3D12_AGILITY_ROOT:PATH=" + str(sdk))
     jobs = build_jobs(options.jobs)
-    print(f"Apex Relay {release} / JSD {engine_release} / {generator} / x64 / {options.configuration}", flush=True)
+    api = "Direct3D 11" if dx11 else "Direct3D 12"
+    print(f"Apex Relay {release} / JSD {engine_release} / {api} / {generator} / x64 / {options.configuration}", flush=True)
     print(f"Build directory: {directory}", flush=True)
     print(f"Parallel build jobs: {jobs}", flush=True)
     if toolset:
@@ -298,7 +323,9 @@ def build(root, options, release):
 
 
 def test(root, options, release):
-    directory=build_path(root).resolve()
+    dx11 = build_api(options) == 11
+    directory=build_path(root,dx11).resolve()
+    api_args=["--dx11" if dx11 else "--dx12"]
     candidate=options.cmake or read_cache(directory).get("CMAKE_COMMAND") or "cmake"
     cmake=shutil.which(candidate)
     require(cmake, f"Missing CMake executable {candidate}")
@@ -311,23 +338,16 @@ def test(root, options, release):
             require((output/name).is_file(),
                     f"Missing {output/name}. Build with build.bat --configuration {mode} --build-tests.")
         if options.matrix:
-            launch(root, [f"--{mode.lower()}", "--version"], release)
+            launch(root, [*api_args, f"--{mode.lower()}", "--version"], release)
         subprocess.run([str(ctest), "--test-dir", str(directory), "-C", mode,
                         "--output-on-failure"], check=True)
         if options.matrix:
-            result = launch(root, [f"--{mode.lower()}", "--verify-renderer"], release)
+            result = launch(root, [*api_args, f"--{mode.lower()}", "--verify-renderer"], release)
             if result:
                 raise subprocess.CalledProcessError(result, f"run.bat --{mode.lower()} --verify-renderer")
 
 
-def launch(root, arguments, release):
-    from check_assets import prepare_runtime
-    mode = configuration(os.environ.get("RACE_BUILD_TYPE") or "Release")
-    if arguments and arguments[0].lower() in ("--debug", "--release"):
-        mode = configuration(arguments.pop(0)[2:])
-    directory = build_path(root).resolve()
-    program = directory / mode / "apex-relay.exe"
-    require(program.is_file(), f"Run build.bat --configuration {mode} first. Expected {program}")
+def installed_version(program, release, mode):
     runtime = runtime_dll(program.parent)
     try:
         actual = subprocess.run([str(program), "--version"], check=True, capture_output=True, text=True).stdout.strip()
@@ -347,6 +367,48 @@ def launch(root, arguments, release):
         raise
     require(actual == f"Apex Relay {release}",
             f"Rebuild with build.bat for Apex Relay {release}. {program} reports {actual or 'no version'}")
+    return actual
+
+
+def launch(root, arguments, release):
+    from check_assets import prepare_runtime
+    mode = configuration(os.environ.get("RACE_BUILD_TYPE") or "Release")
+    api = None
+    arguments = list(arguments)
+    while arguments and arguments[0].lower() in ("--debug", "--release", "--dx11", "--dx12"):
+        flag = arguments.pop(0).lower()
+        if flag in ("--dx11", "--dx12"):
+            api = flag
+        else:
+            mode = configuration(flag[2:])
+    choices = (api,) if api else ("--dx12", "--dx11")
+    errors = []
+    for choice in choices:
+        directory = build_path(root, choice == "--dx11").resolve()
+        program = directory / mode / "apex-relay.exe"
+        if not program.is_file():
+            errors.append(f"Run build.bat {choice} --configuration {mode} to build {program}.")
+            continue
+        try:
+            actual = installed_version(program, release, mode)
+        except RuntimeError as error:
+            errors.append(str(error))
+            continue
+        if api or arguments == ["--version"]:
+            break
+        # Ask the executable so its actual Agility runtime, if installed,
+        # is included in the decision. This only opens a small offscreen device.
+        probe = subprocess.run([str(program), "--probe-renderer"], capture_output=True, text=True)
+        if probe.returncode == RENDERER_UNAVAILABLE:
+            why = probe.stderr.strip() or "Direct3D device creation failed"
+            errors.append(f"{choice}: {why}")
+            continue
+        probe.check_returncode()
+        if choice == "--dx11" and any(error.startswith("--dx12:") for error in errors):
+            print("Apex Relay is using the Direct3D 11 compatibility renderer.", flush=True)
+        break
+    else:
+        raise RuntimeError("\n".join(errors))
     if arguments == ["--version"]:
         print(actual)
         return 0
@@ -365,12 +427,14 @@ def clean(root):
                 owned_build(root, path.parent, release)
             for path in default.rglob("CMakeLists.txt"):
                 raise RuntimeError(f"Build directory contains a source tree: {path.parent}")
-        output = check_output_path(root, build_path(root))
-        custom = output if output != default and default not in output.parents else None
-        if custom and custom.exists():
-            owned_build(root, custom, release)
-        for path in (default, custom):
-            if path is not None and path.is_dir():
+        outputs = {default}
+        for dx11 in (False, True):
+            output = check_output_path(root, build_path(root,dx11))
+            if output != default and default not in output.parents and output.exists():
+                owned_build(root, output, release)
+                outputs.add(output)
+        for path in sorted(outputs):
+            if path.is_dir():
                 shutil.rmtree(path)
                 print(f"Removed {path}")
 
@@ -380,11 +444,14 @@ def main(arguments):
     require(os.name == "nt", "Use the .sh entry points on Linux.")
     if task == "run":
         if arguments == ["--help"]:
-            print("Usage: run.bat [--debug | --release] [GAME ARGUMENTS]")
+            print("Usage: run.bat [--dx11 | --dx12] [--debug | --release] [GAME ARGUMENTS]")
             return 0
         return launch(ROOT, arguments, verify_source(ROOT))
     parser = argparse.ArgumentParser(prog=f"{task}.bat")
     if task in ("build", "test"):
+        graphics = parser.add_mutually_exclusive_group()
+        graphics.add_argument("--dx11", action="store_true", help="force the native Direct3D 11 compatibility build")
+        graphics.add_argument("--dx12", action="store_true", help="force the native Direct3D 12 build")
         parser.add_argument("--configuration", type=configuration, default=os.environ.get("RACE_BUILD_TYPE") or "Release")
         parser.add_argument("--cmake", help="override the CMake executable")
     if task == "build":

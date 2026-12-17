@@ -15,7 +15,8 @@ void Game::enterSafehouse(const GarageSite& site) {
         saveCareer();
     } else {
         saveOpenPosition();
-        safehouseCars_.assign(playableCars.begin(),playableCars.end());
+        const auto& models=carsByPerformance();
+        safehouseCars_.assign(models.begin(),models.end());
     }
     const auto current=std::ranges::find(safehouseCars_,activeModel_);
     safehouseSelection_=current==safehouseCars_.end()?0u:unsigned(current-safehouseCars_.begin());

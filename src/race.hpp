@@ -45,7 +45,7 @@ inline constexpr unsigned paintCheckpointVersion=26u;
 inline constexpr unsigned partFinishCheckpointVersion=27u;
 inline constexpr auto currentRaceCheckpoint=RaceCheckpoint(seriesFormatVersion+1u);
 // 0.0.26 stored 51 vehicle slots. Read those sessions without restoring their roster.
-inline constexpr unsigned maxReadableSeriesVersion=56u;
+inline constexpr unsigned maxReadableSeriesVersion=std::max(56u,seriesFormatVersion);
 inline constexpr auto maxReadableRaceCheckpoint=RaceCheckpoint(maxReadableSeriesVersion+1u);
 unsigned checkpointCarSlots(RaceCheckpoint);
 inline constexpr bool nonPlayerActorsEnabled=false;

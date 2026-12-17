@@ -32,6 +32,7 @@ void Game::preloadMenuCity() {
 }
 
 void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
+    loadingDistrictVisible_=false;
     const bool ready=scene_.cityReady();
     if (ready && !start && !race) return;
     const auto started=Clock::now();
@@ -59,9 +60,9 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
         cancelled|=loadingScreen_->skipRequested();
     };
 
-    const float cityCompletion=race?.88f:1.f;
+    const float cityCompletion=race?.75f:.87f;
     const auto cityProgress=[&](std::string_view phase,float completion) {
-        if (!race || completion<1.f) progress(phase,completion*cityCompletion);
+        if (completion<1.f) progress(phase,completion*cityCompletion);
     };
     const auto warmDistrict=[&](V3 origin,float distance) {
         scene_.warmCity(origin,distance,[&](std::string_view phase,float completion) {
@@ -75,7 +76,7 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
         if (start) warmDistrict(*start,radius);
     } else if (cityPreload_) {
         auto preloaded=cityPreload_->finish([&](std::string_view phase,float completion) {
-            if (!race || completion<1.f) cityProgress(phase,completion*.90f);
+            cityProgress(phase,completion*.90f);
             abort();
         });
         cityPreload_.reset();
@@ -92,15 +93,42 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
         if (start && radius>130.f) warmDistrict(*start,radius);
     }
     if (race) scene_.prepareDrivingVehicles(*race,[&](std::string_view phase,float completion) {
-        if (completion<1.f) progress(phase,cityCompletion+(1.f-cityCompletion)*completion);
+        if (completion<1.f) progress(phase,cityCompletion+(.88f-cityCompletion)*completion);
         abort();
     });
-    if (race && race->freeDrive() && menu_.careerMode && careerSaveReady_) scene_.prepareCareerDriver(career_.character());
-    progress("Ready to drive",1.f,true);
+    loadingDistrictVisible_=visible;
     abort();
 }
 
-void Game::cancelLoading() {
+void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headlights,
+                              std::optional<CareerCharacter> character) {
+    const auto started=Clock::now();
+    bool visible=loadingDistrictVisible_;
+    loadingDistrictVisible_=false;
+    drive.setWeather(weather);
+    drive.carLights=headlights;
+    const auto update=[&](std::string_view phase,float completion) {
+        if (pollLoadEvents(platform_,bool(loadingScreen_))) throw LoadingAborted{};
+        if (loadingScreen_ && (visible || Clock::now()-started>=std::chrono::milliseconds(90))) {
+            if (!visible) {
+                loadingScreen_->beginCancelable(phase);
+                visible=true;
+            }
+            loadingScreen_->update(phase,.88f+.12f*completion);
+            if (loadingScreen_->skipRequested()) throw LoadingAborted{};
+        }
+        scene_.setViewport(platform_.width,platform_.height);
+    };
+    if (character && drive.freeDrive()) {
+        update("Preparing the driver",0.f);
+        scene_.prepareCareerDriver(*character);
+    }
+    if (!scene_.preloadDrivingView(drive,effects_,view_,character,update))
+        throw LoadingAborted{"The driving view could not fit in the streaming budget."};
+    if (visible) update("Ready to drive",1.f);
+}
+
+void Game::cancelLoading(const char* message) {
     if (race_ && !menu_.careerMode) {
         saveOpenPosition();
         menu_.model=activeModel_;
@@ -127,7 +155,7 @@ void Game::cancelLoading() {
     impacts_.clear();
     setMap(false);
     show(Screen::Title);
-    menu_.status="Loading cancelled";
+    menu_.status=message;
 }
 
 } // namespace relay::app

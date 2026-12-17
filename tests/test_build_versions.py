@@ -34,8 +34,10 @@ class BuildVersions(unittest.TestCase):
             with self.subTest(configuration=mode), tempfile.TemporaryDirectory(prefix="relay preflight ") as temp:
                 output = Path(temp) / "Build"
                 options = SimpleNamespace(engine=ENGINE, configuration=mode, jobs=1, cmake=None,
-                                          generator=None, toolset=None, check=True, sign=False, dxc=None, agility_sdk=None)
+                                          generator=None, toolset=None, check=True, sign=False, dxc=None,
+                                          agility_sdk=None, build_tests=True)
                 with patch.dict(os.environ, {"RACE_BUILD_DIR": str(output), "CMAKE": ""}), \
+                     patch.object(windows, "detect_direct3d", return_value=12), \
                      patch.object(jsd, "select_toolchain", return_value=("cmake", jsd.GENERATORS[17], None)), \
                      contextlib.redirect_stdout(io.StringIO()) as log:
                     windows.build(ROOT, options, version)
@@ -111,6 +113,64 @@ class BuildVersions(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r"Rebuild with build\.bat for Apex Relay 1\.2\.4"):
                     windows.launch(root, args, windows.verify_source(root))
 
+    def test_windows_selects_the_direct3d11_build(self):
+        release = read_version(ROOT / "VERSION")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for dx11 in (False, True):
+                directory = root / ("build/win-dx11/Debug" if dx11 else "build/win/Debug")
+                directory.mkdir(parents=True)
+                (directory / "SDL2.dll").touch()
+                (directory / "apex-relay-runtime.txt").write_text("SDL2.dll\n", encoding="utf-8")
+            native = root / "build/win/Debug/apex-relay.exe"
+            fallback = root / "build/win-dx11/Debug/apex-relay.exe"
+            fallback.touch()
+            preferred_ready = True
+
+            def run(args, **_):
+                if args[-1] == "--version":
+                    return subprocess.CompletedProcess(args, 0, f"Apex Relay {release}", "")
+                self.assertEqual(args[-1], "--probe-renderer")
+                if args[0] == str(native) and not preferred_ready:
+                    return subprocess.CompletedProcess(args, windows.RENDERER_UNAVAILABLE, "", "No eligible adapter")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with patch.dict(os.environ, {"RACE_D3D11_BUILD_DIR": "", "RACE_BUILD_DIR": ""}), \
+                 patch.object(windows.subprocess, "run", side_effect=run) as probe, \
+                 patch.object(windows.subprocess, "call", return_value=0) as execute:
+                windows.launch(root, ["--debug", "--gpu-info"], release)
+                execute.assert_called_with([str(fallback), "--gpu-info"])
+                native.touch()
+                windows.launch(root, ["--debug", "--gpu-info"], release)
+                execute.assert_called_with([str(native), "--gpu-info"])
+                preferred_ready = False
+                windows.launch(root, ["--debug", "--gpu-info"], release)
+                execute.assert_called_with([str(fallback), "--gpu-info"])
+                fallback.unlink()
+                with self.assertRaisesRegex(RuntimeError, r"No eligible adapter"):
+                    windows.launch(root, ["--debug", "--gpu-info"], release)
+                fallback.touch()
+                probe.reset_mock()
+                windows.launch(root, ["--dx11", "--debug", "--gpu-info"], release)
+                execute.assert_called_with([str(fallback), "--gpu-info"])
+                probe.assert_called_once_with([str(fallback), "--version"], check=True, capture_output=True, text=True)
+
+    def test_windows_build_selects_detected_renderer_and_allows_overrides(self):
+        for detected in (11, 12, None):
+            with self.subTest(detected=detected), patch.object(windows, "detect_direct3d", return_value=detected):
+                self.assertEqual(windows.build_api(SimpleNamespace()), detected or 12)
+                self.assertEqual(windows.build_api(SimpleNamespace(dx11=True)), 11)
+                self.assertEqual(windows.build_api(SimpleNamespace(dx12=True)), 12)
+
+    def test_windows_build_honors_the_direct3d12_servicing_floor(self):
+        from windows_graphics import _supports_dx12_os
+        self.assertFalse(_supports_dx12_os(17763, 9999))
+        self.assertFalse(_supports_dx12_os(18363, 1349))
+        self.assertTrue(_supports_dx12_os(18363, 1350))
+        self.assertFalse(_supports_dx12_os(19042, 788))
+        self.assertTrue(_supports_dx12_os(19042, 789))
+        self.assertTrue(_supports_dx12_os(19045, 0))
+
     def test_windows_rejects_an_engine_from_another_release(self):
         with tempfile.TemporaryDirectory(prefix="old engine ") as temp:
             engine = Path(temp)
@@ -133,14 +193,15 @@ class BuildVersions(unittest.TestCase):
                 (output / "apex-relay-runtime.txt").write_text("SDL2.dll\n", encoding="utf-8")
             options = SimpleNamespace(cmake=None, matrix=True, configuration="Release")
             with patch.dict(os.environ, {"RACE_BUILD_DIR": str(build)}), \
+                 patch.object(windows, "detect_direct3d", return_value=12), \
                  patch.object(windows.shutil, "which", return_value=str(build / "cmake.exe")), \
                  patch.object(windows.subprocess, "run") as run, \
                  patch.object(windows, "launch", return_value=0) as launch:
                 windows.test(ROOT, options, version)
                 self.assertEqual([call.args[0][-2] for call in run.call_args_list], ["Release", "Debug"])
                 self.assertEqual([call.args[1] for call in launch.call_args_list], [
-                    ["--release", "--version"], ["--release", "--verify-renderer"],
-                    ["--debug", "--version"], ["--debug", "--verify-renderer"],
+                    ["--dx12", "--release", "--version"], ["--dx12", "--release", "--verify-renderer"],
+                    ["--dx12", "--debug", "--version"], ["--dx12", "--debug", "--verify-renderer"],
                 ])
                 launch.side_effect = [0, 0, 0, 5]
                 with self.assertRaises(subprocess.CalledProcessError) as failed:

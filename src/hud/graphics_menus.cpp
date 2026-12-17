@@ -90,15 +90,16 @@ void Interface::benchmarkStats(const BenchmarkReadout& stats,unsigned targetSamp
     memory("RAM peak",625,usage.ramUsedMiB,usage.ramTotalMiB);
     memory("VRAM peak",646,usage.vramUsedMiB,usage.vramTotalMiB);
 }
-void Interface::fps(double framesPerSecond,bool racing) {
+void Interface::fps(double framesPerSecond,bool driving) {
     char info[48];
     if (framesPerSecond>0.)
         std::snprintf(info,sizeof(info),"%5.1f FPS  %5.1f MS",framesPerSecond,1000./framesPerSecond);
     else
         std::snprintf(info,sizeof(info),"   -- FPS     -- MS");
-    const float y=racing?462.f:661.f;
-    renderer_.roundedRect(30,y,162,22,8,{.025f,.043f,.054f,.94f});
-    mono(info,40,y+2.f,11,white);
+    const float x=driving?minimapLeft:30.f;
+    const float y=driving?drivingFpsTop:661.f;
+    renderer_.roundedRect(x,y,162,driving?18.f:22.f,6,{.025f,.043f,.054f,.94f});
+    mono(info,x+10.f,y+2.f,11,white);
 }
 void Interface::screenshotToast(float opacity) {
     renderer_.roundedRect(29,354,200,35,7,{.025f,.043f,.054f,.94f*opacity});

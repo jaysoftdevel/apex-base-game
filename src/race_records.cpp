@@ -49,7 +49,8 @@ const EventLeaderboard* RaceRecords::find(RaceEventKey key) const {
 }
 
 RecordedRun RaceRecords::record(RaceEventKey key,TimeRecord time) {
-    if (!validKey(key) || !validTime(time)) throw std::invalid_argument("Invalid classified race time");
+    if (!validKey(key) || !validTime(time) || retiredConcept(unsigned(time.car)))
+        throw std::invalid_argument("Invalid classified race time");
     auto& board=boards_[key];
     auto& runs=board.runs;
     const bool bestTime=runs.empty() || time.time<runs.front().time;

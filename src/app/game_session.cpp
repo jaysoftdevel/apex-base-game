@@ -199,6 +199,8 @@ void Game::loadSession(bool manual) {
             next=prepareOpenWorldRace(car,tune,spawn);
             if (returnCondition) returnCondition->apply(next->racers.front().vehicle);
         }
+        if (next) prepareDrivingView(*next,forecast.sample(),lights,
+            profile?std::optional(profile->character()):std::nullopt);
         if (careerMode && !menu_.careerMode) sandboxSetup_={menu_.model,menu_.tune};
         if (profile) {
             career_=std::move(*profile);

@@ -80,14 +80,14 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             else if (target.waypoint && !target.fastTravel && routeAvailable(*target.waypoint))
                 directions->select(cityLayout(),position,*target.waypoint);
         }
-        if (menu_.showFps) ui_.fps(frameRate_.fps(),true);
+        if (menu_.showFps) ui_.fps(frameRate_.fps(),false);
         renderer_.end();
         if (present) presentFrame();
         if (target.fastTravel) fastTravelToEvent(*target.fastTravel);
         return {};
     }
     ui_.setUnits(menu_.units);
-    scene_.setAspect(float(platform_.width)/float(std::max(1,platform_.height)));
+    scene_.setViewport(platform_.width,platform_.height);
     if (menu_.careerMode) menu_.careerFunds=career_.funds();
     const bool course=race_ && (screen_==Screen::Race || screen_==Screen::Pause || screen_==Screen::Results ||
 #ifndef NDEBUG
@@ -336,8 +336,8 @@ bool Game::frame(double seconds,const Input& input) try {
         savePrefs();
     }
     return !quit_;
-} catch (const LoadingAborted&) {
-    cancelLoading();
+} catch (const LoadingAborted& loading) {
+    cancelLoading(loading.message);
     return true;
 }
 

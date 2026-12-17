@@ -134,9 +134,11 @@ private:
     void savePrefs() const;
     void saveSeries();
     void prepareCity(std::optional<V3> start={},const Race* race=nullptr,float radius=130.f);
+    void prepareDrivingView(Race&,const WeatherFrame&,bool headlights,
+                            std::optional<CareerCharacter> character=std::nullopt);
     void startCityPreload(V3 origin);
     void preloadMenuCity();
-    void cancelLoading();
+    void cancelLoading(const char* message);
     rf::Platform& platform_;
     gfx::Renderer& renderer_;
     const std::filesystem::path persistence_;
@@ -148,6 +150,7 @@ private:
     PerformanceTrace* performanceTrace_{};
     LoadingScreen* loadingScreen_{};
     std::unique_ptr<CityPreload> cityPreload_;
+    bool loadingDistrictVisible_{};
     V3 preloadOrigin_{};
     bool preloadUnavailable_{};
     TemporalScaleBudget temporalScale_;

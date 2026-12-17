@@ -207,11 +207,43 @@ void Scene::warmCity(V3 center,float radius,const LoadingProgress& loading) {
     cityViewNeedsPrime_=true;
 }
 
+bool Scene::preloadDrivingView(const Race& drive,RaceEffects& effects,CameraView view,
+                              std::optional<CareerCharacter> character,const LoadingProgress& loading) {
+    cameraCut();
+    unsigned peakWaiting=1u,stalled=0u;
+    constexpr unsigned maxSlices=192u;
+    for (unsigned slice=0;slice<maxSlices;++slice) {
+        if (loading && slice==0u) loading("Loading visible textures",0.f);
+        race(drive,effects,view,1.f,0.f,{},nullptr,false,nullptr,character,true);
+        renderer_.preloadSceneResources();
+        const auto& uploads=renderer_.statistics();
+        const auto waiting=uploads.pendingVisibleTextures;
+        // A newly resident mesh can expose more materials on the next
+        // submission. Distant geometry also streams after the drive opens,
+        // within the normal mesh cache budget.
+        if (!waiting && !uploads.meshUploadBytes) {
+            renderer_.waitForGpu();
+            return true;
+        }
+        peakWaiting=std::max(peakWaiting,waiting);
+        if (loading) loading("Loading visible textures",1.f-float(waiting)/float(peakWaiting));
+        if (uploads.mipUploadBytes || uploads.meshUploadBytes) stalled=0u;
+        else if (++stalled==3u) return false;
+    }
+    return false;
+}
+
 void Scene::streamCity(float dt) {
     if (!cityBuild_ || !cityBuild_->pendingClusters()) return;
     const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(1):
         std::span<const V3>(&cityStreamAhead_,1);
     cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr,dt);
+}
+
+unsigned Scene::missingProfiledCityMeshes() const {
+    return static_cast<unsigned>(std::ranges::count_if(profiledCityMeshes_,[&](gfx::MeshId mesh) {
+        return !renderer_.meshResident(mesh);
+    }));
 }
 
 void Scene::cameraCut() {

@@ -6,7 +6,7 @@
 
 namespace relay::app {
 
-struct LoadingAborted {};
+struct LoadingAborted { const char* message="Loading cancelled"; };
 
 inline bool pollLoadEvents(const rf::Platform& platform,bool allowCancel=false) {
     if (!platform.window && !allowCancel) return false;

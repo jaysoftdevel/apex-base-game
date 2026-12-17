@@ -14,6 +14,8 @@ inline constexpr Color lime{.79f,.99f,.29f,1}, white{.94f,.95f,.95f,1}, muted{.6
 inline constexpr float drivingHudRight=1251.f,drivingRadioTop=7.f,drivingRadioHeight=26.f;
 inline constexpr float drivingRightColumnTop=drivingRadioTop+drivingRadioHeight+9.f;
 inline constexpr float freeRoamStatusTop=7.f,freeRoamStatusHeight=33.f;
+inline constexpr float minimapLeft=29.f,minimapTop=470.f,minimapWidth=198.f,minimapHeight=218.f;
+inline constexpr float drivingFpsTop=minimapTop+minimapHeight+8.f;
 
 std::string recordTime(unsigned milliseconds);
 std::string timeText(float seconds);

@@ -16,7 +16,7 @@ inline constexpr std::array<float,retiredCarCount> priorCheckpointRide{
 
 // The 0.0.26 concept fleet appears only in saved model slots 31 through 50.
 // Keep its serialized limits for migration without making those cars playable.
-inline constexpr unsigned conceptFleetFirst=31u;
+inline constexpr unsigned conceptFleetFirst=retiredConceptFirst;
 struct RetiredVehicle {
     unsigned price;
     float ride, tank, idle, redline;
@@ -45,9 +45,7 @@ inline constexpr std::array<RetiredVehicle,20> conceptFleet{{
     {538000u,0.44300f,71.00000f,890.00000f,8250.00000f,7},
 }};
 inline constexpr unsigned conceptFleetEnd=conceptFleetFirst+conceptFleet.size();
-constexpr bool retiredConcept(unsigned index) {
-    return index>=conceptFleetFirst && index<conceptFleetEnd;
-}
+static_assert(conceptFleetEnd==retiredConceptEnd);
 
 inline CarSpec checkpointVehicleSpec(CarClass model) {
     const auto index=unsigned(model);

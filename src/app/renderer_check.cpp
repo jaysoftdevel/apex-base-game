@@ -14,6 +14,7 @@
 namespace relay::app {
 
 const char* graphicsApiName(const rf::GraphicsDriver& driver) {
+    if (driver.path==rf::GraphicsPath::Direct3D11) return "Direct3D 11";
     return driver.path==rf::GraphicsPath::Direct3D12?"Direct3D 12":"OpenGL";
 }
 
@@ -32,6 +33,8 @@ void reportGraphicsCapabilities(const rf::gfx::Capabilities& caps) {
         <<" | indirect draws "<<yes(caps.indirectDraw)<<'\n'
         <<"Bindless textures "<<yes(caps.bindlessTextures)<<" | hardware tessellation "<<yes(caps.hardwareTessellation)
         <<" | anisotropic filtering "<<yes(caps.anisotropicFiltering)<<" | maximum MSAA samples "<<caps.maxSamples<<'\n';
+    if (caps.nativeDirect3D11)
+        std::cout<<"Shader Model 5.0 | Direct3D 11 compatibility graphics\n";
     if (caps.nativeDirect3D12) {
         std::cout<<"Shader model "<<(caps.shaderModel>>4)<<'.'<<(caps.shaderModel&0x0fu)
             <<" | enhanced barriers "<<yes(caps.enhancedBarriers)
@@ -55,8 +58,11 @@ void reportGraphicsAdapters(const rf::Platform* platform) {
             <<" | PCI "<<std::hex<<std::setfill('0')<<std::setw(4)<<adapter.vendorId<<':'
             <<std::setw(4)<<adapter.deviceId<<std::dec<<std::setfill(' ')
             <<" | dedicated memory "<<adapter.dedicatedBytes/(1024u*1024u)<<" MiB"
-            <<" | "<<(adapter.software?"software":"hardware")
-            <<" | native renderer requirements "<<(adapter.supportsD3D12?"met":"unmet");
+            <<" | "<<(adapter.software?"software":"hardware");
+        if (const auto level=adapter.d3d11FeatureLevel)
+            std::cout<<" | D3D11 feature level "<<(level>>12)<<'_'<<((level>>8)&0x0fu);
+        else
+            std::cout<<" | native renderer requirements "<<(adapter.supportsD3D12?"met":"unmet");
         if (const auto level=adapter.d3d12FeatureLevel)
             std::cout<<" | D3D12 feature level "<<(level>>12)<<'_'<<((level>>8)&0x0fu);
         if (const auto model=adapter.d3d12ShaderModel) {
@@ -79,8 +85,9 @@ void verifyRenderer(rf::Platform& platform) {
         throw std::runtime_error("The Direct3D 12 supersampling budget dropped reflections or reduced useful resolution");
     namespace gfx = rf::gfx;
 #ifdef _WIN32
-    if (platform.graphicsDriver().path!=rf::GraphicsPath::Direct3D12 || platform.graphicsDriver().isSoftware())
-        throw std::runtime_error("Expected a native, hardware-accelerated Direct3D 12 device");
+    const auto driver=platform.graphicsDriver();
+    if ((driver.path!=rf::GraphicsPath::Direct3D12 && driver.path!=rf::GraphicsPath::Direct3D11) || driver.isSoftware())
+        throw std::runtime_error("Expected a native, hardware-accelerated Direct3D device");
 #endif
     platform.dimensions();
     if (platform.width!=320 || platform.height!=180)
@@ -165,6 +172,29 @@ void verifyRenderer(rf::Platform& platform) {
         pavement[index+3]=255;
     }
     const auto asphalt=renderer.createTexture(32,32,pavement,true);
+    {
+        // Make sure depth priority for thin paint cannot lift a distant part
+        // in front of a separate piece of geometry.
+        auto distanceTest=minimal;
+        distanceTest.viewDistance=850.f;
+        distanceTest.renderScale=1.f;
+        distanceTest.exposureCompensation=0.f;
+        renderer.setSettings(distanceTest);
+        gfx::Environment dark;
+        dark.sunIntensity=dark.ambientIntensity=dark.fogDensity=0.f;
+        renderer.begin({{}, {0,0,1},56.f,.08f},dark);
+        gfx::Material red,green;
+        red.emissive={.68f,.002f,.002f,1.f};
+        red.depthBias=2.f;
+        green.emissive={.002f,.68f,.002f,1.f};
+        renderer.primitive(gfx::Primitive::Box,{{0,0,402.f},{72.f,64.f,.08f},0.f},red);
+        renderer.primitive(gfx::Primitive::Box,{{0,0,400.f},{72.f,64.f,.08f},0.f},green);
+        renderer.end();
+        const auto image=renderer.captureRgba();
+        const auto at=(std::size_t(image.height/2)*image.width+image.width/2)*4u;
+        if (image.rgba[at+1u]<=image.rgba[at]+35)
+            throw std::runtime_error("A depth-biased overlay rendered through a distant occluder");
+    }
     for (const auto& [label,settings]:presets) {
         const auto report=renderer.setSettings(settings);
         if (report.effective.viewDistance!=settings.viewDistance)
@@ -203,12 +233,12 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.end();
         renderer.validateFrame();
         renderer.check();
-        if (native && settings.renderScale<1.f) {
+        if ((native || renderer.capabilities().nativeDirect3D11) && settings.renderScale<1.f) {
             const auto& stats=renderer.statistics();
             if (!stats.renderWidth || !stats.renderHeight ||
                 stats.renderWidth>=static_cast<unsigned>(platform.width) ||
                 stats.renderHeight>=static_cast<unsigned>(platform.height))
-                throw std::runtime_error("The Direct3D 12 preset did not use its scaled internal resolution");
+                throw std::runtime_error("The native Direct3D preset did not use its scaled internal resolution");
         }
         if (renderer.settings().effective.antiAliasing==gfx::AntiAliasing::TAA) {
             const auto& stats=renderer.statistics();
@@ -279,7 +309,7 @@ void verifyRenderer(rf::Platform& platform) {
             renderer.end();
         };
         // Let scaled reconstruction finish accumulating after camera jitter settles.
-        const unsigned warmup=settings.antiAliasing==gfx::AntiAliasing::TAA?64u:3u;
+        const unsigned warmup=report.effective.antiAliasing==gfx::AntiAliasing::TAA?64u:3u;
         for (unsigned frame=0;frame<warmup;++frame) stationary(frame%2u!=0u);
         const auto settled=renderer.captureRgba();
         stationary(true);
@@ -337,6 +367,7 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.destroyMesh(sampleMesh);
         std::cout<<label<<" rendering, overlays and stationary textures and lighting passed\n";
     }
+    if (renderer.capabilities().nativeDirect3D11) return;
     {
         auto skySettings=minimal;
         skySettings.antiAliasing=gfx::AntiAliasing::Off;

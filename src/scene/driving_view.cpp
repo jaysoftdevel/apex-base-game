@@ -34,7 +34,7 @@ std::array<float,4> vehicleScreenBounds(const ViewBounds& view,const Mat4& pose,
 
 gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float alpha,float dt,const OrbitInput& orbitInput,
                         const gfx::Camera* filmCamera,bool frontView,const Navigation* navigation,
-                        std::optional<CareerCharacter> character) {
+                        std::optional<CareerCharacter> character,bool preloadView) {
     const auto& player=race.racers.front().vehicle;
     auto& playerArt=vehicleArt(player.model);
     const bool exploring=race.openWorld()!=nullptr;
@@ -249,11 +249,11 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         else if (hoodOnly) speedEffects.subject={.50f,.021f,.43f,.27f};
         else if (!bumperOnly) speedEffects.subject=vehicleScreenBounds(viewBounds,body,spec,camera.nearPlane);
     }
-    if (!filmCamera) forecastRoadAhead(car,player.state.velocity,dt,navigation);
+    if (!filmCamera && !preloadView) forecastRoadAhead(car,player.state.velocity,dt,navigation);
     else roadReadAhead_={};
     const unsigned renderHeight=renderer_.statistics().renderHeight;
     const float pixelsAtOneMetre=float(renderHeight?renderHeight:720u)/(2.f*viewBounds.vertical);
-    const auto lighting=beginCityFrame(camera,weather,car,planarSpeed,inspect,dt,speedEffects,&race,alpha);
+    const auto lighting=beginCityFrame(camera,weather,car,planarSpeed,inspect,dt,speedEffects,&race,alpha,preloadView);
     if (nonPlayerActorsEnabled && !filmCamera) drawPedestrians(world,camera,weather);
     if (exploring && !filmCamera) {
         for (const auto& event:map_.events()) {

@@ -20,7 +20,7 @@ float Scene::cityCameraSurface(V3 position) const {
 }
 Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame& weather,V3 car,float roadSpeed,
                                           float inspect,float dt,const gfx::SpeedEffects& speedEffects,
-                                          const Race* race,float alpha) {
+                                          const Race* race,float alpha,bool preloadView) {
     cityStreamEye_=camera.position;
     cityStreamAhead_=camera.position+camera.direction*55.f;
     auto& world=*city_;
@@ -39,7 +39,8 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,cityLayout().urbanDensity(car))*
         rf::mix(1.f,.62f,weather.wetness);
     environment.groundColor=blend(environment.groundColor,{.110f,.077f,.057f,1.f},pavementBounce);
-    const bool capturesReflectionViews=!renderer_.capabilities().nativeDirect3D12;
+    const auto& caps=renderer_.capabilities();
+    const bool capturesReflectionViews=!caps.nativeDirect3D12 && !caps.nativeDirect3D11;
     bool planarWater=false;
     if ((capturesReflectionViews || graphics.shadows!=gfx::Quality::Off) && graphics.reflections>=gfx::Quality::Medium &&
         streetReflections(options_,graphics)==StreetReflections::Hybrid &&
@@ -56,7 +57,7 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
         std::min(environment.shadowDistance,capturesReflectionViews?250.f:220.f):0.f;
     const float shadowReceiverLead=std::min(26.f,std::abs(roadSpeed)*.30f);
     const OutdoorLight outdoor{weather,light.fixtures,light.streetLamps,environment.sunDirection,
-        shadowDistance,shadowReceiverLead,planarWater,race,alpha,std::clamp(dt,0.f,.1f)};
+        shadowDistance,shadowReceiverLead,planarWater,race,alpha,std::clamp(dt,0.f,.1f),preloadView};
     environment.deltaSeconds=std::min(.1f,dt);
     environment.speedEffects=speedEffects;
     const float speedExposure=rf::mix(.20f,1.17f,smooth(3.f,73.f,roadSpeed));

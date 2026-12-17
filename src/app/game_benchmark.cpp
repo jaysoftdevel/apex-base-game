@@ -23,7 +23,7 @@ void Game::beginBenchmark() {
     benchmarkTelemetry_.emplace(platform_);
     platform_.dimensions();
     benchmarkSize_={platform_.width,platform_.height};
-    scene_.setAspect(float(benchmarkSize_.width)/float(std::max(1,benchmarkSize_.height)));
+    scene_.setViewport(benchmarkSize_.width,benchmarkSize_.height);
     benchmarkSync_=platform_.window && menu_.vsync && platform_.setVSync(false);
     show(Screen::GraphicsTest);
 }

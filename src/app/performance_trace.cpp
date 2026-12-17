@@ -242,7 +242,7 @@ struct PerformanceTrace::State {
               "particle_sprites,light_sprites,signal,scenario,resource_stream_cpu_ms,upload_fence_wait_ms,"
               "gpu_base_lighting_ms,gpu_indirect_ms,gpu_probe_ms,mesh_resident_mib,texture_resident_mib,"
               "local_lights,light_cluster_references,local_shadow_updates\n";
-        const bool direct3d=driver.isDirect3D12();
+        const bool direct3d=driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11;
         std::vector<double> times;
         times.reserve(rows.size());
         std::map<std::string,std::vector<double>> scenarios;

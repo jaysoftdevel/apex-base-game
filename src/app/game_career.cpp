@@ -69,6 +69,8 @@ void Game::leaveGarage() {
     player.bodyStyle=bodyPartsForCar().installed;
     player.place(race_->world(),garage.stall(),garage.outward);
     race_->racers.front().progress.relocate(race_->track,player.state.position);
+    prepareDrivingView(*race_,weather_.sample(),lightsOn_,
+        menu_.careerMode?std::optional(career_.character()):std::nullopt);
     reverseHold_=0.f;
     reverseRequiresRelease_=false;
     resetNotice_=fuelNoticeTime_=0.f;
@@ -196,6 +198,7 @@ void Game::startCareerWorld(std::optional<std::pair<V3,V3>> spawn,std::optional<
     auto next=prepareOpenWorldRace(profile.active(),profile.car().tune,launch);
     next->keepPlayerCondition();
     profile.car().install(next->racers.front().vehicle);
+    prepareDrivingView(*next,weather_.sample(),lightsOn_,profile.character());
     if (pending) career_=std::move(*pending);
     menu_.model=career_.active();
     menu_.tune=career_.car().tune;

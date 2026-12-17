@@ -42,6 +42,8 @@ void Game::startNewCareer() {
     auto next=prepareOpenWorldRace(starter.active(),starter.car().tune,launch);
     next->keepPlayerCondition();
     starter.car().install(next->racers.front().vehicle);
+    WorldWeather firstMorning(std::random_device{}(),6.+34./60.);
+    prepareDrivingView(*next,firstMorning.sample(),lightsOn_,character);
 
     try { archiveCareer(); }
     catch (const std::exception& error) {
@@ -55,7 +57,7 @@ void Game::startNewCareer() {
     careerPosition_=launch;
     careerTrip_=careerSaveTime_=0.f;
     careerSaveReady_=true;
-    weather_=WorldWeather(std::random_device{}(),6.+34./60.);
+    weather_=std::move(firstMorning);
     navigation_.clear();
     menu_.careerMode=true;
     menu_.driveInGarage=false;
@@ -65,7 +67,6 @@ void Game::startNewCareer() {
     menu_.model=career_.active();
     menu_.tune=career_.car().tune;
     race_=std::move(next);
-    scene_.prepareCareerDriver(character);
     beginDriving(layout_.district(launch.first),menu_.model,menu_.tune);
     saveCareer();
     saveSession(false);
