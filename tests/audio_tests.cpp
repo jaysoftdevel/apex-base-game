@@ -808,6 +808,43 @@ void w16AndSupercharger() {
     require(rms(hear(mixer))<.001f,"Removing the kit left compressor and bypass audio playing");
 }
 
+void roadsideAcoustics() {
+    const auto engine=[](float obstruction) {
+        VehicleAudioAssets assets;
+        assets.engines.resize(1u);
+        assets.engines.front().layers.push_back({tone(4800u,440u),2800.f});
+        VehicleAudio mixer(std::move(assets));
+        VehicleAudioPhysics car;
+        car.rpm=2800.f;
+        car.idleRpm=800.f;
+        car.load=car.throttle=car.engineGain=1.f;
+        car.position={3,0,12};
+        car.occlusion=obstruction;
+        mixer.updateVehicleAudio(1.f/60.f,{.vehicles=std::span(&car,1),.generation=1});
+        hear(mixer,rate/5u);
+        return rms(hear(mixer));
+    };
+    const float open=engine(0.f),blocked=engine(1.f);
+    require(open>.025f && blocked>open*.12f && blocked<open*.46f,
+        "A static obstruction did not muffle the engine or instead gated it completely");
+    const auto tail=[](float enclosure) {
+        VehicleAudioAssets assets;
+        assets.effects[unsigned(VehicleEffect::Light)]=constant(600u,16000);
+        VehicleAudio mixer(std::move(assets));
+        VehicleAudioFrame frame{.generation=1,.enclosure=enclosure};
+        mixer.updateVehicleAudio(1.f/60.f,frame);
+        hear(mixer,rate/2u);
+        const ImpactAudioPhysics pulse{{8,0,0},950.f};
+        frame.impacts=std::span(&pulse,1);
+        mixer.updateVehicleAudio(1.f/60.f,frame);
+        const auto reflection=hear(mixer,rate/8u);
+        // The dry impulse lasts at most 14 ms. Capture the late reflections.
+        return rms(std::span(reflection).subspan(2u*rate/50u),1u);
+    };
+    require(tail(0.f)<.00001f && tail(.90f)>.001f,
+        "The acoustic reflections did not follow the enclosing geometry");
+}
+
 void trafficHorns() {
     const auto play=[](HornAudioPhysics horn,bool cabin=false) {
         VehicleAudio mixer(VehicleAudioAssets{});
@@ -871,6 +908,7 @@ int main() {
         w16AndSupercharger();
         trafficHorns();
         playerHorns();
+        roadsideAcoustics();
         physicsContacts();
         std::cout<<"PCM playback, atomic transfer, adaptive vehicle audio and Jolt contact motion passed\n";
         return 0;

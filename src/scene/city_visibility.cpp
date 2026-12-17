@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <frontier/detail/light_bounds.hpp>
+#include <frontier/detail/reflection_extent.hpp>
 #include <limits>
 
 namespace relay {
@@ -336,7 +337,7 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
             const auto& node=city_->visibility[index];
             const auto arrival=forecastArrival(path,node.center,node.halfExtent,corridor,lead);
             if (!arrival || (forecast.meshCount==forecast.meshes.size() &&
-                *arrival>forecast.meshes.back().arrival)) return;
+                *arrival>forecast.meshes.back().rank)) return;
             if (node.left) {
                 self(self,node.left);
                 self(self,node.right);
@@ -355,16 +356,16 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
                 if (!structure && !terrain && !architecture) continue;
                 const auto first=forecastArrival(path,part.center,part.halfExtent,corridor,lead);
                 if (!first) continue;
-                const float kindPenalty=part.roadMarking?0.f:structure?14.f:34.f;
+                const float kindPenalty=structure?0.f:part.roadMarking?24.f:69.f;
                 const float cost=*first+rf::flatDistance(car,part.center)*.20f+kindPenalty;
                 const auto where=std::upper_bound(forecast.meshes.begin(),
                     forecast.meshes.begin()+forecast.meshCount,cost,
-                    [](float value,const RoadReadAhead::MeshRequest& request) { return value<request.arrival; });
+                    [](float value,const RoadReadAhead::MeshRequest& request) { return value<request.rank; });
                 if (where==forecast.meshes.end()) continue;
                 if (forecast.meshCount<forecast.meshes.size()) ++forecast.meshCount;
                 std::move_backward(where,forecast.meshes.begin()+forecast.meshCount-1u,
                                    forecast.meshes.begin()+forecast.meshCount);
-                *where={i,cost};
+                *where={i,*first,cost};
             }
         };
         for (const auto root:city_->visibilityRoots) visit(visit,root);
@@ -380,7 +381,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const V3 eye=camera.position;
     const ViewBounds view(camera,aspect_);
     const int fullEdge=gfx::textureEdgeLimit(settings.textureQuality);
-    const float screenScale=textureDetailScale(camera.fovDegrees,int(float(viewportHeight_)*settings.renderScale));
+    // DX12 can cap the size of its attachments while retaining the display
+    // resolution and requested scale. Use the same extent as the raster pass.
+    const unsigned renderHeight=caps.nativeDirect3D12?
+        gfx::detail::direct3DSceneExtent(unsigned(viewportWidth_),unsigned(viewportHeight_),settings.renderScale,
+            unsigned(caps.maxTextureSize),settings.reflections!=gfx::Quality::Off && !settings.wireframe).second:
+        std::max(1u,unsigned(float(viewportHeight_)*settings.renderScale+.5f));
+    const float screenScale=textureDetailScale(camera.fovDegrees,int(renderHeight));
     const auto facadeEdge=[&](float metres) { return buildingTextureEdge(metres,fullEdge,screenScale); };
     const auto emissionMip=[&](float metres,int edge) { return windowTextureEdge(metres,edge,screenScale); };
     const auto textureFrame=++worldTextureFrame_;
@@ -530,7 +537,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 (needsMip(tile.colorTextures,desiredEdge) ||
                  (outdoor->fixtures>.01f && needsMip(tile.emissionTextures,emissionMip(cpuDistance,desiredEdge))) ||
                  (options_.materialDetail>=2u && cpuDistance<detailDistance &&
-                  needsMip(tile.surfaceTextures,desiredEdge)));
+                  needsMip(tile.surfaceTextures,facadeSurfaceEdge(cpuDistance,desiredEdge,screenScale))));
             if (texturesAhead) queueTile(approachingMaterials,materialCount,{&tile,uploadDistance,cpuDistance,rank});
             // Resident groups and textures have independent queues. A tile
             // outside the render range can already have every mesh it needs.
@@ -563,17 +570,26 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                         emissionMip(item.prepareDistance,refinement));
             if (options_.materialDetail>=2u && item.prepareDistance<detailDistance)
                 for (const auto surface:item.tile->surfaceTextures)
-                    prefetchTexture(surface,item.uploadDistance<detailDistance?upload:std::min(upload,256),
-                        rank+20.f,surfaceTextures,refinement);
+                prefetchTexture(surface,facadeSurfaceEdge(item.uploadDistance,
+                        item.uploadDistance<detailDistance?upload:std::min(upload,256),screenScale),
+                        rank+20.f,surfaceTextures,facadeSurfaceEdge(item.prepareDistance,refinement,screenScale));
         }
         cityStreamingStats_.buildingLookAheadMeshes=missingMeshes;
         unsigned roadMeshes=0,roadTextures=12;
         const unsigned roadMeshBudget=std::clamp(8u+unsigned(speed*.16f),8u,18u);
+        unsigned retained=0;
+        const float retentionReach=std::clamp(96.f+speed*2.7f,96.f,370.f);
         for (const auto& item:std::span(roadReadAhead_.meshes).first(roadReadAhead_.meshCount)) {
             const auto& part=world.batches[item.batch];
             if (part.terrainFallbackTile && world.fineTerrainTiles[part.terrainFallbackTile-1u]) continue;
-            const float rank=52.f+item.arrival;
-            if (roadMeshes<roadMeshBudget && !renderer_.requestMesh(part.mesh,rank)) ++roadMeshes;
+            const float rank=52.f+item.rank;
+            const bool routeStructure=structuralLayer(part.layer) && !part.coarse.value;
+            // Resident structures get a small independent retention budget.
+            // New uploads cannot exhaust it on a fast approach to a flyover.
+            if (routeStructure && item.arrival<retentionReach && retained<8u && renderer_.meshResident(part.mesh)) {
+                renderer_.requestMesh(part.mesh,rank);
+                ++retained;
+            } else if (roadMeshes<roadMeshBudget && !renderer_.requestMesh(part.mesh,rank)) ++roadMeshes;
             const int edge=item.arrival<std::clamp(speed*1.55f+25.f,64.f,150.f)?512:256;
             const int asphaltEdge=part.reflection==ReflectiveSurface::Asphalt && item.arrival<uploadLead?
                 (richMaterials?fullEdge:1024):edge;
@@ -582,8 +598,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 prefetchTexture(part.material.normalTexture,asphaltEdge,rank+4.f,roadTextures);
                 prefetchTexture(part.material.ormTexture,std::min(asphaltEdge,512),rank+6.f,roadTextures);
             }
-            if (roadMeshes==roadMeshBudget && !roadTextures) break;
+            if (roadMeshes==roadMeshBudget && !roadTextures && retained==8u) break;
         }
+        cityStreamingStats_.routeStructuresRetained=retained;
     }
     const auto* race=outdoor?outdoor->race:nullptr;
     const auto broken=[&](unsigned appearance) {
@@ -1007,8 +1024,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const float materialFade=finishRange>0.f?1.f-smooth(finishRange*(buildingSurface?.57f:.84f),finishRange,finishDistance):0.f;
         const bool detailedMaterial=materialFade>0.f;
         const int colorEdge=inView?textureEdge:std::min(textureEdge,256);
-        const int surfaceEdge=inView?(buildingSurface && surfaceDistance>40.f*screenScale?
-            std::max(128,textureEdge/2):textureEdge):std::min(textureEdge,128);
+        const int surfaceEdge=inView?(buildingSurface?facadeSurfaceEdge(surfaceDistance,textureEdge,screenScale):
+            textureEdge):std::min(textureEdge,128);
         const auto& source=batch.material;
         if (outdoor && inView && batch.reflection==ReflectiveSurface::Asphalt && distance<240.f) {
             // These maps are shared across the road network. Warm the single

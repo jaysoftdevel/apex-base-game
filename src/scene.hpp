@@ -38,7 +38,7 @@ public:
     struct CityStreamingStats {
         unsigned visibleTextureRequests{}, visibleMipsPending{}, lookAheadTextureRequests{};
         unsigned buildingTilesDetailed{}, buildingTilesWaiting{}, buildingLookAheadMeshes{};
-        unsigned visibleStructuresPending{};
+        unsigned visibleStructuresPending{}, routeStructuresRetained{};
         float horizonMetres{}, predictionMetres{};
     };
     const CityStreamingStats& cityStreamingStats() const { return cityStreamingStats_; }
@@ -63,7 +63,8 @@ public:
     void setGraphics(const GraphicsOptions& options) { options_=options; }
     void setViewport(int width,int height) {
         viewportHeight_=std::max(1,height);
-        aspect_=float(std::max(1,width))/float(viewportHeight_);
+        viewportWidth_=std::max(1,width);
+        aspect_=float(viewportWidth_)/float(viewportHeight_);
     }
     unsigned navigationMarks() const { return drawnNavigation_?navigationArrowCount_:0u; }
 
@@ -123,7 +124,7 @@ private:
     bool trafficPrepared_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);
     float aspect_=16.f/9.f;
-    int viewportHeight_=1080;
+    int viewportWidth_=1920,viewportHeight_=1080;
     std::unique_ptr<CityBuild> cityBuild_;
     WorldArt* city_{};
     V3 cityStreamEye_{},cityStreamAhead_{};
@@ -176,7 +177,7 @@ private:
     } cityTextureScan_;
     struct RoadReadAhead {
         static constexpr std::size_t sampleCount=25;
-        struct MeshRequest { unsigned batch; float arrival; };
+        struct MeshRequest { unsigned batch; float arrival,rank; };
         std::array<V3,sampleCount> points{};
         std::array<MeshRequest,48> meshes{};
         std::vector<float> buildingArrival;

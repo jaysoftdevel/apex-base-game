@@ -14,7 +14,15 @@ void Game::captureWorkshop(const std::filesystem::path& out) {
         renderer_.validateFrame();
         renderer_.screenshot(out/(std::string(name)+".ppm"));
     };
-    show(Screen::Garage);
+    const auto previous=menu_;
+    show(Screen::Title);
+    capture("main-hub");
+    Input select;
+    select.ui.x=81.f;
+    select.ui.y=376.f;
+    select.ui.click=true;
+    render(dt,select,false);
+    if (screen_!=Screen::Garage) throw std::runtime_error("The main hub did not open the garage tile");
     capture("daybreak-20-garage");
     Input turn;
     turn.orbit={350.f,36.f,true};
@@ -27,16 +35,45 @@ void Game::captureWorkshop(const std::filesystem::path& out) {
     if (bodyPartsForCar()!=installed) throw std::runtime_error("Paint preview changed the installed finish");
     goBack();
     act({GarageTuning});
-    capture("daybreak-20-performance-tuning");
+    turn.orbit.horizontal=-turn.orbit.horizontal;
+    turn.orbit.vertical=-turn.orbit.vertical;
+    capture("daybreak-20-performance-tuning",turn);
     goBack();
     const auto high=graphics(GraphicsPreset::High);
     renderer_.setSettings(high.renderer);
     scene_.setGraphics(high);
     enterDealer(Facility::MotorExchange);
     capture("dealer-motor-exchange");
-    show(Screen::Garage);
+    menu_=previous;
     setGraphics();
+    menu_.careerMode=true;
+    menu_.model=career_.active();
+    menu_.tune=career_.car().tune;
+    show(Screen::Career);
+    capture("career-hub");
+    menu_=previous;
+    show(Screen::Garage);
+    unsigned sites=0;
+    for (const auto& site:cityLayout().garages()) {
+        if (site.workshopBranch()==WorkshopBranch::Count) continue;
+        const auto room=site.kind==Facility::Tuning?WorkshopRoom::Performance:
+            site.kind==Facility::BodyWorks?WorkshopRoom::Paint:WorkshopRoom::Repair;
+        scene_.cameraCut();
+        const auto camera=scene_.garage(0.f,false,true,{},dt,{},0.f,productionCar,
+            std::nullopt,room,false,nullptr,&site);
+        const auto bounds=workshopCameraBounds(site);
+        if (camera.position.x<bounds.minimum.x-.001f || camera.position.x>bounds.maximum.x+.001f ||
+            camera.position.z<bounds.minimum.z-.001f || camera.position.z>bounds.maximum.z+.001f)
+            throw std::runtime_error("A workshop camera went through the end or side walls");
+        renderer_.end();
+        renderer_.check();
+        renderer_.validateFrame();
+        renderer_.screenshot(out/("workshop-"+std::to_string(unsigned(site.workshopBranch()))+".ppm"));
+        ++sites;
+    }
+    if (sites!=unsigned(WorkshopBranch::Count)) throw std::runtime_error("A city workshop was omitted from capture");
     std::cout<<"Daybreak 20 garage, paint studio, tuning and showroom verified\n";
+    std::cout<<sites<<" city workshops plus main and career hubs captured\n";
 }
 
 void Game::captureCar(const std::filesystem::path& out,CarClass model) {

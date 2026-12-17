@@ -7,6 +7,8 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <jsd/engine.hpp>
+#include <locale>
 #include <stdexcept>
 #include <vector>
 
@@ -103,6 +105,7 @@ void positionPlayer(Race& race,const Route& route,float metres,float speed) {
 void Game::captureRouteProfile(const std::filesystem::path& out) {
     if (platform_.window && !platform_.setVSync(false))
         throw std::runtime_error("Could not disable VSync for the route profile");
+    const unsigned renderWidth=unsigned(platform_.width),renderHeight=unsigned(platform_.height);
     const auto driver=platform_.graphicsDriver();
     const auto preset=driver.isSoftware()?GraphicsPreset::Minimal:GraphicsPreset::High;
     auto options=graphics(preset,menu_.graphicsTier);
@@ -118,20 +121,44 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     scene_.prepare({},routes.front().at(0.f));
 
     PerformanceTrace trace(platform_,out);
+    {
+        std::ofstream metadata(trace.directory()/"route-profile.txt");
+        metadata.exceptions(std::ios::failbit|std::ios::badbit);
+        metadata.imbue(std::locale::classic());
+        metadata<<"route_recipe=2\n"
+            <<"game_version=" APEX_RELAY_VERSION "\n"
+            <<"engine_version="<<jsd_game_engine_version()<<'\n'
+            <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'
+            <<"adapter="<<driver.renderer<<'\n'
+            <<"driver="<<driver.version<<'\n'
+            <<"presentation="<<(platform_.window?"windowed":"offscreen")<<'\n'
+            <<"width="<<renderWidth<<'\n'
+            <<"height="<<renderHeight<<'\n'
+            <<"preset="<<presetName(preset)<<'\n'
+            <<"fov="<<options.fieldOfView<<'\n'
+            <<"frames_per_scenario="<<measuredFrames<<'\n'
+            <<"warmup_frames="<<warmupFrames<<'\n'
+            <<"physics_hz=120\n"
+            <<"physics_steps="<<physicsSteps<<'\n';
+        metadata.close();
+    }
     std::ofstream details(trace.directory()/"routes.txt");
     details.exceptions(std::ios::failbit|std::ios::badbit);
     std::ofstream streaming(trace.directory()/"streaming.csv");
     streaming.exceptions(std::ios::failbit|std::ios::badbit);
+    details.imbue(std::locale::classic());
+    streaming.imbue(std::locale::classic());
     streaming<<"scenario,frame,horizon_m,prediction_m,city_clusters_pending,visible_textures,visible_mips_pending,"
         "look_ahead_textures,look_ahead_upload_bytes,visible_upload_queue,look_ahead_upload_queue,"
         "oldest_texture_request_frames,building_tiles_detailed,building_tiles_waiting,building_look_ahead_meshes,"
         "prepared_texture_ram_bytes,prepared_texture_jobs_pending,prepared_texture_upload_bytes,visible_structures_pending,"
-        "visible_structures_missing_after_upload\n";
+        "visible_structures_missing_after_upload,route_sample,route_metres,route_structures_retained\n";
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
         <<platform_.width<<" x "<<platform_.height<<" fixed at 100% internal scale, VSync off.\n"
         <<warmupFrames<<" warm-up frames and "<<measuredFrames<<" measured frames per condition. "
         <<physicsSteps<<" simulation steps per frame at 120 Hz.\n"
-        <<"The player follows fixed lane positions over the named roads. Traffic, physics and effects run normally.\n";
+        <<"The player follows fixed lane positions over the named roads. Traffic, physics and effects run normally.\n"
+        <<"City uploads are scheduled between rendering and presentation, as in gameplay.\n";
     if (driver.isSoftware()) details<<"Software rendering. GPU timings describe the software driver.\n";
     else if (driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11)
         details<<"Direct lighting is included in the opaque geometry GPU pass.\n";
@@ -170,10 +197,10 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                 scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,frameSeconds);
                 const auto beforeRender=Clock::now();
                 renderer_.end();
-                const auto beforePresent=Clock::now();
-                platform_.present();
                 const auto beforeStream=Clock::now();
                 scene_.streamCity(frameSeconds);
+                const auto beforePresent=Clock::now();
+                platform_.present();
                 const auto finished=Clock::now();
                 measurement.finish();
                 const auto& stats=renderer_.statistics();
@@ -181,13 +208,13 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                     trace.collectGpu(stats);
                     continue;
                 }
-                if (stats.renderWidth!=unsigned(platform_.width) || stats.renderHeight!=unsigned(platform_.height))
+                if (stats.renderWidth!=renderWidth || stats.renderHeight!=renderHeight)
                     throw std::runtime_error("The route profile requires a fixed internal resolution");
                 phases.simulationMs=Milliseconds(beforeScene-started).count();
                 phases.sceneMs=Milliseconds(beforeRender-beforeScene).count();
-                phases.presentMs=Milliseconds(beforeStream-beforePresent).count();
-                phases.cityMs=Milliseconds(finished-beforeStream).count();
-                phases.renderMs=Milliseconds(beforeStream-beforeScene).count();
+                phases.presentMs=Milliseconds(finished-beforePresent).count();
+                phases.cityMs=Milliseconds(beforePresent-beforeStream).count();
+                phases.renderMs=Milliseconds(beforeStream-beforeScene).count()+phases.presentMs;
                 phases.frameMs=Milliseconds(finished-started).count();
                 trace.record(phases,stats,actor.racers.front().vehicle.speed,false,scenario);
                 const auto& world=scene_.cityStreamingStats();
@@ -199,7 +226,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                     <<','<<world.buildingTilesWaiting<<','<<world.buildingLookAheadMeshes
                     <<','<<stats.texturePreparedRamBytes<<','<<stats.texturePreparedPending
                     <<','<<stats.texturePreparedUploadBytes<<','<<world.visibleStructuresPending
-                    <<','<<scene_.missingProfiledCityMeshes()<<'\n';
+                    <<','<<scene_.missingProfiledCityMeshes()<<','<<sample<<','<<metres
+                    <<','<<world.routeStructuresRetained<<'\n';
             }
         }
     }

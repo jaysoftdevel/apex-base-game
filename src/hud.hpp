@@ -168,6 +168,12 @@ private:
     };
     struct Button { std::string name,value; bool adjust{}, enabled=true; };
     struct Rect { float x,y,w,h; };
+    struct HubAction {
+        int row;
+        Rect bounds;
+        std::string_view title, detail{};
+        bool enabled=true, primary=false, adjust=false;
+    };
     void label(std::string_view text,float x,float y,float size,Color color,Face face=Regular);
     void mono(std::string_view text,float x,float y,float size,Color color);
     void right(std::string_view text,float x,float y,float size,Color color,Face face=Regular);
@@ -189,6 +195,9 @@ private:
     void standings(const Championship&,float x,float y,float width);
     void recordSummary(Rect,const EventLeaderboard*,const RecordedRun* result=nullptr);
     Choice titleMenu(const MenuState&,const UiInput&,int& focus);
+    Choice hubActions(std::span<const HubAction>,const UiInput&,int& focus);
+    void hubBackdrop();
+    void hubFooter(std::string_view);
     void footer(std::string_view);
     gfx::Renderer& renderer_;
     std::array<Font,3> fonts_{};

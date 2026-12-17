@@ -146,6 +146,7 @@ struct FrameRow {
     std::size_t residentMeshBytes{},residentTextureBytes{};
     double uploadCpuMs{},uploadFenceMs{};
     unsigned localLights{},lightReferences{},shadowUpdates{};
+    unsigned sceneDraws{},culledDraws{},indirectDraws{},gpuDrivenInstances{},lightClusters{};
     std::string scenario;
     float speed{};
     bool vsync{};
@@ -166,6 +167,7 @@ std::string_view signal(const FrameRow& row,bool software) {
     const bool vramPressure=row.gpuBudgetBytes && row.gpuUsageBytes>=row.gpuBudgetBytes;
     if (ramPressure || vramPressure) return "memory pressure signal";
     if (row.gpu && row.gpu->total>=wall*.68) return software?"software renderer work":"GPU work";
+    if (row.uploadFenceMs>=wall*.25) return "upload fence wait";
     if (row.queueWaitMs>=wall*.42) return "GPU queue wait";
     if (row.meshCpuMs>=wall*.25) return "mesh streaming CPU work";
     if (phases.mainCpuMs && *phases.mainCpuMs>=wall*.58) return "main-thread CPU work";
@@ -241,8 +243,10 @@ struct PerformanceTrace::State {
               "renderer_preparation_ms,mesh_stream_cpu_ms,gpu_transparent_mesh_ms,gpu_particles_ms,output_width,output_height,"
               "particle_sprites,light_sprites,signal,scenario,resource_stream_cpu_ms,upload_fence_wait_ms,"
               "gpu_base_lighting_ms,gpu_indirect_ms,gpu_probe_ms,mesh_resident_mib,texture_resident_mib,"
-              "local_lights,light_cluster_references,local_shadow_updates\n";
-        const bool direct3d=driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11;
+              "local_lights,light_cluster_references,local_shadow_updates,scene_draws,culled_draws,indirect_draws,"
+              "gpu_driven_instances,light_clusters\n";
+        const bool dx11=driver.path==rf::GraphicsPath::Direct3D11;
+        const bool dx12=driver.path==rf::GraphicsPath::Direct3D12;
         std::vector<double> times;
         times.reserve(rows.size());
         std::map<std::string,std::vector<double>> scenarios;
@@ -251,10 +255,14 @@ struct PerformanceTrace::State {
             const auto& p=row.phases;
             frames<<row.atMs<<','<<row.frame<<','<<frameTime(row)<<','<<p.frameMs;
             field(frames,p.mainCpuMs);
-            frames<<','<<p.simulationMs<<','<<p.renderMs<<','<<p.presentMs<<','<<p.cityMs<<','<<row.queueWaitMs;
-            if (row.gpu) frames<<','<<row.gpu->total<<','<<row.gpu->upload<<','<<row.gpu->geometry<<','
-                <<row.gpu->shadow<<','<<row.gpu->fog<<','<<row.gpu->reflection<<','<<row.gpu->transparency<<','<<row.gpu->post;
-            else frames<<",,,,,,,,";
+            frames<<','<<p.simulationMs<<','<<p.renderMs<<','<<p.presentMs<<','<<p.cityMs;
+            field(frames,dx12?std::optional(row.queueWaitMs):std::nullopt);
+            if (row.gpu) {
+                frames<<','<<row.gpu->total<<','<<row.gpu->upload<<','<<row.gpu->geometry<<','<<row.gpu->shadow;
+                field(frames,dx11?std::nullopt:std::optional(row.gpu->fog));
+                field(frames,dx11?std::nullopt:std::optional(row.gpu->reflection));
+                frames<<','<<row.gpu->transparency<<','<<row.gpu->post;
+            } else frames<<",,,,,,,,";
             frames<<','<<p.assets.milliseconds<<','<<p.assets.bytes<<','<<p.assets.reads;
             field(frames,row.hardware.process.workingSetMiB);
             field(frames,row.hardware.system.ramUsedMiB);
@@ -273,17 +281,18 @@ struct PerformanceTrace::State {
             frames<<','<<row.width<<','<<row.height<<','<<row.draws<<','<<row.triangles<<','<<row.meshBytes<<','
                 <<row.mipBytes<<','<<row.pendingMeshes<<','<<row.speed*3.6f<<','<<row.vsync<<','
                 <<p.sceneMs<<','<<row.rendererMs<<','<<row.prepareMs;
-            field(frames,direct3d?std::optional(row.meshCpuMs):std::nullopt);
-            field(frames,direct3d && row.gpu?std::optional(std::max(0.,row.gpu->transparency-row.gpu->particles)):std::nullopt);
-            field(frames,direct3d && row.gpu?std::optional(row.gpu->particles):std::nullopt);
+            field(frames,dx12?std::optional(row.meshCpuMs):std::nullopt);
+            field(frames,dx12 && row.gpu?std::optional(std::max(0.,row.gpu->transparency-row.gpu->particles)):std::nullopt);
+            field(frames,dx12 && row.gpu?std::optional(row.gpu->particles):std::nullopt);
             frames<<','<<row.outputWidth<<','<<row.outputHeight<<','<<row.particles<<','<<row.lights<<','<<signal(row,driver.isSoftware())
                 <<','<<row.scenario<<','<<row.uploadCpuMs;
-            field(frames,direct3d?std::optional(row.uploadFenceMs):std::nullopt);
+            field(frames,dx12?std::optional(row.uploadFenceMs):std::nullopt);
             field(frames,row.gpu && row.gpu->base>0.?std::optional(row.gpu->base):std::nullopt);
             field(frames,row.gpu && row.gpu->indirect>0.?std::optional(row.gpu->indirect):std::nullopt);
             field(frames,row.gpu && row.gpu->probe>0.?std::optional(row.gpu->probe):std::nullopt);
             frames<<','<<double(row.residentMeshBytes)/mib<<','<<double(row.residentTextureBytes)/mib<<','<<row.localLights
-                <<','<<row.lightReferences<<','<<row.shadowUpdates<<'\n';
+                <<','<<row.lightReferences<<','<<row.shadowUpdates<<','<<row.sceneDraws<<','<<row.culledDraws
+                <<','<<row.indirectDraws<<','<<row.gpuDrivenInstances<<','<<row.lightClusters<<'\n';
             times.push_back(frameTime(row));
             if (!row.scenario.empty()) scenarios[row.scenario].push_back(frameTime(row));
         }
@@ -381,6 +390,11 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.localLights=graphics.localLights;
     row.lightReferences=graphics.lightTileReferences;
     row.shadowUpdates=graphics.localShadowUpdates;
+    row.sceneDraws=graphics.sceneDraws;
+    row.culledDraws=graphics.culledDraws;
+    row.indirectDraws=graphics.indirectDraws;
+    row.gpuDrivenInstances=graphics.gpuDrivenInstances;
+    row.lightClusters=graphics.lightClusters;
     row.speed=speed;
     row.vsync=vsync;
     row.scenario=scenario;

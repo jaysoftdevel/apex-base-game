@@ -31,6 +31,8 @@ public:
     RadioInfo nextRadioStation();
 private:
     static void callback(void*,unsigned char*,int) noexcept;
+    void sampleAcoustics(const jsd::PhysicsWorld&,V3 listener,std::span<const jsd::Body>,
+        std::span<VehicleAudioPhysics>,float dt);
     std::unique_ptr<VehicleAudio> mixer_;
     std::unique_ptr<MusicPlayer> music_;
     jsd::audio::StereoPeakLimiter outputLimiter_;
@@ -45,6 +47,10 @@ private:
     std::array<jsd::ContactMotion,24> pending_{};
     std::size_t pendingCount_{};
     std::array<std::uint64_t,vehicleAudioCars> trafficSources_{};
+    struct Obstruction { jsd::Body source; float amount{}; };
+    std::array<Obstruction,vehicleAudioCars> obstructions_{};
+    unsigned nextAcousticSource_{};
+    float enclosure_{},roomProbeDelay_{};
     std::array<HornAudioPhysics,8> pendingHorns_{};
     std::size_t pendingHornCount_{};
     std::array<RoadsideImpact,16> pendingRoadside_{};

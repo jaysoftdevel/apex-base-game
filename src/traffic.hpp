@@ -31,10 +31,12 @@ private:
     unsigned lane{},next{};
     unsigned hornSequence{};
     float station{},wait{},targetSpeed{},hornCooldown{},recovering{},laneError{};
+    float stuckSeconds{},progressMark{},laneChangeSeconds{};
     float playerWait{},playerHornTime{};
     float indicatorPhase{};
+    int laneChangeSignal{};
     bool enterNext{},sawCrossing{},hornPending{},impactHorn{};
-    bool blockedByPlayer{},junctionGrant{};
+    bool blockedByPlayer{},junctionGrant{},obstruction{};
 };
 
 struct TrafficHorn {
@@ -61,7 +63,9 @@ public:
     TrafficCar* find(jsd::Body);
     std::vector<TrafficHorn> takeHorns();
 private:
-    void plan(const Vehicle& player,const WeatherFrame&);
+    void plan(jsd::PhysicsWorld&,const Vehicle& player,const WeatherFrame&);
+    bool passObstruction(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player,const WeatherFrame&);
+    bool recoverLane(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player);
     std::vector<TrafficCar> cars_;
     unsigned spawnSerial_{};
     float spawnTime_{},planTime_{};

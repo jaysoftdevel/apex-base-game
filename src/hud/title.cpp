@@ -6,46 +6,133 @@
 namespace relay {
 using namespace hud_detail;
 
-Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& focus) {
-    // Keep the text readable against the live car shot and its changing highlights.
+void Interface::hubBackdrop() {
     if (!titleShade_.value) {
         constexpr unsigned width=256;
         std::array<unsigned char,width*4> rgba{};
         for (unsigned i=0;i<width;++i) {
-            const float fraction=float(i)/float(width-1);
-            rgba[i*4]=3;
-            rgba[i*4+1]=5;
-            rgba[i*4+2]=6;
-            rgba[i*4+3]=static_cast<unsigned char>(std::lround(246.f*std::pow(1.f-fraction,1.54f)));
+            const float edge=rf::clamp((float(i)/float(width-1)-.37f)/.63f);
+            rgba[i*4]=8;
+            rgba[i*4+1]=15;
+            rgba[i*4+2]=20;
+            rgba[i*4+3]=static_cast<unsigned char>(std::lround(250.f*(1.f-edge*edge*(3.f-2.f*edge))));
         }
         titleShade_=renderer_.createTexture(width,1,rgba,false);
     }
-    renderer_.imageRegion(titleShade_,0,0,576,674,{.5f/256.f,0,1.f-.5f/256.f,1});
+    renderer_.imageRegion(titleShade_,0,0,718,674,{.5f/256.f,0,1.f-.5f/256.f,1});
+}
 
-    renderer_.line(55,61,72,37,lime,4.6f);
-    renderer_.line(69,61,86,37,lime,4.6f);
-    renderer_.line(86,61,103,37,{.70f,.80f,.58f,1.f},4.6f);
-    label("APEX",49,66,103,white,Display);
-    label("RELAY",46,152,112,lime,Display);
-    renderer_.rect(53,270,341,1,{.58f,.67f,.59f,.64f});
+void Interface::hubFooter(std::string_view hint) {
+    renderer_.rect(0,674,1280,46,{.025f,.039f,.048f,.97f});
+    renderer_.rect(0,674,1280,1,{.34f,.45f,.48f,.65f});
+    label(hint,43,689,13,muted,Mono);
+    right("SCROLL  ZOOM   RIGHT DRAG  PAN   MIDDLE DRAG  ORBIT",1238,689,12,muted,Mono);
+}
 
-    const std::array<Button,TitleExit+1> rows{{
-        {"Continue","",false,state.canContinue},{"Open world",""},{"Garage",""},
-        {"Settings",""},{"Controls",""},{"Load game","",false,state.hasManualSave},
-        {state.hasCareer?"Career":"New career",""},
-        {"Graphics benchmark","24 PASSES"},{"Exit",""}
+Choice Interface::hubActions(std::span<const HubAction> cards,const UiInput& input,int& focus) {
+    if (cards.empty()) return {};
+    const int count=int(cards.size());
+    focus=std::clamp(focus,0,count-1);
+    if (input.navigate || !cards[unsigned(focus)].enabled) {
+        const int direction=input.navigate<0?-1:1;
+        for (int i=0;i<count;++i) {
+            focus=(focus+direction+count)%count;
+            if (cards[unsigned(focus)].enabled) break;
+        }
+    }
+    if (input.adjust && !cards[unsigned(focus)].adjust) {
+        const auto origin=cards[unsigned(focus)].bounds;
+        float closest=1280.f;
+        for (int i=0;i<count;++i) {
+            const auto& card=cards[unsigned(i)];
+            const auto box=card.bounds;
+            const float travel=(box.x+box.w*.5f-origin.x-origin.w*.5f)*float(input.adjust);
+            if (card.enabled && std::abs(box.y-origin.y)<1.f && travel>1.f && travel<closest) {
+                focus=i;
+                closest=travel;
+            }
+        }
+    }
+    Choice clicked;
+    for (int i=0;i<count;++i) {
+        const auto& card=cards[unsigned(i)];
+        const auto box=card.bounds;
+        if (card.enabled && pointsAt(input,box.x,box.y,box.w,box.h)) {
+            if (input.moved || input.click) focus=i;
+            if (input.click && !card.adjust) clicked={card.row};
+        }
+    }
+    for (int i=0;i<count;++i) {
+        const auto& card=cards[unsigned(i)];
+        const auto [x,y,w,h]=card.bounds;
+        const bool selected=i==focus && card.enabled;
+        const bool featured=card.primary && card.enabled;
+        const Color edge=selected?lime:featured?Color{.55f,.70f,.35f,.86f}:Color{.29f,.42f,.45f,.70f};
+        const Color fill=featured?(selected?Color{.61f,.84f,.30f,1}:Color{.22f,.33f,.21f,1}):
+            selected?Color{.13f,.24f,.25f,.99f}:Color{.069f,.111f,.132f,.93f};
+        renderer_.roundedRect(x,y,w,h,9.f,edge);
+        renderer_.roundedRect(x+1.f,y+1.f,w-2.f,h-2.f,8.f,fill);
+        if (selected && !featured)
+            renderer_.roundedRect(x+5.f,y+9.f,2.5f,h-18.f,1.f,lime);
+        const Color titleColor=featured && selected?Color{.035f,.055f,.043f,1}:card.enabled?white:faint;
+        const Color detailColor=featured && selected?Color{.084f,.13f,.071f,1}:muted;
+        const float baseSize=card.primary?std::min(29.f,h*.40f):card.adjust?19.f:17.f;
+        const float textSpace=w-(card.adjust?122.f:53.f);
+        const float size=std::min(baseSize,textSpace*baseSize/std::max(1.f,measure(card.title,baseSize,Display)));
+        label(card.title,x+17.f,y+(card.detail.empty()?(h-size)*.5f-3.f:11.f),size,titleColor,Display);
+        if (!card.detail.empty()) {
+            const float detailSize=std::min(12.f,textSpace*12.f/std::max(1.f,measure(card.detail,12.f,Mono)));
+            label(card.detail,x+17.f,y+h-22.f,detailSize,detailColor,Mono);
+        }
+        if (card.adjust) {
+            if (settingArrow({x+w-77.f,y+(h-26.f)*.5f,28.f,26.f},input,-1,card.enabled)) clicked={card.row,-1};
+            if (settingArrow({x+w-42.f,y+(h-26.f)*.5f,28.f,26.f},input,1,card.enabled)) clicked={card.row,1};
+        } else if (card.enabled) {
+            const float arrowX=x+w-25.f,arrowY=y+h*.5f;
+            renderer_.line(arrowX-4.f,arrowY-4.f,arrowX,arrowY,selected?titleColor:muted,1.8f);
+            renderer_.line(arrowX,arrowY,arrowX-4.f,arrowY+4.f,selected?titleColor:muted,1.8f);
+        }
+    }
+    if (clicked.row>=0) return clicked;
+    const auto& current=cards[unsigned(focus)];
+    if (current.enabled && input.accept) return {current.row};
+    if (current.enabled && current.adjust && input.adjust) return {current.row,input.adjust};
+    return {};
+}
+
+Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& focus) {
+    hubBackdrop();
+    renderer_.line(49,60,65,41,lime,4.f);
+    renderer_.line(61,60,77,41,lime,4.f);
+    renderer_.line(73,60,89,41,{.64f,.83f,.31f,1},4.f);
+    constexpr float wordmark=68.f;
+    label("APEX",42,78,wordmark,white,Display);
+    label("RELAY",57.f+measure("APEX",wordmark,Display),78,wordmark,lime,Display);
+
+    const std::array<HubAction,TitleExit+1> actions{{
+        {TitleContinue,{43,183,438,78},"Continue",state.canContinue?"Resume your last session":"No autosave",state.canContinue,true},
+        {TitleOpenWorld,{43,275,212,59},"Open world","Free roam",true,!state.canContinue},
+        {TitleCareer,{269,275,212,59},state.hasCareer?"Career":"New career","Progression and events"},
+        {TitleGarage,{43,348,212,57},"Garage","Setup and upgrades"},
+        {TitleLoad,{269,348,212,57},"Load game","Manual save",state.hasManualSave},
+        {TitleSettings,{43,419,212,48},"Settings"},
+        {TitleControls,{269,419,212,48},"Controls"},
+        {TitleBenchmark,{43,481,212,48},"Graphics benchmark"},
+        {TitleExit,{269,481,212,48},"Exit"}
     }};
-
     const auto& car=carSpec(state.model);
-    constexpr Rect plate{931,550,308,90};
-    panel(plate,{.019f,.027f,.032f,.87f},car.color);
-    const auto size=std::min(28.f,28.f*271.f/std::max(1.f,measure(car.name,28.f,Display)));
-    label(car.name,947,560,size,white,Display);
-    renderer_.rect(947,601,276,1,rule);
-    label(car.drivetrain,947,612,11,muted,Mono);
-    if (!state.status.empty()) label(state.status,53,639,13,warning);
-    footer("ENTER  OPEN    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT");
-    return buttons(rows,{51,288,350,31},36.f,input,focus);
+    constexpr Rect plate{933,557,305,85};
+    renderer_.roundedRect(plate.x,plate.y,plate.w,plate.h,10.f,{.039f,.068f,.085f,.93f});
+    renderer_.roundedRect(plate.x+12.f,plate.y+16.f,3.f,plate.h-32.f,1.f,car.color);
+    const float nameSize=std::min(26.f,26.f*251.f/std::max(1.f,measure(car.name,26.f,Display)));
+    label(car.name,plate.x+27.f,plate.y+14.f,nameSize,white,Display);
+    label(car.drivetrain,plate.x+28.f,plate.y+54.f,12.f,muted,Mono);
+    if (!state.status.empty()) {
+        const float size=std::min(15.f,15.f*435.f/std::max(1.f,measure(state.status,15.f,Regular)));
+        label(state.status,44,555,size,warning);
+    }
+    hubFooter("ARROWS  SELECT   ENTER / A  OPEN");
+    return hubActions(actions,input,focus);
 }
 
-}
+} // namespace relay

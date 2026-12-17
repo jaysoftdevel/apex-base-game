@@ -279,4 +279,6 @@ if(BUILD_TESTING)
     add_test(NAME relay-audio COMMAND relay-audio-tests)
     add_test(NAME relay-build-versions COMMAND "${JSD_GUARD_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_versions.py" "${RACE_ENGINE}")
+    add_test(NAME relay-route-profile-comparison COMMAND "${JSD_GUARD_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_route_profiles.py")
 endif()

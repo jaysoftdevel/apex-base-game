@@ -22,8 +22,9 @@ inline float buildingStreetDistanceSquared(V3 eye,const rf::VisibilityBounds& bo
 }
 
 inline float textureDetailScale(float verticalFov,int renderHeight) {
-    // Resolution and optics both change how much material detail a pixel can resolve.
-    const float relativePixels=float(renderHeight)/(1542.f*std::tan(verticalFov*rf::pi/360.f));
+    constexpr float referenceTangent=.70020754f; // tan(70 degrees / 2)
+    const float relativePixels=(float(renderHeight)/1080.f)*referenceTangent/
+        std::tan(std::clamp(verticalFov,1.f,175.f)*rf::pi/360.f);
     return std::clamp(std::sqrt(relativePixels),.66f,1.42f);
 }
 
@@ -38,6 +39,10 @@ inline constexpr int windowTextureEdge(float metres,int edge,float screenScale) 
     const float distance=metres/screenScale;
     const int limit=distance<36.f?edge:distance<118.f?512:distance<270.f?256:128;
     return std::min(edge,limit);
+}
+
+inline constexpr int facadeSurfaceEdge(float metres,int colorEdge,float screenScale) {
+    return metres>40.f*screenScale?std::min(colorEdge,std::max(128,colorEdge/2)):colorEdge;
 }
 
 static_assert(buildingTextureEdge(20.f,4096,1.f)==4096 && buildingTextureEdge(190.f,4096,1.f)==512);

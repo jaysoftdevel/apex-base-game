@@ -589,10 +589,13 @@ void Game::capture(const std::filesystem::path& out) {
         throw std::runtime_error("Glassport is missing storefront, streetside, or beltway signage");
     unsigned panelMaterials=0;
     for (const auto& batch:cityArt.batches) {
-        // Fuel canopy trim shares the LED brightness response and uses emissive geometry.
-        if (!batch.ledDisplay || batch.layer!=SceneryLayer::Advertising) continue;
-        if (!batch.material.albedoTexture.value || !batch.material.emissiveTexture.value || !batch.streamed)
-            throw std::runtime_error("An LED display batch is missing its sign textures or streaming bounds");
+        if (!batch.ledDisplay ||
+            (batch.layer!=SceneryLayer::Advertising && batch.layer!=SceneryLayer::Billboard)) continue;
+        // Backlit lettering and cabinet trim are emissive geometry. The illustrated
+        // displays also need a paired color and emission atlas.
+        if (!batch.material.albedoTexture.value || batch.material.alphaMode==gfx::AlphaMode::Mask) continue;
+        if (!batch.material.emissiveTexture.value || !batch.streamed)
+            throw std::runtime_error("An illustrated LED display is missing its emission atlas or streaming bounds");
         ++panelMaterials;
     }
     if (panelMaterials<32u) throw std::runtime_error("LED panels are missing from the city draw batches");

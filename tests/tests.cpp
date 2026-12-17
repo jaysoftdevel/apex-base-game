@@ -17,6 +17,8 @@
 #include "scene/view_bounds.hpp"
 #include "scene/vehicle_rear_optics.hpp"
 #include "scenery/residential_yards.hpp"
+#include "../apex-world/tests/bridge_seams.hpp"
+#include "../apex-world/tests/workshop_floors.hpp"
 #include "scene/wet_reflections.hpp"
 #include "city_benchmark.hpp"
 #include "city_survey.hpp"
@@ -115,6 +117,13 @@ void sceneryVisibility() {
     OcclusionGrid turned(rf::cameraVisibilityMatrix(eye,{1,0,0},90.f,1.f,.05f,100.f));
     turned.add({{-7,-6,12},{14,0,0},{0,12,0},{0,0,-1}},eye,100.f);
     require(!turned.hides({{24,0,0},{1,1,1}}),"A camera turn left an occluder in the viewport");
+
+    OcclusionGrid diagonal(projection);
+    diagonal.add({{-8,-10,8},{28,0,42},{0,20,0},{.832f,0,-.555f}},eye,100.f);
+    require(diagonal.hides({{-3,0,20},{1,1,1}}) &&
+        !diagonal.hides({{4,0,20},{1,1,1}}) &&
+        !diagonal.hides({{-3,12,20},{1,9,1}}),
+        "A diagonal façade must hide its own rear cells while preserving near-side and exposed geometry");
 
     gfx::Camera camera;
     camera.position={0,2,0};
@@ -1544,6 +1553,26 @@ void tireContactForces() {
     require(tireSlipReference(0.f)>0.f && tireSlipReference(-.01f)==tireSlipReference(.01f) &&
         tireSlidingRetention(.50f,.63f,true)==1.f && tireSlidingRetention(5.f,.63f,true)<.64f,
         "Tire adhesion did not keep a continuous crawl state or shed grip in full sliding");
+    for (float lateral:{-.82f,0.f,.44f,2.4f}) {
+        const TireContact patch{along,across,lateral};
+        for (float speed:{-106.f,-30.f,-.29f,0.f,7.f,52.f,106.f}) {
+            const float inversePeak=1.f/(tireSlipReference(speed)*.13f);
+            for (float free:{-340.f,-20.f,0.f,50.f,340.f})
+                for (float brake:{0.f,50.f,700.f,2700.f}) {
+                    constexpr float radius=.34f,step=.007f;
+                    const float omega=patch.solveRotation(free,speed,radius,inversePeak,step,brake);
+                    const float residual=omega-free+patch.longitudinalForce((omega*radius-speed)*inversePeak)*radius*step;
+                    const float error=omega==0.f?std::max(0.f,std::abs(residual)-brake*step):
+                        std::abs(residual+std::copysign(brake*step,omega));
+                    require(error<.002f,"The implicit wheel update lost its force balance or static brake hold");
+                }
+        }
+    }
+    require(tireAquaplaning(0.f,90.f,.56f,1.f)==0.f &&
+        tireAquaplaning(.006f,7.f,.56f,1.f)==0.f &&
+        tireAquaplaning(.006f,27.f,.56f,.45f)>tireAquaplaning(.006f,27.f,.56f,1.35f)+.05f &&
+        tireAquaplaning(.006f,30.f,.28f,1.f)>tireAquaplaning(.006f,30.f,.56f,1.f),
+        "Hydroplaning lost its speed, load, or tread drainage response");
 }
 float brakingRun(float wetness,float damage) {
     constexpr float dt=1.f/120.f;
@@ -2931,6 +2960,17 @@ void trafficCollisionIntegration() {
         "Two traffic cars did not receive visible impact damage and physical debris");
     require(push>4.f && rf::dot(damagedTarget->state.position-targetStart,heading)>.35f,
         "A traffic impact did not push the struck car in the direction of the collision");
+
+    // Both drivable and disabled wrecks must release the road. Damage and
+    // physical motion are checked before the recovery controller intervenes.
+    const_cast<Vehicle&>(*damagedTarget).fuel=0.f;
+    for (unsigned i=0;i<120u*6u;++i) race.tick(step,{.brake=1.f});
+    require(!driver(targetBody),"A disabled traffic vehicle remained in the roadway");
+    if (const auto* recovered=driver(attackerBody)) {
+        const auto pose=recovered->pose(1.f);
+        require(rf::transformVector(pose,{0,1,0}).y>.56f,
+            "A traffic car stayed overturned after the impact recovery window");
+    }
 }
 void playerReset() {
     constexpr float dt=1.f/120.f;
@@ -4764,6 +4804,8 @@ int main() {
         temporalScaleUnderLoad();
         sceneryVisibility();
         geometry();
+        scenery::test::bridgeSeams();
+        scenery::test::workshopFloors();
         boundaryAndRivals();
         terrainResponses();
         worldConnections();

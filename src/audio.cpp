@@ -214,6 +214,9 @@ void RacingAudio::silence(float volume) {
 void RacingAudio::resetListener() {
     listenerValid_=false;
     listenerVelocity_={};
+    obstructions_={};
+    roomProbeDelay_=enclosure_=0.f;
+    nextAcousticSource_=0u;
 }
 
 void RacingAudio::setListener(V3 position,V3 right,V3 vehicleVelocity,bool cabin,bool trackCameraMotion,float dt) {
@@ -229,6 +232,37 @@ void RacingAudio::setListener(V3 position,V3 right,V3 vehicleVelocity,bool cabin
     cabin_=cabin;
     detached_=trackCameraMotion;
     listenerValid_=true;
+}
+
+void RacingAudio::sampleAcoustics(const jsd::PhysicsWorld& world,V3 listener,std::span<const jsd::Body> bodies,
+        std::span<VehicleAudioPhysics> sources,float dt) {
+    // Sample one direct path per audio update. The mixer interpolates its
+    // gain and cutoff so a pillar or bridge deck never gates the sound.
+    const auto selected=std::size_t(nextAcousticSource_++%sources.size());
+    for (std::size_t i=0;i<sources.size();++i) {
+        auto& cached=obstructions_[i];
+        if (cached.source!=bodies[i]) cached={bodies[i],0.f};
+        auto& source=sources[i];
+        if (i==selected && cached.source!=jsd::Body{}) {
+            const auto displacement=source.position-listener;
+            const auto distance=rf::dot(displacement,displacement);
+            cached.amount=(i!=0 || !cabin_) && distance>4.f && distance<112.f*112.f &&
+                world.occluded(listener,source.position+V3{0,.32f,0},{.ignore=cached.source,.staticOnly=true})?1.f:0.f;
+        }
+        source.occlusion=cached.amount;
+    }
+
+    roomProbeDelay_-=dt;
+    if (roomProbeDelay_>0.f) return;
+    roomProbeDelay_=.075f;
+    const auto side=rf::normalized(V3{right_.x,0.f,right_.z});
+    const auto reflection=[&](V3 direction) {
+        const auto hit=world.rayCast(listener,listener+direction,{.staticOnly=true});
+        return hit?1.f-.65f*rf::clamp(hit->fraction):0.f;
+    };
+    const float roof=reflection({0,11.f,0});
+    const float left=reflection(side*(-10.f)),right=reflection(side*10.f);
+    enclosure_=rf::clamp(.64f*roof+.15f*(left+right)+.20f*std::min(left,right));
 }
 
 void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool honk,
@@ -290,6 +324,7 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
             std::span(sources).subspan(racerCount),std::span(bodies).subspan(racerCount));
         activeSources=std::span(sources);
     }
+    sampleAcoustics(physics.world(),listener,std::span(bodies).first(activeSources.size()),activeSources,interval);
     const auto indexFor=[&](jsd::Body body) {
         return std::size_t(std::ranges::find(bodies,body)-bodies.begin());
     };
@@ -342,7 +377,7 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
     mixer_->updateVehicleAudio(interval,{listener,right_,activeSources,
         std::span(impacts).first(impactCount),weather.rain,wind,volume,generation_,listenerValid_ && cabin_,
         listenerValid_?listenerVelocity_:player.state.velocity,std::span(pendingHorns_).first(pendingHornCount_),
-        horn,activePropSounds});
+        horn,activePropSounds,enclosure_});
     pendingCount_=0;
     pendingHornCount_=pendingRoadsideCount_=0;
 }

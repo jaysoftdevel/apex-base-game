@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.121 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.122 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -143,7 +143,7 @@ set "RACE_BUILD_DIR=%CD%\build\win-msvc-1451"
 build.bat "..\3d-engine" --configuration Release --generator "Visual Studio 18 2026" --toolset "version=14.51"
 ```
 
-Use `apply.bat GAME ENGINE` from the versioned update folder. The installer checks both source versions. Apply, build, and launch are separate commands. After compiling the test targets, `test.bat` runs the Windows regression suite.
+Use `apply.bat GAME` from the versioned update folder. Pass the base checkout with initialized submodules. The updater checks the game and engine versions and applies each affected submodule. After compiling the test targets, `test.bat` runs the Windows regression suite.
 
 Both platforms read the game release from `VERSION` and require the JSD source release in `ENGINE_VERSION`. For a Windows release check, build both configurations with `--build-tests`, then run `test.bat --matrix`.
 
@@ -164,11 +164,14 @@ run.bat --gpu-info
 run.bat --verify-renderer
 run.bat --render-profile "D:\Profiles\Direct3D12" --windowed
 run.bat --route-profile "D:\Profiles\Routes" --size 1920x1080
+py -3 tools\compare_route_profiles.py "D:\Profiles\Before" "D:\Profiles\After" --csv "D:\Profiles\route-comparison.csv"
 ```
 
 `--backend-info` reports the rendering API and feature support. The render profile records frame times and the renderer’s available pass counters.
 
-The route profile fixes the internal resolution at the requested size and disables VSync, interpolation, and dynamic scaling. It uses High on hardware renderers and Minimal on software renderers. Each route and weather condition records 120 measured frames after warm-up. The output folder contains per-frame timing and memory counters, percentiles, and route details.
+The route profile captures dry daylight, dry night, and wet night on each of the same motorway and city routes. It records 120 measured frames per condition at a fixed internal resolution with VSync, interpolation, and dynamic scaling disabled. It uses High on hardware renderers and Minimal on software renderers. Add `--windowed` after the size option to sample desktop presentation.
+
+Capture a baseline and candidate with the same renderer, resolution, and presentation mode. Pass each output directory to `compare_route_profiles.py`. If a directory holds multiple captures, select the specific `ApexRelay-FPS-*` folder. The tool reports P95 and P99 frame time, per-pass GPU time, upload fence waits, queue waits, and RAM and VRAM use for each scenario. Sample counts show the coverage of asynchronous GPU timestamps and hardware counters. Blank values identify unavailable measurements. Use `--allow-mismatch` when comparing configurations such as Direct3D 11 and 12. Each backend can group different work into the same timing category.
 
 Run `test.bat --matrix` after building both configurations with tests to check native graphics startup, rendered frames and the Windows regression suite.
 

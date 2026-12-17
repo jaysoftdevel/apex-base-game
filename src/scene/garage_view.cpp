@@ -1,9 +1,37 @@
 #include "scene.hpp"
 #include "draw_helpers.hpp"
+#include "scenery/workshop_interiors.hpp"
 
 namespace relay {
 
 using namespace scene_detail;
+
+namespace {
+float keepWorkshopCameraClear(V3& eye,V3& target,const WorkshopCameraBounds& room,
+                             WorkshopRoom role,const GarageSite* site) {
+    target.y=std::clamp(target.y,room.minimum.y+.08f,room.maximum.y-.10f);
+    eye.y=std::max(eye.y,room.minimum.y);
+    const auto travel=eye-target;
+    const auto limit=[](float delta,float origin,float lo,float hi) {
+        if (delta>.001f) return (hi-origin)/delta;
+        if (delta<-.001f) return (lo-origin)/delta;
+        return 1.f;
+    };
+    float reach=std::min({1.f,limit(travel.x,target.x,room.minimum.x,room.maximum.x),
+        limit(travel.y,target.y,room.minimum.y,room.maximum.y),
+        limit(travel.z,target.z,room.minimum.z,room.maximum.z)});
+    const V3 padding{.23f,.23f,.23f};
+    const auto bays=scenery::workshopViewBays(role,site);
+    for (const auto& bay:bays.active()) {
+        const auto half=bay.halfExtent();
+        const auto center=bay.center+V3{0,half.y,0};
+        const float hit=rf::rayBox(target,travel,{center-half-padding,center+half+padding});
+        if (hit>0.f && hit<reach) reach=hit;
+    }
+    eye=target+travel*reach;
+    return reach;
+}
+}
 
 void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistance) {
     if (camera.optics) {
@@ -74,15 +102,21 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
                           const BodyStyle& style,float rideOffset,CarClass model,std::optional<Facility> showroom,
                           std::optional<WorkshopRoom> workshop,bool headlights,const Damage* wear,const GarageSite* site) {
     constexpr V3 pivot{0,.74f,0};
+    const auto role=workshop.value_or(WorkshopRoom::Performance);
+    std::optional<WorkshopCameraBounds> bounds;
+    if (site && site->workshopBranch()!=WorkshopBranch::Count) bounds=workshopCameraBounds(*site);
+    else if (!site && !showroom && centered && !title) bounds=workshopCameraBounds(role);
     if (centered && input.dragging) {
         garageYaw_=std::remainder(garageYaw_+input.horizontal*.009f,2.f*rf::pi);
         garagePitch_=std::clamp(garagePitch_+input.vertical*.012f,garageCameraMinimum-2.03f,3.80f);
     }
     const float pan=centered?garageYaw_:title?.12f*std::sin(time*.23f):.22f*std::sin(time*.28f);
+    const float approach=bounds?bounds->approachSide:-1.f;
     const V3 position=showroom?V3{-5.75f,1.86f,4.18f}:
-        centered?V3{-6.8f,2.03f,5.4f}:title?V3{-7.4f,1.57f,4.82f}:V3{-7.46f,2.12f,4.76f};
+        centered?V3{approach*4.38f,2.57f,6.43f}:title?V3{-7.4f,1.57f,4.82f}:V3{-7.46f,2.12f,4.76f};
     V3 eye=rf::rotate(position,pan)+V3{0,centered?garagePitch_:0.f,0};
-    V3 target=showroom?pivot+V3{-.40f,0,.08f}:centered?pivot:title?V3{-.63f,.68f,-1.61f}:V3{-.64f,.70f,-1.43f};
+    V3 target=showroom?pivot+V3{-.40f,0,.08f}:centered?pivot+V3{0,.23f,0}:
+        title?V3{-.63f,.68f,-1.61f}:V3{-.64f,.70f,-1.43f};
     if (title) {
         titleOrbit_.update(input,0.f,dt);
         if (titleOrbit_.amount()>0.f) {
@@ -97,29 +131,13 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
         }
     }
     if (title || centered) (title?titleFraming_:garageFraming_).apply(input,eye,target);
-    if (site && site->workshopBranch()!=WorkshopBranch::Count) {
-        // Keep the entire view ray inside the walls while preserving the pan target.
-        // Shorter two-bay shops permit less pull-back than the large tuning halls.
-        const auto bounds=workshopCameraBounds(*site);
-        target.y=std::clamp(target.y,bounds.minimum.y+.08f,bounds.maximum.y-.10f);
-        eye.y=std::max(eye.y,bounds.minimum.y);
-        const auto travel=eye-target;
-        const auto limit=[](float delta,float origin,float lo,float hi) {
-            if (delta>.001f) return (hi-origin)/delta;
-            if (delta<-.001f) return (lo-origin)/delta;
-            return 1.f;
-        };
-        const float fraction=std::min({1.f,
-            limit(travel.x,target.x,bounds.minimum.x,bounds.maximum.x),
-            limit(travel.y,target.y,bounds.minimum.y,bounds.maximum.y),
-            limit(travel.z,target.z,bounds.minimum.z,bounds.maximum.z)});
-        eye=target+travel*fraction;
-    }
+    const float reach=bounds?keepWorkshopCameraClear(eye,target,*bounds,role,site):1.f;
     eye.y=std::max(eye.y,garageCameraMinimum);
-    gfx::Camera camera{eye,rf::normalized(target-eye),showroom?41.5f:centered?38.5f:title?35.3f:33.8f,.055f,std::nullopt};
+    const float nominal=showroom?41.5f:centered?40.f:title?35.3f:33.8f;
+    const float framing=std::min(69.f,std::atan(std::tan(nominal*rf::pi/360.f)/std::max(.31f,reach))*360.f/rf::pi);
+    gfx::Camera camera{eye,rf::normalized(target-eye),framing,.055f,std::nullopt};
     applyLens(camera,Shot::Garage,dt,rf::dot(pivot-eye,camera.direction));
     WorldArt* room=&garage_;
-    const auto role=workshop.value_or(WorkshopRoom::Performance);
     if (title) {
         if (!showcase_) showcase_=std::make_unique<WorldArt>(buildShowcase(renderer_));
         room=showcase_.get();
@@ -165,6 +183,12 @@ void Scene::preparePreviewRoom(WorkshopRoom role) {
 void Scene::previewGarage(const gfx::Camera& shot,V3 target,float time,float dt,CarClass model,
                           WorkshopRoom role,float headlights) {
     auto camera=shot;
+    const auto reach=keepWorkshopCameraClear(camera.position,target,workshopCameraBounds(role),role,nullptr);
+    if (reach<1.f) {
+        camera.direction=rf::normalized(target-camera.position);
+        camera.fovDegrees=std::min(69.f,std::atan(std::tan(camera.fovDegrees*rf::pi/360.f)/
+            std::max(.31f,reach))*360.f/rf::pi);
+    }
     applyLens(camera,Shot::Garage,dt,rf::dot(target-camera.position,camera.direction));
     preparePreviewRoom(role);
     auto* room=role==WorkshopRoom::Performance?&garage_:workshopRooms_[unsigned(role)].get();

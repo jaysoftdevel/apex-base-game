@@ -182,18 +182,20 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.setSettings(distanceTest);
         gfx::Environment dark;
         dark.sunIntensity=dark.ambientIntensity=dark.fogDensity=0.f;
-        renderer.begin({{}, {0,0,1},56.f,.08f},dark);
         gfx::Material red,green;
         red.emissive={.68f,.002f,.002f,1.f};
-        red.depthBias=2.f;
+        red.depthBias=4.f;
         green.emissive={.002f,.68f,.002f,1.f};
-        renderer.primitive(gfx::Primitive::Box,{{0,0,402.f},{72.f,64.f,.08f},0.f},red);
-        renderer.primitive(gfx::Primitive::Box,{{0,0,400.f},{72.f,64.f,.08f},0.f},green);
-        renderer.end();
-        const auto image=renderer.captureRgba();
-        const auto at=(std::size_t(image.height/2)*image.width+image.width/2)*4u;
-        if (image.rgba[at+1u]<=image.rgba[at]+35)
-            throw std::runtime_error("A depth-biased overlay rendered through a distant occluder");
+        for (const auto& [distance,gap]:{std::pair{400.f,2.f},std::pair{250.f,.09f}}) {
+            renderer.begin({{}, {0,0,1},56.f,.08f},dark);
+            renderer.primitive(gfx::Primitive::Box,{{0,0,distance+gap},{72.f,64.f,.08f},0.f},red);
+            renderer.primitive(gfx::Primitive::Box,{{0,0,distance},{72.f,64.f,.08f},0.f},green);
+            renderer.end();
+            const auto image=renderer.captureRgba();
+            const auto at=(std::size_t(image.height/2)*image.width+image.width/2)*4u;
+            if (image.rgba[at+1u]<=image.rgba[at]+35)
+                throw std::runtime_error("A depth-biased overlay rendered through a distant occluder");
+        }
     }
     for (const auto& [label,settings]:presets) {
         const auto report=renderer.setSettings(settings);

@@ -7,30 +7,51 @@ namespace relay {
 using namespace hud_detail;
 
 Choice Interface::career(const Career& profile,std::string_view status,const UiInput& input,int& focus) {
-    header(careerProfile(profile.character()).name,"Your garage");
-    panel({43,118,490,511},ink,lime);
-    label(carSpec(profile.active()).name,61,139,26,white,Display);
+    hubBackdrop();
+    const auto& driver=careerProfile(profile.character());
     const auto& car=profile.car();
-    label(odometer(car.kilometres,units_),62,184,13,muted,Mono);
-    std::vector<Button> rows{
-        {"Drive in Glassport","",false,!profile.car().disabled()},
-        {"Race events",""},
-        {profile.car().disabled()?"Tow to Harbor Auto Repair":"Route to Harbor Auto Repair",""},
-        {"Main menu",""},
-        {"Current car",std::string(carSpec(profile.active()).name),true,profile.garage().size()>1u},
-        {"Progression tree",""},
-        {"Start new career","ARCHIVES CURRENT"},
-    };
-    if (profile.balanceDue()) {
-        panel({874,119,356,84},ink,warning);
-        label("REPAIR CREDIT DUE",891,135,13,warning,Mono);
-        label(dollars(profile.balanceDue()),890,157,25,white,Display);
-    }
+    const auto& spec=carSpec(profile.active());
     const auto rating=careerCarRating(profile.active(),car.tune,car.body.installed);
-    label("FACTORY CLASS "+std::to_string(rating.stockClass)+"   /   MAX CLASS "+std::to_string(rating.classLimit),62,206,11,lime,Mono);
-    if (!status.empty()) label(status,58,645,14,warning);
-    footer("UP / DOWN  SELECT    ENTER  CONFIRM    ESC  BACK");
-    return buttons(rows,{60,223,456,38},45.f,input,focus);
+    renderer_.rect(44,40,33,3,driver.accent);
+    label("Career garage",42,62,54,white,Display);
+    label(driver.name,46,129,20,driver.accent,Display);
+
+    const auto carDetail=ratingLine(rating)+"  /  "+odometer(car.kilometres,units_);
+    const std::array<HubAction,7> cards{{
+        {0,{43,183,438,79},"Drive in Glassport",car.disabled()?"Vehicle needs service":"Return to free roam",!car.disabled(),true},
+        {1,{43,276,212,59},"Race events","Career race calendar"},
+        {2,{269,276,212,59},car.disabled()?"Tow vehicle":"Service centre","Harbor Auto Repair"},
+        {5,{43,349,212,58},"Progression","Skills and upgrades"},
+        {3,{269,349,212,58},"Main menu"},
+        {6,{43,424,438,48},"Start new career"},
+        {4,{854,548,383,93},spec.name,carDetail,profile.garage().size()>1u,false,true}
+    }};
+
+    constexpr Rect progress{940,49,297,136};
+    renderer_.roundedRect(progress.x,progress.y,progress.w,progress.h,10.f,{.035f,.058f,.071f,.95f});
+    const unsigned level=profile.level();
+    const auto floor=careerExperienceForLevel(level),ceiling=careerExperienceForLevel(level+1u);
+    const float fraction=level==careerMaximumLevel?1.f:
+        rf::clamp(float(profile.experience()-floor)/float(ceiling-floor));
+    label("BALANCE",957,65,11,muted,Mono);
+    label(dollars(profile.funds()),956,82,25,white,Display);
+    right("LEVEL "+std::to_string(level),1219,89,16,driver.accent,Mono);
+    label(std::to_string(profile.experience())+" XP",957,123,12,muted,Mono);
+    right(level==careerMaximumLevel?"MAX LEVEL":std::to_string(ceiling-profile.experience())+" TO NEXT LEVEL",
+        1219,123,11,muted,Mono);
+    renderer_.roundedRect(957,151,262,6,3,{.14f,.22f,.25f,1});
+    if (fraction>0.f) renderer_.roundedRect(957,151,262.f*fraction,6,std::min(3.f,131.f*fraction),driver.accent);
+    if (profile.balanceDue()) {
+        renderer_.roundedRect(940,194,297,34,6,{.096f,.074f,.067f,.91f});
+        label("REPAIR CREDIT DUE",954,204,11,warning,Mono);
+        right(dollars(profile.balanceDue()),1221,202,13,white,Mono);
+    }
+    if (!status.empty()) {
+        const float size=std::min(15.f,15.f*435.f/std::max(1.f,measure(status,15.f,Regular)));
+        label(status,45,502,size,warning);
+    }
+    hubFooter("ARROWS  SELECT   ENTER / A  OPEN   ESC  BACK");
+    return hubActions(cards,input,focus);
 }
 Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,const Career* profile,
         unsigned index,unsigned count,std::string_view status,const UiInput& input,int& focus,const BodyStyle& look) {

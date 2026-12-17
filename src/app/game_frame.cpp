@@ -132,12 +132,12 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     }
     const auto showTune=setupFor(carSpec(model),tune);
     const bool frontView=drivingView() && input.frontView;
-    const bool title=screen_==Screen::Title;
+    const bool hub=screen_==Screen::Title || inventory;
     const auto sceneBegan=timing?Clock::now():Clock::time_point{};
     const auto camera=course?scene_.race(*race_,effects_,view_,step_.alpha(),dt,
             canOrbit()?input.orbit:OrbitInput{},nullptr,frontView,
             race_->freeDrive()?&navigation_:nullptr,menu_.careerMode?std::optional(career_.character()):std::nullopt):
-        scene_.garage(time_,title,garage,garage || title?input.orbit:OrbitInput{},dt,style,showTune.rideOffset,model,
+        scene_.garage(time_,hub,garage && !inventory,garage || hub?input.orbit:OrbitInput{},dt,style,showTune.rideOffset,model,
             dealer?std::optional(showroom_):std::nullopt,workshopRoom,garage && lightsOn_,workshopWear,
             repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr);
     if (timing) timing->sceneMs=std::chrono::duration<double,std::milli>(Clock::now()-sceneBegan).count();

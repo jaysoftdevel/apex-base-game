@@ -260,19 +260,24 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         <<infill<<" new buildings across the metropolitan districts\n";
     {
         std::vector<unsigned> facadeTextures;
+        std::vector<unsigned> visibleFacadeTextures;
         std::vector<unsigned> litRooms,darkRooms;
-        for (const auto& batch:scene_.cityArt().batches) {
+        const auto& art=scene_.cityArt();
+        for (const auto texture:art.facadeAtlases)
+            facadeTextures.push_back(texture.value);
+        for (const auto& batch:art.batches) {
             const auto& material=batch.material;
             if (batch.layer==SceneryLayer::Skyline)
                 require(batch.windowEmission && material.emissiveTexture.value,
                     "A skyline batch is missing its distance-faded window mask");
             if (batch.ledDisplay || batch.lampDiffuser)
                 require(!batch.windowEmission,"A sign or lamp was marked for window light fading");
-            if (batch.facadeAtlas && material.albedoTexture.value && material.emissiveTexture.value) {
-                require(material.normalTexture.value && material.ormTexture.value,
-                    "A building facade is missing its normal or material map");
+            if (batch.facadeAtlas) {
+                require(material.albedoTexture.value && material.normalTexture.value &&
+                    material.ormTexture.value && material.emissiveTexture.value,
+                    "A building facade is missing a material map");
                 require(batch.windowEmission,"A building facade is missing window light fading");
-                facadeTextures.push_back(material.albedoTexture.value);
+                visibleFacadeTextures.push_back(material.albedoTexture.value);
             }
             if (material.interiorDepthMetres>0.f && material.albedoTexture.value) {
                 require(batch.windowEmission==batch.fixture,"Only occupied interior windows should have faded light");
@@ -285,9 +290,11 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         };
         const auto facades=countTextures(facadeTextures);
         const auto occupied=countTextures(litRooms),unoccupied=countTextures(darkRooms);
-        std::cout<<facades<<" building facade materials with "<<occupied<<" occupied and "<<unoccupied
+        std::cout<<facades<<" registered building facade materials, "<<countTextures(visibleFacadeTextures)
+            <<" represented in startup batches, with "<<occupied<<" occupied and "<<unoccupied
             <<" dark room styles\n";
         require(facades==48,"Glassport did not load all 48 facade material sets");
+        require(!visibleFacadeTextures.empty(),"The starting district is missing building facade batches");
         require(occupied==12 && unoccupied==12,
             "Glassport room interiors are missing occupied or dark windows");
     }
@@ -442,9 +449,13 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     {
         std::array<unsigned,unsigned(CitySignType::Count)> counts{};
         unsigned beltwayDistricts=0,largeBillboardDistricts=0;
+        unsigned workshopCampaigns=0,highwayCampaigns=0,airportExpressAds=0;
+        const auto sections=city.highway().sections();
+        std::vector<unsigned> motorwayAds(sections.size());
         const auto& signs=scene_.cityArt().signs;
         for (const auto& sign:signs) {
             ++counts[unsigned(sign.type)];
+            if (sign.workshop<unsigned(WorkshopBranch::Count)) workshopCampaigns|=1u<<sign.workshop;
             if (sign.type==CitySignType::StreetPoster)
                 require(sign.width<1.3f && sign.height<1.9f && city.roadClearance(sign.center)>2.f,
                     "A sidewalk poster is oversized or extends into vehicle traffic");
@@ -463,8 +474,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
                     city.roadClearance(*sign.approachView)<0.f,"A large LED billboard lacks a valid road approach");
                 require(rf::dot(rf::normalized(*sign.approachView-sign.center),sign.normal)>.40f,
                     "A large LED billboard is outside the planned proportions");
+                const auto approach=city.nearestRoad(*sign.approachView);
+                airportExpressAds+=city.streets()[approach.street].airportExpress?1u:0u;
             }
             if (sign.type==CitySignType::BeltwayBillboard) {
+                require(sign.motorway<sections.size() && sections[sign.motorway].mainline(),
+                    "A highway billboard has no legal mainline approach");
+                ++motorwayAds[sign.motorway];
+                if (sign.workshop<unsigned(WorkshopBranch::Count)) ++highwayCampaigns;
                 beltwayDistricts|=1u<<unsigned((sign.center.x>0.f?1:0)+(sign.center.z>0.f?2:0));
                 const auto across=rf::cross(V3{0,1,0},sign.normal);
                 for (float end:{-.5f,0.f,.5f})
@@ -479,16 +496,26 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             counts[unsigned(CitySignType::IlluminatedBillboard)]>=12u && std::popcount(largeBillboardDistricts)>=3 &&
             counts[unsigned(CitySignType::BeltwayBillboard)]>=9u && std::popcount(beltwayDistricts)==4,
             "City or beltway advertising coverage is incomplete");
+        require(std::popcount(workshopCampaigns)==int(WorkshopBranch::Count) && highwayCampaigns>=8u,
+            "Workshop campaigns are missing in the city or along the highways");
+        for (unsigned index=0;index<sections.size();++index)
+            if (sections[index].mainline()) require(motorwayAds[index]>0u,"A highway has no illuminated advertising");
+        require(airportExpressAds>=2u,"The airport expressway is missing illuminated advertising");
         for (const auto& [type,name]:std::array{
             std::pair{CitySignType::StreetPoster,"advertising-sidewalk.ppm"},
             std::pair{CitySignType::DistrictBoard,"advertising-avenue.ppm"},
             std::pair{CitySignType::BeltwayBillboard,"advertising-beltway.ppm"},
             std::pair{CitySignType::IlluminatedBillboard,"advertising-led-night.ppm"}
         }) {
-            const auto sign=std::ranges::find(signs,type,&CitySign::type);
+            const auto sign=std::ranges::find_if(signs,[&](const auto& ad) {
+                return ad.type==type && ad.workshop<unsigned(WorkshopBranch::Count);
+            });
+            require(sign!=signs.end(),"Missing workshop campaign for a city advertising display type");
             const V3 across=rf::cross({0,1,0},sign->normal);
-            const V3 position=sign->approachView.value_or(sign->center+sign->normal*(sign->width*2.56f)+
+            const V3 approach=sign->approachView.value_or(sign->center+sign->normal*(sign->width*2.56f)+
                 across*(sign->width*.39f)-V3{0,sign->height*.91f,0});
+            const V3 position=rf::mix(sign->center,approach,
+                std::min(1.f,(sign->width*3.1f)/rf::distance(approach,sign->center)));
             const gfx::Camera view{position,rf::normalized(sign->center-position),46.f,.065f,std::nullopt};
             auto conditions=weather;
             if (type==CitySignType::IlluminatedBillboard) conditions.hours=22.75f;
@@ -505,7 +532,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         std::cout<<counts[unsigned(CitySignType::StreetPoster)]<<" sidewalk posters, "
             <<counts[unsigned(CitySignType::DistrictBoard)]<<" district boards and "
             <<counts[unsigned(CitySignType::BeltwayBillboard)]<<" beltway billboards, "
-            <<counts[unsigned(CitySignType::IlluminatedBillboard)]<<" large LED billboards verified\n";
+            <<counts[unsigned(CitySignType::IlluminatedBillboard)]<<" large LED billboards verified across "
+            <<std::ranges::count_if(motorwayAds,[](unsigned ads){return ads!=0u;})<<" motorway routes, plus "
+            <<airportExpressAds<<" illuminated boards on the airport expressway\n";
     }
     {
         const auto& signs=scene_.cityArt().advanceSigns;
@@ -688,8 +717,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         return rf::dot(subject-shot.position,shot.direction)*std::tan(shot.fovDegrees*rf::pi/360.f);
     };
     const float framing=projectedScale(nitrous)/projectedScale(powered);
-    require(rf::distance(nitrous.position,subject)+.35f<rf::distance(powered.position,subject) &&
-        framing>.80f && framing<.97f,"Nitrous did not push in while keeping the car in frame");
+    require(rf::distance(nitrous.position,subject)>rf::distance(powered.position,subject)+.35f &&
+        framing>1.12f && framing<1.70f,"Nitrous did not pull back while keeping the car in frame");
     const auto& spec=boostCar.spec();
     const auto boostUp=rf::normalized(rf::cross(nitrous.direction,rf::cross(V3{0,1,0},nitrous.direction)));
     const auto rearCorner=rf::transformPoint(boostCar.pose(1.f),{0.f,-spec.ride+.035f,-spec.length*.49f-spec.massCenter()});
@@ -711,8 +740,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         const auto ordinary=renderBoostView(view);
         boostCar.nitrousFlow=1.f;
         const auto boosted=renderBoostView(view);
-        require(boosted.fovDegrees+3.f<ordinary.fovDegrees && renderer_.statistics().speedEffectsApplied,
-            "Nitrous did not zoom the first-person view");
+        require(boosted.fovDegrees>ordinary.fovDegrees+3.f && renderer_.statistics().speedEffectsApplied,
+            "Nitrous did not widen the first-person view");
         boostCar.nitrousFlow=0.f;
     }
     scene_.cameraCut();
@@ -869,7 +898,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         changed+=std::abs(int(saved.rgba[i])-int(withHud.rgba[i]))>12;
     require(changed>100,"The saved scene included the driving overlay");
     // Sample the toast's accent, well inside the flat edge of the panel.
-    const auto toast=(std::size_t(saved.height*85/720)*saved.width+saved.width*549/1280)*4;
+    const auto toast=(std::size_t(saved.height*371/720)*saved.width+saved.width*38/1280)*4;
     int toastChange=0;
     for (unsigned channel=0;channel<3;++channel)
         toastChange+=std::abs(int(withHud.rgba[toast+channel])-int(saved.rgba[toast+channel]));
