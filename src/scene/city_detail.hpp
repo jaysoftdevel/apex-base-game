@@ -11,6 +11,65 @@
 
 namespace relay::scene_detail {
 
+// Limit the angular step when travel changes direction. Resolve the 180
+// degree tie consistently so a little tyre slip cannot flip the orbit.
+inline float advanceChaseYaw(float from,float target,float seconds) {
+    constexpr float circle=2.f*rf::pi;
+    const auto dt=std::clamp(seconds,0.f,.1f);
+    const auto delta=std::remainder(target-from,circle);
+    const float sweep=std::abs(delta)>rf::pi-.016f?std::abs(delta):delta;
+    const float cap=4.8f*dt;
+    return std::remainder(from+std::clamp(sweep*rf::dampingWeight(7.5f,dt),-cap,cap),circle);
+}
+
+// Keep a short, decaying prediction while the driver brakes into a bend.
+// A route edit, teleport or change of direction invalidates it immediately.
+struct RouteMomentum {
+    float speed{}, hold{};
+    float update(float measured,float dt,bool continuous) {
+        const float step=std::clamp(dt,0.f,.1f);
+        if (!continuous) { speed=0.f; hold=0.f; }
+        if (measured>=2.f) hold=.9f;
+        else hold=std::max(0.f,hold-step);
+        speed=hold>0.f?std::max(measured,std::max(2.f,speed-24.f*step)):0.f;
+        return speed;
+    }
+};
+
+// Only carry meshes which were already on the GPU before a stop or heading
+// change. This cache cannot queue uploads or displace the new route forecast.
+struct CornerRetention {
+    std::array<unsigned,20> batches{};
+    unsigned count{};
+    float remaining{};
+    V3 origin{};
+    void advance(V3 car,float dt) {
+        remaining=std::max(0.f,remaining-std::clamp(dt,0.f,.1f));
+        if (rf::flatDistance(origin,car)>38.f || remaining<=0.f) { count=0; remaining=0.f; }
+    }
+    void begin(V3 car) { origin=car; remaining=1.35f; count=0; }
+    void keep(unsigned batch) {
+        if (count<batches.size() && remaining>0.f) batches[count++]=batch;
+    }
+};
+
+// Building tiles may use their complete shell while high detail is queued.
+// A missing unpaired structure is never a successful loading slice.
+struct ViewWarmup {
+    unsigned stalled{}, peak=1u;
+    float progress{};
+    enum class State { Working, Ready, Stalled };
+    State step(unsigned missing,unsigned pending,bool meshUpload,bool textureUpload,unsigned preparing) {
+        const auto waiting=missing+pending;
+        peak=std::max(peak,waiting);
+        if (!waiting && !meshUpload) return State::Ready;
+        progress=std::max(progress,std::min(.99f,1.f-float(waiting)/float(peak)));
+        if (meshUpload || textureUpload) stalled=0u;
+        else if (++stalled>=(pending && preparing ? 48u : 6u)) return State::Stalled;
+        return State::Working;
+    }
+};
+
 inline constexpr float cityTextureReach=1450.f;
 inline constexpr float buildingTextureReach=2200.f;
 inline constexpr std::array cityTextureBands{200.f,530.f,cityTextureReach,buildingTextureReach};

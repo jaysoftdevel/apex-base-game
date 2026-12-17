@@ -38,10 +38,17 @@ public:
     struct CityStreamingStats {
         unsigned visibleTextureRequests{}, visibleMipsPending{}, lookAheadTextureRequests{};
         unsigned buildingTilesDetailed{}, buildingTilesWaiting{}, buildingLookAheadMeshes{};
-        unsigned visibleStructuresPending{}, routeStructuresRetained{};
-        float horizonMetres{}, predictionMetres{};
+        unsigned visibleStructuresPending{}, routeStructuresRetained{}, routeStructuresQueued{};
+        unsigned routeMaterialsPrepared{}, routeBuildingMeshesRetained{}, cornerStructuresRetained{};
+        float horizonMetres{}, predictionMetres{}, cpuLeadMetres{}, uploadLeadMetres{};
     };
     const CityStreamingStats& cityStreamingStats() const { return cityStreamingStats_; }
+    struct Residency {
+        gfx::ResourceFootprint meshes,textures;
+        unsigned meshCount{},readyMeshes{},textureCount{},textureAtTarget{};
+    };
+    struct CityResidency { Residency registered,nearby,ahead; };
+    CityResidency cityResidency(V3 center,float radius) const;
     unsigned missingProfiledCityMeshes() const;
     bool cityReady() const { return bool(city_); }
     const WorldArt& cityArt() const { return *city_; }
@@ -140,7 +147,7 @@ private:
     std::optional<CarClass> garagePreviewModel_;
     const WorldArt* garagePreviewRoom_{};
     unsigned garagePreviewDetail_{};
-    gfx::MeshId markerMesh_{},trafficConeMesh_{};
+    gfx::MeshId markerMesh_{},trafficConeMesh_{},tyreShade_{};
     struct EventMarker { gfx::MeshId ring, halo; };
     std::array<EventMarker,venueCount> eventMarkers_{};
     gfx::MeshId fuelPad_{}, fuelHalo_{};
@@ -176,15 +183,20 @@ private:
         V3 position{}, direction{};
     } cityTextureScan_;
     struct RoadReadAhead {
-        static constexpr std::size_t sampleCount=25;
+        static constexpr std::size_t sampleCount=33;
         struct MeshRequest { unsigned batch; float arrival,rank; };
         std::array<V3,sampleCount> points{};
-        std::array<MeshRequest,48> meshes{};
+        std::array<MeshRequest,112> meshes{};
+        // Asphalt is normally resident. Keep its texture forecast independent
+        // of the queue of missing terrain, props and architectural meshes.
+        std::array<MeshRequest,24> roadSurfaces{};
         std::vector<float> buildingArrival;
         V3 heading{};
+        scene_detail::RouteMomentum momentum{};
+        scene_detail::CornerRetention corner{};
         float speed{}, delay{},buildingCorridor{};
         uint64_t routeRevision{};
-        unsigned meshCount{};
+        unsigned meshCount{}, surfaceCount{};
     } roadReadAhead_;
     V3 cameraPosition_{},cameraTarget_{},cameraAnchor_{};
     float focusDistance_{},cameraClearance_=1.f,followSpeed_{},followYaw_{},boostView_{};

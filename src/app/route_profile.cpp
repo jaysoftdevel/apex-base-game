@@ -111,13 +111,13 @@ void positionPlayer(Race& race,const Route& route,float metres,float speed) {
     body.velocity=heading*speed;
     body.angularVelocity={};
     car.restoreMotion(race.world(),body);
-    car.gear=speed>48.f?5:speed>1.f?3:1;
+    car.gear=speed<0.f?-1:speed>48.f?5:speed>1.f?3:1;
     car.rpm=speed>1.f?car.spec().redline*.57f:car.spec().idle;
 }
 
 } // namespace
 
-void Game::captureNightReference(const std::filesystem::path& out) {
+void Game::captureNightReference(const std::filesystem::path& out,bool daylight) {
     std::filesystem::create_directories(out);
     if (!std::filesystem::is_empty(out)) throw std::runtime_error("Choose a fresh downtown reference output folder");
     const auto route=nightReferenceRoute(cityLayout());
@@ -150,7 +150,7 @@ void Game::captureNightReference(const std::filesystem::path& out) {
     std::ofstream metadata(out/"reference.txt");
     metadata.exceptions(std::ios::failbit|std::ios::badbit);
     metadata.imbue(std::locale::classic());
-    metadata<<"recipe=2\n"<<"game_version=" APEX_RELAY_VERSION "\n"
+    metadata<<(daylight?"recipe=3\n":"recipe=2\n")<<"game_version=" APEX_RELAY_VERSION "\n"
         <<"engine_version="<<jsd_game_engine_version()<<'\n'
         <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'<<"adapter="<<driver.renderer<<'\n'
         <<"route="<<route.roads<<'\n'<<"route_metres="<<route.length()<<'\n'
@@ -170,6 +170,13 @@ void Game::captureNightReference(const std::filesystem::path& out) {
     scene_.prepareDrivingVehicles(actor,{});
     actor.carLights=true;
     const std::array sampleDistances{14.f,112.f,226.f,route.length()-24.f};
+    std::ofstream timing;
+    if (daylight) {
+        timing.exceptions(std::ios::failbit|std::ios::badbit);
+        timing.open(out/"settled-times.csv");
+        timing.imbue(std::locale::classic());
+        timing<<"condition,station_m,settling_frames,total_wall_ms,wall_ms_per_frame\n";
+    }
     for (unsigned sample=0;sample<sampleDistances.size();++sample) {
         const float metres=sampleDistances[sample];
         const auto position=route.at(metres);
@@ -182,24 +189,27 @@ void Game::captureNightReference(const std::filesystem::path& out) {
         positionPlayer(actor,route,metres,0.f);
         actor.setWeather(BenchmarkPass{preset,true,BenchmarkSurface::Rain}.weather(122.));
         // Request the window, water and façade resources from this exact view
-        // before any of the three conditions is rendered.
+        // before any of the requested conditions is rendered.
         unsigned still=0u;
         for (unsigned i=0;i<preloadLimit;++i) {
             scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,0.f,{},&camera,false,nullptr,std::nullopt,true);
             renderer_.preloadSceneResources();
             const auto& uploads=renderer_.statistics();
-            if (!uploads.pendingVisibleTextures && !uploads.meshUploadBytes) break;
+            if (!uploads.pendingVisibleTextures && !uploads.meshUploadBytes && !scene_.missingProfiledCityMeshes()) break;
             if (uploads.mipUploadBytes || uploads.meshUploadBytes) still=0u;
             else if (++still==4u) break;
         }
         renderer_.waitForGpu();
-        for (const auto surface:{BenchmarkSurface::Dry,BenchmarkSurface::Wet,BenchmarkSurface::Rain}) {
-            const BenchmarkPass pass{preset,true,surface};
+        constexpr std::array conditions{BenchmarkSurface::Dry,BenchmarkSurface::Dry,BenchmarkSurface::Wet,BenchmarkSurface::Rain};
+        for (unsigned k=daylight?0u:1u;k<conditions.size();++k) {
+            const BenchmarkPass pass{preset,k!=0u,conditions[k]};
+            actor.carLights=pass.night;
             const auto condition=pass.fileStem();
             const auto image="downtown-"+std::to_string(sample+1u)+'-'+condition+".ppm";
             scene_.cameraCut();
             benchmarkEffects_.clear();
             benchmarkEffects_.configure(options.particles,options.decals);
+            const auto start=Clock::now();
             for (unsigned i=0;i<settleFrames;++i) {
                 constexpr float dt=1.f/60.f;
                 const auto weather=pass.weather(122.+double(i)*dt);
@@ -212,6 +222,10 @@ void Game::captureNightReference(const std::filesystem::path& out) {
                 platform_.present();
             }
             renderer_.waitForGpu();
+            if (daylight) {
+                const auto elapsed=Milliseconds(Clock::now()-start).count();
+                timing<<condition<<','<<metres<<','<<settleFrames<<','<<elapsed<<','<<elapsed/double(settleFrames)<<'\n';
+            }
             const auto& stats=renderer_.statistics();
             if (stats.renderWidth!=unsigned(platform_.width) || stats.renderHeight!=unsigned(platform_.height))
                 throw std::runtime_error("The downtown reference requires a fixed internal resolution");
@@ -225,6 +239,61 @@ void Game::captureNightReference(const std::filesystem::path& out) {
             frameLog.flush();
             std::cout<<image<<std::endl;
         }
+    }
+    if (!daylight) return;
+    timing.close();
+
+    // A deterministic residency stress test. The changes of pose and speed
+    // are scripted, deliberately sharper than a normal physical manoeuvre.
+    // Keep the chase camera and the previous frame alive through the turn.
+    struct MotionSample { float station, speed; };
+    constexpr std::array<MotionSample,29> actions{{
+        {39.f,32.f},{41.5f,30.f},{44.f,27.f},{46.f,24.f},{48.f,23.f},{49.8f,21.f},
+        {51.5f,19.f},{53.f,17.f},{54.25f,13.f},{55.1f,7.f},{55.4f,0.f},{55.4f,0.f},
+        {55.4f,0.f},{55.25f,-3.6f},{54.8f,-7.f},{54.1f,-9.f},{53.3f,-10.f},
+        {52.43f,-11.f},{51.47f,-12.f},{50.43f,-13.f},{49.35f,-13.f},
+        {48.27f,-13.f},{47.19f,-13.f},{46.11f,-13.f},{45.03f,-13.f},
+        {43.99f,-12.f},{43.03f,-11.f},{42.16f,-10.f},{41.33f,-10.f}
+    }};
+    std::ofstream manoeuvre(out/"turn.csv");
+    manoeuvre.exceptions(std::ios::failbit|std::ios::badbit);
+    manoeuvre.imbue(std::locale::classic());
+    manoeuvre<<"sample,station_m,speed_m_s,heading_deg,wall_ms,visible_mips_pending,missing_structures,"
+        "waiting_building_tiles,corner_structures_retained,route_structures_retained,camera_heading_deg,image\n";
+    scene_.warmCity(route.at(actions.front().station),145.f);
+    scene_.cameraCut();
+    benchmarkEffects_.clear();
+    ui_.setCompactDrivingHud(true);
+    actor.carLights=true;
+    constexpr float step=1.f/12.f;
+    for (int i=-3;i<int(actions.size());++i) {
+        const auto [station,speed]=actions[std::size_t(std::max(i,0))];
+        const float delta=i<0?1.f/60.f:step;
+        const auto started=Clock::now();
+        const auto weather=BenchmarkPass{preset,true,BenchmarkSurface::Wet}.weather(122.+double(i)*step);
+        actor.setWeather(weather);
+        positionPlayer(actor,route,station,speed);
+        actor.racers.front().vehicle.bodyWetness=weather.wetness*.68f;
+        benchmarkEffects_.update(actor,{},delta,{});
+        const auto chase=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,delta);
+        ui_.driving(actor,layout_,CameraView::Chase,false,false,1u,{}, {},nullptr,
+            scene_.cityArt().mapBuildings,nullptr,delta);
+        renderer_.end();
+        scene_.streamCity(delta);
+        platform_.present();
+        renderer_.waitForGpu();
+        const auto elapsed=Milliseconds(Clock::now()-started).count();
+        if (i<0) continue;
+        const auto image="turn-"+std::to_string(i)+".ppm";
+        renderer_.screenshot(out/image);
+        const auto dir=route.heading(station);
+        const auto& world=scene_.cityStreamingStats();
+        manoeuvre<<i<<','<<station<<','<<speed<<','<<std::atan2(dir.x,dir.z)*180.f/rf::pi<<','<<elapsed
+            <<','<<world.visibleMipsPending<<','<<scene_.missingProfiledCityMeshes()<<','<<world.buildingTilesWaiting
+            <<','<<world.cornerStructuresRetained<<','<<world.routeStructuresRetained
+            <<','<<std::atan2(chase.direction.x,chase.direction.z)*180.f/rf::pi<<','<<image<<'\n';
+        manoeuvre.flush();
+        std::cout<<image<<std::endl;
     }
 }
 
@@ -257,6 +326,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
             <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'
             <<"adapter="<<driver.renderer<<'\n'
             <<"driver="<<driver.version<<'\n'
+            <<"dedicated_adapter_bytes="<<renderer_.capabilities().dedicatedVideoMemoryBytes<<'\n'
             <<"presentation="<<(platform_.window?"windowed":"offscreen")<<'\n'
             <<"width="<<renderWidth<<'\n'
             <<"height="<<renderHeight<<'\n'
@@ -270,21 +340,56 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     }
     std::ofstream details(trace.directory()/"routes.txt");
     details.exceptions(std::ios::failbit|std::ios::badbit);
+    std::ofstream slow(trace.directory()/"slowest-frames.csv");
+    slow.exceptions(std::ios::failbit|std::ios::badbit);
+    slow.imbue(std::locale::classic());
+    slow<<"scenario,rank,frame,station_m,frame_ms,visible_mips_pending,missing_structures,corner_retained\n";
+    struct Peak { double elapsed; uint64_t frame; float station; unsigned mips,missing,corner; };
     std::ofstream streaming(trace.directory()/"streaming.csv");
     streaming.exceptions(std::ios::failbit|std::ios::badbit);
+    std::ofstream residency(trace.directory()/"residency.csv");
+    residency.exceptions(std::ios::failbit|std::ios::badbit);
     details.imbue(std::locale::classic());
     streaming.imbue(std::locale::classic());
+    residency.imbue(std::locale::classic());
     streaming<<"scenario,frame,horizon_m,prediction_m,city_clusters_pending,visible_textures,visible_mips_pending,"
         "look_ahead_textures,look_ahead_upload_bytes,visible_upload_queue,look_ahead_upload_queue,"
         "oldest_texture_request_frames,building_tiles_detailed,building_tiles_waiting,building_look_ahead_meshes,"
         "prepared_texture_ram_bytes,prepared_texture_jobs_pending,prepared_texture_upload_bytes,visible_structures_pending,"
-        "visible_structures_missing_after_upload,route_sample,route_metres,route_structures_retained\n";
+        "visible_structures_missing_after_upload,route_sample,route_metres,route_structures_retained,"
+        "cpu_lead_m,upload_lead_m,mesh_cache_limit_bytes,refined_mip_bytes,mip_cache_limit_bytes,"
+        "copy_queue_ready,copy_queue_upload_bytes,copy_queue_inflight_bytes,copy_queue_inflight_textures,copy_queue_published,"
+        "route_surface_maps_requested,route_building_meshes_retained,route_structures_queued,frame_ms,scene_ms,city_ms\n";
+    residency<<"scenario,scope,centre_x,centre_z,clusters_pending,mesh_handles,mesh_handles_ready,mesh_ready_bytes,"
+        "mesh_target_bytes,texture_handles,textures_at_target,texture_ready_bytes,texture_target_bytes,"
+        "process_local_bytes,process_local_budget_bytes\n";
+    const auto describeResidency=[&](std::string_view scenario,V3 centre) {
+        constexpr float radius=500.f;
+        const auto data=scene_.cityResidency(centre,radius);
+        const auto& gpu=renderer_.statistics();
+        const auto write=[&](std::string_view scope,const Scene::Residency& item) {
+            residency<<scenario<<','<<scope<<','<<centre.x<<','<<centre.z<<','<<scene_.pendingCityClusters()<<','
+                <<item.meshCount<<','<<item.readyMeshes<<','<<item.meshes.readyBytes<<','<<item.meshes.targetBytes<<','
+                <<item.textureCount<<','<<item.textureAtTarget<<','<<item.textures.readyBytes<<','<<item.textures.targetBytes<<',';
+            if (gpu.gpuMemoryBudgetBytes) residency<<gpu.gpuMemoryUsageBytes<<','<<gpu.gpuMemoryBudgetBytes;
+            else residency<<',';
+            residency<<'\n';
+        };
+        write("registered_world",data.registered);
+        write("within_500m",data.nearby);
+        write("predicted_route",data.ahead);
+        residency.flush();
+    };
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
         <<platform_.width<<" x "<<platform_.height<<" fixed at 100% internal scale, VSync off.\n"
         <<warmupFrames<<" warm-up frames and "<<measuredFrames<<" measured frames per condition. "
         <<physicsSteps<<" simulation steps per frame at 120 Hz.\n"
         <<"The player follows fixed lane positions over the named roads. Traffic, physics and effects run normally.\n"
-        <<"City uploads are scheduled between rendering and presentation, as in gameplay.\n";
+        <<"City uploads are scheduled between rendering and presentation, as in gameplay.\n"
+        <<"Residency snapshots are outside the timed loop. Ready bytes count world asset payloads available to the renderer. "
+          "Target bytes count all mesh levels and the texture quality ceiling. DXGI local bytes are for the whole process.\n"
+        <<"Registered, nearby and predicted areas can share asset handles. Each area counts a handle once.\n";
+    describeResidency("startup",routes.front().at(0.f));
     if (driver.isSoftware()) details<<"Software rendering. GPU timings describe the software driver.\n";
     else if (driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11)
         details<<"Direct lighting is included in the opaque geometry GPU pass.\n";
@@ -294,6 +399,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
         for (const auto& conditions:{BenchmarkPass{preset,false,BenchmarkSurface::Dry},
                                     BenchmarkPass{preset,true,BenchmarkSurface::Dry},
                                     BenchmarkPass{preset,true,BenchmarkSurface::Wet}}) {
+            std::vector<Peak> peaks;
+            peaks.reserve(measuredFrames);
             const auto scenario=std::string(route.name)+'-'+conditions.fileStem();
             std::cout<<scenario<<std::endl;
             Race actor(layout_,productionCar,{},route.at(0.f),route.heading(0.f));
@@ -344,6 +451,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                 phases.frameMs=Milliseconds(finished-started).count();
                 trace.record(phases,stats,actor.racers.front().vehicle.speed,false,scenario);
                 const auto& world=scene_.cityStreamingStats();
+                peaks.push_back({phases.frameMs,stats.frameId,metres,world.visibleMipsPending,
+                    scene_.missingProfiledCityMeshes(),world.cornerStructuresRetained});
                 streaming<<scenario<<','<<stats.frameId<<','<<world.horizonMetres<<','<<world.predictionMetres
                     <<','<<scene_.pendingCityClusters()<<','<<world.visibleTextureRequests<<','<<world.visibleMipsPending
                     <<','<<world.lookAheadTextureRequests<<','<<stats.lookAheadMipUploadBytes
@@ -353,14 +462,28 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                     <<','<<stats.texturePreparedRamBytes<<','<<stats.texturePreparedPending
                     <<','<<stats.texturePreparedUploadBytes<<','<<world.visibleStructuresPending
                     <<','<<scene_.missingProfiledCityMeshes()<<','<<sample<<','<<metres
-                    <<','<<world.routeStructuresRetained<<'\n';
+                    <<','<<world.routeStructuresRetained<<','<<world.cpuLeadMetres<<','<<world.uploadLeadMetres
+                    <<','<<stats.streamMeshLimitBytes<<','<<stats.refinedMipBytes<<','<<stats.streamMipLimitBytes
+                    <<','<<stats.textureCopyQueueReady<<','<<stats.copyMipUploadBytes<<','<<stats.copyMipInFlightBytes
+                    <<','<<stats.copyMipInFlightTextures<<','<<stats.copyMipPublished
+                    <<','<<world.routeMaterialsPrepared<<','<<world.routeBuildingMeshesRetained
+                    <<','<<world.routeStructuresQueued<<','<<phases.frameMs<<','<<phases.sceneMs<<','<<phases.cityMs<<'\n';
             }
+            std::stable_sort(peaks.begin(),peaks.end(),[](const Peak& a,const Peak& b) { return a.elapsed>b.elapsed; });
+            for (std::size_t i=0;i<5u && i<peaks.size();++i) {
+                const auto& f=peaks[i];
+                slow<<scenario<<','<<i+1u<<','<<f.frame<<','<<f.station<<','<<f.elapsed
+                    <<','<<f.mips<<','<<f.missing<<','<<f.corner<<'\n';
+            }
+            describeResidency(scenario,route.at(route.length()*float(measuredFrames-1u)/float(measuredFrames)));
         }
     }
     renderer_.waitForGpu();
     trace.collectGpu(renderer_.statistics());
     details.close();
+    slow.close();
     streaming.close();
+    residency.close();
     trace.finish();
 }
 

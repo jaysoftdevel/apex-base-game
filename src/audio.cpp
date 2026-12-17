@@ -84,7 +84,10 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     const float exhaustEnergy=std::sqrt(rf::clamp(target.load))*rf::clamp(car.throttle);
     const float overdrive=car.hasNitrous()?car.overdrive:0.f;
     target.boost=spec.turbo?rf::clamp(exhaustEnergy*spool+.14f*overdrive):0.f;
-    if (car.hasNitrous()) target.boost=std::max(target.boost,.35f*car.nitrousFlow);
+    if (car.hasNitrous() && !car.disabled()) {
+        target.injection=rf::clamp(car.nitrousFlow);
+        target.boost=std::max(target.boost,.51f*target.injection);
+    }
     target.damage=car.damage.engine;
     target.superchargerPressureBar=car.superchargerPressureBar;
     target.superchargerCapacityBar=car.setup.superchargerBoostBar;

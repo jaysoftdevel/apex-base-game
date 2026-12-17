@@ -74,7 +74,7 @@ int runApexRelay(int argc,char** argv) {
             reportGraphicsDriver(platform,renderer);
             return 0;
         }
-        const bool routeProfile=mode=="--route-profile",nightReference=mode=="--night-reference";
+        const bool routeProfile=mode=="--route-profile",nightReference=mode=="--night-reference" || mode=="--district-reference";
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
@@ -118,6 +118,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --benchmark-suite DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --route-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --district-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --night-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --capture-workshop DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
@@ -285,7 +286,7 @@ int runApexRelay(int argc,char** argv) {
             return 0;
         }
         if (nightReference) {
-            game.captureNightReference(jsd::utf8_path(argv[2]));
+            game.captureNightReference(jsd::utf8_path(argv[2]),mode=="--district-reference");
             return 0;
         }
         if (capture) {

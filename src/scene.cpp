@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <bitset>
+#include <chrono>
+#include <thread>
 #include <unordered_set>
 
 namespace relay {
@@ -10,6 +12,19 @@ namespace relay {
 using namespace scene_detail;
 
 namespace {
+Mesh makeTyreShade() {
+    MeshBuilder m;
+    const auto at=[](int i,float radius) {
+        const float a=2.f*rf::pi*float(i)/16.f;
+        const float alpha=(1.f-radius*radius)*(1.f-radius*radius);
+        return gfx::Vertex{{radius*std::cos(a),0,radius*std::sin(a)},{0,1,0},{1,1,1,alpha},0,0};
+    };
+    for (int i=0;i<16;++i) for (int r=0;r<3;++r) {
+        const float lo=float(r)/3.f,hi=float(r+1)/3.f;
+        m.smoothQuad(at(i,lo),at(i,hi),at(i+1,hi),at(i+1,lo));
+    }
+    return std::move(m.vertices);
+}
 Mesh makeTrafficCone() {
     constexpr float height=TrafficCone::halfHeight*2.f,base=.07f;
     constexpr Color rubber{.036f,.033f,.034f,1.f},orange{1.f,.23f,.025f,1.f},white{.97f,.96f,.86f,1.f};
@@ -38,6 +53,7 @@ Scene::Scene(gfx::Renderer& renderer,const OpenWorld& map)
     : renderer_(renderer),map_(map),drivers_(renderer) {
     garage_=buildGarage(renderer_);
     garage_.indexBatches();
+    tyreShade_=renderer_.createMesh(makeTyreShade());
     markerMesh_=renderer_.createMesh(gfx::makeBeveledBox(.07f,1));
     trafficConeMesh_=renderer_.createMesh(makeTrafficCone());
     const auto annulus=[](std::span<const std::pair<float,float>> stops) {
@@ -131,6 +147,7 @@ void Scene::releaseWorldArt(const WorldArt& world) {
         if (world.sunset.value) renderer_.destroyEnvironment(world.sunset);
 }
 Scene::~Scene() {
+    if (tyreShade_.value) renderer_.destroyMesh(tyreShade_);
     if (markerMesh_.value) renderer_.destroyMesh(markerMesh_);
     renderer_.destroyMesh(trafficConeMesh_);
     for (const auto& event:eventMarkers_) {
@@ -210,25 +227,24 @@ void Scene::warmCity(V3 center,float radius,const LoadingProgress& loading) {
 bool Scene::preloadDrivingView(const Race& drive,RaceEffects& effects,CameraView view,
                               std::optional<CareerCharacter> character,const LoadingProgress& loading) {
     cameraCut();
-    unsigned peakWaiting=1u,stalled=0u;
+    ViewWarmup warmup;
     constexpr unsigned maxSlices=192u;
     for (unsigned slice=0;slice<maxSlices;++slice) {
         if (loading && slice==0u) loading("Loading visible textures",0.f);
         race(drive,effects,view,1.f,0.f,{},nullptr,false,nullptr,character,true);
         renderer_.preloadSceneResources();
         const auto& uploads=renderer_.statistics();
-        const auto waiting=uploads.pendingVisibleTextures;
-        // A newly resident mesh can expose more materials on the next
-        // submission. Distant geometry also streams after the drive opens,
-        // within the normal mesh cache budget.
-        if (!waiting && !uploads.meshUploadBytes) {
+        const unsigned missing=missingProfiledCityMeshes();
+        const auto state=warmup.step(missing,uploads.pendingVisibleTextures,uploads.meshUploadBytes!=0,
+                                     uploads.mipUploadBytes!=0,uploads.texturePreparedPending);
+        if (state==ViewWarmup::State::Ready) {
             renderer_.waitForGpu();
             return true;
         }
-        peakWaiting=std::max(peakWaiting,waiting);
-        if (loading) loading("Loading visible textures",1.f-float(waiting)/float(peakWaiting));
-        if (uploads.mipUploadBytes || uploads.meshUploadBytes) stalled=0u;
-        else if (++stalled==3u) return false;
+        if (state==ViewWarmup::State::Stalled) return false;
+        if (loading) loading(missing?"Loading road and bridge geometry":"Loading visible textures",warmup.progress);
+        if (!uploads.mipUploadBytes && !uploads.meshUploadBytes && uploads.texturePreparedPending)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return false;
 }

@@ -42,7 +42,7 @@ public:
     void captureBenchmarkSuite(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
     void captureRouteProfile(const std::filesystem::path& out);
-    void captureNightReference(const std::filesystem::path& out);
+    void captureNightReference(const std::filesystem::path& out,bool daylight);
     void captureWorkshop(const std::filesystem::path& out);
     void captureCar(const std::filesystem::path& out, CarClass model);
     void captureFleet(const std::filesystem::path& out);

@@ -21,6 +21,11 @@ FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
     "cedar-shingle", "painted-batten", "ivory-roughcast", "brick-arch", "seafoam-siding", "slate-hung",
     "ribbed-aluminum", "weathering-steel", "sawtooth-clerestory", "enamel-trim", "splitface-block", "insulated-panel",
 ))
+STREET_MATERIALS = {
+    "regatta-canvas": 512, "channel-silt": 512, "fluted-zinc": 512,
+    "asphalt-inlay": 512, "viaduct-soffit": 1024, "coated-girder": 512, "tidal-granite": 512,
+    "storefront-ceramic": 512, "civic-paving": 1024, "drainage-grating": 256,
+}
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
                      "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt", "aster-gts")
 TRAFFIC_VARIANTS = ("gritline-compact", "gritline-sedan", "gritline-wagon", "gritline-roadster",
@@ -194,9 +199,16 @@ def require_files(root, paths):
 
 def check_world(assets):
     require_files(assets, ("glassport/daylight.hdr", "glassport/sunset.hdr"))
-    require_files(assets / "glassport/materials", (*FACADE_TEXTURES, "sign-sheeting.png",
+    materials = assets / "glassport/materials"
+    require_files(materials, (*FACADE_TEXTURES, "sign-sheeting.png",
         "yard-clay-pavers.png", "yard-weathered-cedar.png", "yard-mulch.png",
-        "city-granite-plinth.png", "asphalt-shingle-laps.png"))
+        "city-granite-plinth.png", "asphalt-shingle-laps.png", *(f"{name}.mip" for name in STREET_MATERIALS)))
+    for name, edge in STREET_MATERIALS.items():
+        path = materials / f"{name}.mip"
+        with path.open("rb") as stream:
+            header = stream.read(12)
+        if header[:8] != b"JSDMIP3\0" or header[8:11] != struct.pack("<HB", edge, 3) or header[11:] != b"\x03":
+            raise ValueError(f"Invalid compact BC7 and BC5 material {path}")
 
 
 def check_engine_bank(directory):

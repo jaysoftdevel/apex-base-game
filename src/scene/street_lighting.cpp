@@ -30,7 +30,7 @@ void balanceStreetLampPools(WorldArt& world) {
             const float distance=std::hypot(delta.x,delta.z);
             crowd+=1.f-smooth(reach*.38f,reach,distance);
         });
-        world.streetLightOverlapGain[index]=std::clamp(1.f/(1.f+.56f*crowd),.57f,1.f);
+        world.streetLightOverlapGain[index]=std::clamp(1.f/(1.f+.71f*crowd),.52f,1.f);
     }
 }
 
@@ -64,6 +64,13 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     }
 
     const auto inView=[&](const rf::VisibilityBounds& bounds) { return visible(bounds,streetLampVisibility); };
+    // Reserve three fog volumes for industrial plumes and one for the shore.
+    // The fifth nearest lamp defines the fade to keep selection continuous.
+    struct MistSlot { float metres=96.f; const gfx::Light* source{}; };
+    std::array<MistSlot,5> mist{};
+    const float moisture=std::max(smooth(.085f,.86f,weather.rain),smooth(.21f,.90f,weather.fog));
+    const bool volume=moisture>.001f && quality>=2u &&
+        renderer.settings().effective.volumetricFog>=gfx::Quality::Medium;
     const float opticalExtinction=.00036f+.0030f*smooth(.16f,.92f,weather.fog)+.00125f*weather.rain;
     world.lampVisibility.query(inView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto id=world.streetLights[index];
@@ -76,7 +83,8 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         if (rangeFade>0.f) {
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
-            light.intensity*=power*rangeFade*overlap*(source.spotPattern==gfx::SpotPattern::Roadway?.68f:.75f);
+            const float pool=source.spotPattern==gfx::SpotPattern::Roadway?.59f:.63f;
+            light.intensity*=power*rangeFade*overlap*pool*rf::mix(1.f,.88f,smooth(.10f,.92f,weather.wetness));
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
             const float shadowFade=castShadows && source.castShadow && shadows.count<shadows.volumes.size()?
@@ -85,12 +93,18 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             light.shadowStrength=light.castShadow?shadowFade:0.f;
             if (light.castShadow)
                 shadows.volumes[shadows.count++]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,light.outerCone);
-            light.contactShadowReach=0.f;
+            light.contactShadowReach=quality>=2u?.91f*(1.f-smooth(18.f,35.f,distance)):0.f;
             const float detail=quality<=1u?0.f:1.f-smooth(82.f,190.f,distance);
             light.sourceSpan=light.sourceSpan*detail;
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
-            light.fogScattering*=detail;
+            light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
             renderer.light(light);
+            if (volume && distance<mist.back().metres && light.direction.y<-.32f) {
+                const auto where=std::lower_bound(mist.begin(),mist.end(),distance,
+                    [](const auto& entry,float d){ return entry.metres<d; });
+                std::move_backward(where,mist.end()-1,mist.end());
+                *where={distance,&source};
+            }
         }
         if (!view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
         const float opticScale=std::clamp(source.sourceRadiusMetres/.11f,.50f,1.f);
@@ -105,9 +119,32 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         const float throughAir=1.f/(1.f+sightLength*opticalExtinction);
         auto color=colored(source.color,3.8f);
         color.a=power*(.07f+.93f*smooth(6.f,61.f,distance))*rf::mix(1.f,.75f,far)*opticScale*fade*aperture*throughAir;
+        if (quality>=1u && moisture>.01f && distance<138.f && distance>3.f) {
+            // Lens veil remains available where the volumetric pass is disabled.
+            auto veil=colored(source.color,1.24f);
+            veil.a=moisture*power*aperture*smooth(3.f,15.f,distance)*
+                (1.f-smooth(98.f,138.f,distance))*(volume?.068f:.112f);
+            if (veil.a>.002f) glows.push_back({source.position+source.direction*.43f,{},veil,
+                2.45f+moisture*1.35f,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
+        }
         if (color.a>=.004f)
             glows.push_back({source.position+V3{0,-.055f,0},{},color,size,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
     });
+    if (volume) for (unsigned i=0;i<4u && mist[i].source;++i) {
+        const auto& lamp=*mist[i].source;
+        const float weight=smooth(0.f,14.f,mist.back().metres-mist[i].metres)*
+            (1.f-smooth(59.f,96.f,mist[i].metres));
+        if (weight<=.001f) continue;
+        gfx::FogVolume fog;
+        fog.position=lamp.position+lamp.direction*3.6f;
+        fog.halfExtent={5.8f,4.35f,5.8f};
+        fog.density=.0073f*power*weight*moisture;
+        fog.albedo={.74f,.85f,.91f,1.f};
+        fog.noiseScale=.186f;
+        fog.anisotropy=.34f;
+        fog.velocity=weather.wind*.34f;
+        renderer.fogVolume(fog);
+    }
     return shadows;
 }
 

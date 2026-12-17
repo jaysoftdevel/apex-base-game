@@ -31,6 +31,7 @@ constexpr unsigned currentPrefsVersion=16u+carCount;
 
 Preferences loadPreferences(const std::filesystem::path& path) {
     Preferences result;
+    result.menu.compactDrivingHud=true;
     if (path.empty()) return result;
     std::ifstream in(path/"preferences.txt");
     std::string version;
@@ -38,6 +39,8 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     bool fullscreen=true,vsync=true,legacyMixedGrid=false;
     if (!(in>>version>>preset>>volume>>fullscreen>>vsync>>model>>legacyMixedGrid)) return result;
     auto& m=result.menu;
+    // In existing profiles an absent HUD tag means the driver chose telemetry.
+    m.compactDrivingHud=false;
     constexpr std::string_view prefix="AR_PREFS_";
     unsigned release{};
     bool currentRoster=false;

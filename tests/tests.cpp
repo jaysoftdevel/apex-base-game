@@ -175,6 +175,16 @@ void sceneryVisibility() {
     require(wetPaving.albedo.r<dryPaving.albedo.r && wetPaving.roughness<dryPaving.roughness &&
         wetPaving.clearcoat==0.f && wetPaving.indirectSpecular==0.f,
         "Wet paving must render as damp with reflection passes disabled");
+    gfx::Material dryAsphalt;
+    dryAsphalt.wetness=.91f;
+    dryAsphalt.clearcoatRoughness=.39f;
+    auto flooded=dryAsphalt;
+    scene_detail::WetSurfaceFilm(0.f,0.f).coatAsphalt(dryAsphalt,StreetReflections::Hybrid,1.f,16.f);
+    scene_detail::WetSurfaceFilm(.93f,.84f).coatAsphalt(flooded,StreetReflections::Hybrid,1.f,16.f);
+    require(dryAsphalt.wetness==0.f && flooded.surfaceWaterFilm && flooded.wetness>.70f &&
+        flooded.clearcoatRoughness<dryAsphalt.clearcoatRoughness && flooded.indirectSpecular>dryAsphalt.indirectSpecular &&
+        flooded.indirectSpecular<=1.f,
+        "Rain must keep a separate continuous water coat while dry pavement stays rough");
     constexpr float aspect=16.f/9.f;
     const gfx::Camera lampCamera{{0.f,1.3f,0.f},{0.f,0.f,1.f},60.f,.08f,std::nullopt};
     const scene_detail::ViewBounds guarded(lampCamera,aspect);
@@ -1133,6 +1143,8 @@ void weatherAndSignals() {
     rainy.hours=12.f;
     require(!rainNight.stars.enabled && rainNight.moon.intensity==0.f,
         "Stars or the moon showed through heavy rain");
+    require(rainNight.rainIntensity>.9f && clearNight.rainIntensity==0.f && clearNight.exposureKey<clearDay.exposureKey,
+        "Water-film motion and exposure metering must follow rain and daylight independently");
     require(clearDay.sunIntensity>rainyDay.sunIntensity*5.f &&
         clearNight.sunIntensity==0.f && clearNight.skyColor.b>clearNight.skyColor.r &&
         rainyDay.sunAngularRadius>clearDay.sunAngularRadius &&
@@ -3523,9 +3535,11 @@ void expandedCity() {
         if (span>75.f) require(bridge.trussHeight>0.f || bridge.underDeckDepth>1.3f,
             "A long bridge span has no suitable superstructure");
         if (bridge.trussHeight<=0.f) continue;
-        longTrusses+=span>75.f;
-        require(bridge.trussHeight>=6.35f && bridge.trussStart>=bridge.start && bridge.trussEnd<=bridge.end &&
-            bridge.trussEnd-bridge.trussStart>=span*.80f,"A motorway through truss has insufficient deck clearance");
+        const bool through=bridge.trussHeight>=6.35f;
+        longTrusses+=span>75.f && through;
+        const bool pony=span<=112.f && bridge.trussHeight>=std::max(2.85f,span/22.f) && bridge.trussHeight<=5.92f;
+        require((through || pony) && bridge.trussStart>=bridge.start && bridge.trussEnd<=bridge.end &&
+            bridge.trussEnd-bridge.trussStart>=span*.80f,"A motorway truss has insufficient depth or deck clearance");
         for (float distance=bridge.trussStart;distance<bridge.trussEnd;distance+=4.f) {
             const auto at=road.atRouteDistance(distance);
             for (float side:{-1.f,1.f}) require(highway.hasBarrier(bridge.section,at.distance,side) &&
@@ -3793,6 +3807,15 @@ void expandedCity() {
             verifyAuxiliary(ramp.mergeHighway,ramp.mergeDistance,ramp.mergeSide,ramp.entrance,ramp.lanes());
         }
         if (ramp.connector()) {
+            if (ramp.interchange==9u) {
+                const V3 forward=rf::normalized(rf::cross(ramp.stations.front().right+ramp.stations.back().right,
+                    V3{0,1,0}));
+                for (std::size_t sample=1;sample<ramp.stations.size();++sample) {
+                    const auto step=ramp.stations[sample].center-ramp.stations[sample-1u].center;
+                    require(rf::dot(step,forward)>-.04f*rf::length(step),
+                        "A cross-city connector turns back to make a loop");
+                }
+            }
             const auto& source=sections.at(ramp.sourceHighway);
             const auto join=positionOn(source,ramp.sourceMergeDistance);
             const auto sourceGap=positionOn(source,ramp.sourceMergeDistance+(ramp.sourceGapStart+ramp.sourceGapEnd)*.5f).distance;
@@ -3824,8 +3847,8 @@ void expandedCity() {
             const float direct=rf::flatDistance(first,last);
             const float ringSide=ramp.sourceHighway==0u?ramp.sourceMergeSide:ramp.mergeSide;
             const bool flyover=radialEnd && Highway::travelSign(ringSide)>0.f;
-            require(ramp.length()<=(flyover?700.f:radialEnd?430.f:590.f) &&
-                (!radialEnd || flyover || ramp.length()<direct*1.35f),
+            const float maximum=flyover?700.f:radialEnd?430.f:ramp.directionalFlyover?direct*1.48f:590.f;
+            require(ramp.length()<=maximum && (!radialEnd || flyover || ramp.length()<direct*1.35f),
                 "A motorway interchange takes an unnecessarily long route");
             if (radialEnd) {
                 const bool intoCity=ramp.sourceHighway==0u;
@@ -4420,36 +4443,66 @@ void riverAndAirport() {
 void airportFlightsAndParkway() {
     const auto& city=cityLayout();
     const auto& highway=city.highway();
-    unsigned entries=0,exits=0;
-    unsigned entrance=~0u,exit=~0u;
+    constexpr unsigned noRamp=~0u;
+    std::array<unsigned,2> entrances{noRamp,noRamp},exits{noRamp,noRamp};
+    const auto& ring=highway.sections().front();
     for (const auto& road:highway.sections()) {
         if (road.interchange!=airport::interchange) continue;
-        entries+=road.entrance;
-        exits+=!road.entrance;
-        (road.entrance?entrance:exit)=unsigned(&road-highway.sections().data());
+        auto& connection=(road.entrance?entrances:exits)[road.mergeSide>0.f];
+        require(connection==noRamp,"The airport interchange duplicates a movement");
+        connection=unsigned(&road-highway.sections().data());
         require(!road.mainline() && !road.connector() && road.mergeHighway==0u &&
-            road.mergeSide<0.f && city.streets()[road.street].airportAccess,
-            "The airport slip road does not connect to the Beltway");
+            city.streets()[road.street].airportAccess,"The airport slip road does not connect to the Beltway");
         const auto foot=road.stations.front().center;
         require(std::abs(city.elevation(foot.x,foot.z)-foot.y)<.13f,
             "An airport motorway slip street has a discontinuous approach");
         const auto merge=road.stations.back().center;
-        require(std::abs(highway.sections().front().at(road.mergeDistance).center.y-merge.y)<.08f,
+        require(std::abs(ring.at(road.mergeDistance).center.y-merge.y)<.08f,
             "An airport motorway slip street has a raised merge");
+        require(road.length()<1.22f*rf::flatDistance(foot,merge),"An airport slip road loops before merging");
     }
-    require(entries==1u && exits==1u,"Airport Parkway lost the Beltway entrance or exit");
-    const auto& ontoRing=highway.sections()[entrance];
-    const auto& fromRing=highway.sections()[exit];
-    const auto fork=city.streets()[ontoRing.street].junctions[0];
-    const auto& forkNode=city.junctions()[fork];
-    require(forkNode.motorwayFork && city.streets()[fromRing.street].junctions[0]==fork &&
-        forkNode.streets.size()==3u,"The M3 slip roads do not share an exclusive motorway fork");
+    using namespace route_detail;
+    const auto usesRamp=[](std::span<const RoadLeg> route,unsigned index) {
+        return std::ranges::any_of(route,[=](const RoadLeg& leg) {
+            return leg.surface==RouteSurface::Ramp && leg.section==index;
+        });
+    };
+    std::array<unsigned,2> forks{};
+    for (const float side:{-1.f,1.f}) {
+        const auto direction=Highway::travelSign(side);
+        const auto index=unsigned(side>0.f);
+        const auto entrance=entrances[index],exit=exits[index];
+        require(entrance!=noRamp && exit!=noRamp,"Airport Parkway lost a Beltway entry or exit direction");
+        const auto& ontoRing=highway.sections()[entrance];
+        const auto& fromRing=highway.sections()[exit];
+        const auto fork=city.streets()[ontoRing.street].junctions[0];
+        forks[index]=fork;
+        require(city.junctions()[fork].motorwayFork && city.streets()[fromRing.street].junctions[0]==fork,
+            "An M3 entry and exit do not share their expressway junction");
+        const auto deck=ring.atRouteDistance(fromRing.mergeDistance-130.f*direction);
+        const auto towardAirport=fastestRoute(city,{}, {city.airportArrival(),1}, HighwayContact{
+            .height=deck.center.y,.distance=deck.distance,.offset=side*Highway::laneCenter(2),.section=0u});
+        require(usesRamp(towardAirport,exit) && !usesRamp(towardAirport,exits[1u-index]),
+            "Guidance to the airport skips the direct exit for the current carriageway");
+        const auto nextExit=std::ranges::min_element(highway.sections(),{},[&](const HighwaySection& road) {
+            if (road.mainline() || road.connector() || road.entrance || road.mergeHighway ||
+                road.mergeSide!=side || road.interchange==airport::interchange)
+                return std::numeric_limits<float>::max();
+            return ring.station(direction*(road.mergeDistance-ontoRing.mergeDistance));
+        });
+        const auto towardRing=fastestRoute(city,{city.airportArrival(),-1},
+            {{nextExit->street,city.streets()[nextExit->street].length*.6f},-1},std::nullopt);
+        require(usesRamp(towardRing,entrance) && !usesRamp(towardRing,entrances[1u-index]),
+            "Guidance from the airport skips the direct entry for the requested carriageway");
+    }
+    require(forks[0]!=forks[1] && city.junctions()[forks[0]].streets.size()==3u &&
+        city.junctions()[forks[1]].streets.size()==4u,"The airport forks overlap or block through lanes");
     float parkwayLength=0.f;
     RoadPoint postedCheck{};
     for (const auto& road:city.streets()) if (road.airportExpress) {
         parkwayLength+=road.length;
         const auto id=unsigned(&road-city.streets().data());
-        if (road.junctions[0]==fork) {
+        if (road.junctions[0]==forks[0]) {
             require(road.heading(0.f,true).z>.995f && road.curved(),"The M3 fork does not approach both slips tangentially");
             postedCheck={id,road.length*.83f};
         }
@@ -4465,25 +4518,6 @@ void airportFlightsAndParkway() {
     }
     require(parkwayLength>1000.f && streetSpeedLimitKph(city,city.roadPosition(postedCheck))==90u,
         "Airport Parkway has no continuous expressway section");
-    using namespace route_detail;
-    const auto& ring=highway.sections().front();
-    const auto deck=ring.atRouteDistance(fromRing.mergeDistance-130.f);
-    const auto towardAirport=fastestRoute(city,{}, {city.airportArrival(),1}, HighwayContact{
-        .height=deck.center.y,.distance=deck.distance,.offset=-Highway::laneCenter(2),.section=0u});
-    const auto usesRamp=[](std::span<const RoadLeg> route,unsigned index) {
-        return std::ranges::any_of(route,[=](const RoadLeg& leg) {
-            return leg.surface==RouteSurface::Ramp && leg.section==index;
-        });
-    };
-    require(usesRamp(towardAirport,exit),"Guidance to the airport bypasses the direct M3 slip road");
-    const auto nextExit=std::ranges::min_element(highway.sections(),{},[&](const HighwaySection& road) {
-        if (road.mainline() || road.connector() || road.entrance || road.mergeHighway || road.mergeSide>=0.f)
-            return std::numeric_limits<float>::max();
-        return ring.station(road.mergeDistance-ontoRing.mergeDistance);
-    });
-    const auto towardRing=fastestRoute(city,{city.airportArrival(),-1},
-        {{nextExit->street,city.streets()[nextExit->street].length*.6f},-1},std::nullopt);
-    require(usesRamp(towardRing,entrance),"Guidance from the airport bypasses the direct M40 entrance");
 
     constexpr auto count=airport::stands.size();
     std::array<unsigned,8> phases{};
@@ -4800,6 +4834,44 @@ void fullRace(Venue venue,CarClass model,bool strict,const WeatherFrame* weather
 }
 int main() {
     try {
+        {
+            scene_detail::RouteMomentum prediction;
+            require(prediction.update(56.f,.016f,false)==56.f,"A fresh route lost the measured speed");
+            for (int i=0;i<4;++i) prediction.update(0.f,.1f,true);
+            require(prediction.speed>40.f,"Hard braking dropped read-ahead too early");
+            require(prediction.update(0.f,.016f,false)==0.f,"A changed route retained stale requests");
+            prediction.update(24.f,.016f,false);
+            for (int i=0;i<11;++i) prediction.update(0.f,.1f,true);
+            require(prediction.speed==0.f,"A stationary car kept predicting indefinitely");
+            float chaseYaw=0.f;
+            for (int i=0;i<24;++i) {
+                const float next=scene_detail::advanceChaseYaw(chaseYaw,i%2?rf::pi:-rf::pi,1.f/12.f);
+                const auto step=std::remainder(next-chaseYaw,2.f*rf::pi);
+                require(step>=-.0001f && step<=.4001f,"Chase camera snapped on a reversing car");
+                chaseYaw=next;
+            }
+            require(std::abs(std::abs(chaseYaw)-rf::pi)<.003f,"Reverse chase never reached travel direction");
+            scene_detail::CornerRetention turn;
+            turn.begin({0,0,0});
+            for (unsigned index=0;index<60u;++index) turn.keep(index);
+            turn.advance({1,0,2},.08f);
+            require(turn.count==20u && turn.batches.back()==19u,"Turn retention overflowed its nearest structural slots");
+            for (int tick=0;tick<14;++tick) turn.advance({},.1f);
+            require(!turn.count,"A stopped car retained old meshes indefinitely");
+            turn.begin({});
+            turn.keep(14);
+            turn.advance({0,0,50},.01f);
+            require(!turn.count && !turn.remaining,"A teleport carried stale road geometry");
+            using Warm=scene_detail::ViewWarmup;
+            Warm warm;
+            require(warm.step(1,0,false,false,0)==Warm::State::Working,"Missing structures bypassed loading");
+            for (int i=0;i<10;++i)
+                require(warm.step(0,1,false,false,1)==Warm::State::Working,"Texture preparation timed out too soon");
+            require(warm.step(0,0,true,false,0)==Warm::State::Working &&
+                warm.step(0,0,false,false,0)==Warm::State::Ready,"A new mesh needs another visibility pass");
+            for (int i=0;i<5;++i) warm.step(1,0,false,false,0);
+            require(warm.step(1,0,false,false,0)==Warm::State::Stalled,"Unresolvable loading must terminate");
+        }
         suburbanYardsAndTrafficLights();
         temporalScaleUnderLoad();
         sceneryVisibility();

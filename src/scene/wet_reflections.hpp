@@ -31,12 +31,13 @@ struct WetSurfaceFilm {
     void coatAsphalt(gfx::Material& material,StreetReflections street,float parallaxFade,float distance) const {
         const auto band=unsigned(street);
         const float footprint=street>=StreetReflections::ScreenSpace?unresolvedFilm(distance):0.f;
-        const float indirect=std::array{0.f,.064f,.096f,.11f}[band];
-        const float film=asphalt*std::array{0.f,.34f,.65f,.73f}[band];
-        material.indirectSpecular=indirect+film*(1.f-.28f*footprint);
-        material.wetness*=damp*std::array{.26f,.59f,.78f,.86f}[band];
+        const float indirect=std::array{0.f,.064f,.13f,.145f}[band];
+        const float film=asphalt*std::array{0.f,.34f,.74f,.86f}[band];
+        material.indirectSpecular=rf::clamp(indirect+film*(1.f-.28f*footprint));
+        material.surfaceWaterFilm=street!=StreetReflections::Off;
+        material.wetness*=damp*std::array{.26f,.59f,.85f,.95f}[band];
         material.clearcoat=asphalt*std::array{0.f,.10f,.24f,.36f}[band];
-        const float smoothFilm=std::array{.47f,.39f,.280f,.250f}[band];
+        const float smoothFilm=std::array{.47f,.39f,.269f,.225f}[band];
         // Keep ground coverage in the retention map. Broaden the specular lobe
         // at distance without losing the rougher finish of road repairs.
         material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
@@ -89,6 +90,7 @@ struct WetSurfaceFilm {
         const float smoothPool=std::array{.76f,.32f,.145f,.086f}[band];
         material.roughness=rf::mix(.78f,smoothPool+.063f*impacts+.15f*footprint,pools);
         material.wetness=std::array{0.f,.46f,.73f,.89f}[band]*pools;
+        material.surfaceWaterFilm=street!=StreetReflections::Off;
         material.clearcoat=std::array{0.f,.31f,.68f,.86f}[band]*pools;
         material.clearcoatRoughness=rf::mix(.24f,.085f+.078f*impacts+.12f*footprint,pools);
         material.normalScale*=1.f-.80f*footprint;

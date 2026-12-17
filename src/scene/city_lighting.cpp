@@ -26,19 +26,50 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     auto& world=*city_;
     auto environment=world.environment;
     environment.useReflectionGeometry=true;
-    environment.contactShadows=false;
     const auto& graphics=renderer_.settings().effective;
+    environment.contactShadows=graphics.shadows>=gfx::Quality::High && options_.localLights>=2u;
     camera.farPlane=std::max({camera.farPlane,streetLampVisibility,
         buildingViewDistance(std::max(cityMinimumViewDistance,graphics.viewDistance),options_.materialDetail>=3)});
     const ViewBounds view(camera,aspect_);
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
         options_.clouds,options_.haze);
+    const auto& layout=cityLayout();
+    const float urban=layout.urbanDensity(car);
+    const V3 toCentre{680.f-camera.position.x,0.f,480.f-camera.position.z};
+    const float distance=rf::length(toCentre);
+    const float night=1.f-smooth(-.21f,-.025f,environment.sunDirection.y);
+    if (options_.atmosphere && night>0.f) {
+        const float scatter=night*(.23f+.77f*std::max(urban,1.f-smooth(500.f,4600.f,distance)))*
+            (.84f+.46f*weather.cloud+.22f*weather.rain);
+        // Blend the city dome through the centre so its horizon cannot flip between frames.
+        environment.horizonGlowDirection=distance>1.f?toCentre*(smooth(30.f,330.f,distance)/distance):V3{};
+        environment.horizonGlow=colored(blend({.047f,.030f,.063f,1},{.028f,.039f,.077f,1},urban),scatter);
+    }
     // Let pavement radiance return softly onto walls and undersides using the
     // existing hemisphere term. Wet pavement absorbs more diffuse fill.
-    const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,cityLayout().urbanDensity(car))*
+    const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,urban)*
         rf::mix(1.f,.62f,weather.wetness);
     environment.groundColor=blend(environment.groundColor,{.110f,.077f,.057f,1.f},pavementBounce);
+    const float port=1.f-smooth(24.f,128.f,layout.waterDistance(car.x,car.z));
+    environment.groundColor=blend(environment.groundColor,{.024f,.055f,.066f,1.f},night*port*.56f);
+    environment.horizonGlow=blend(environment.horizonGlow,{.013f,.058f,.067f,1.f},port*night*.74f);
+    // Average the aperture around the windscreen, including the direction of
+    // travel. Only metering changes here. Geometry retains its local lighting.
+    if (graphics.autoExposure) {
+        const auto axis=V3{camera.direction.x,0.f,camera.direction.z};
+        const auto right=V3{axis.z,0.f,-axis.x};
+        float cover=0.f;
+        for (int j=-1;j<=1;++j) for (int i=-1;i<=1;++i) {
+            const auto eye=car+axis*(3.25f+float(j)*6.f)+right*(float(i)*3.2f);
+            const auto span=layout.highway().contact(eye+V3{0,34.f,0},0.f);
+            if (!span) continue;
+            const float gap=span->height-eye.y;
+            cover+=smooth(1.7f,4.f,gap)*(1.f-smooth(13.f,34.f,gap))*
+                (i==0?.50f:.25f)*(j==0?.50f:.25f);
+        }
+        environment.exposureKey*=1.f+rf::mix(.13f,.069f,night)*cover;
+    }
     const auto& caps=renderer_.capabilities();
     const bool capturesReflectionViews=!caps.nativeDirect3D12 && !caps.nativeDirect3D11;
     bool planarWater=false;
@@ -60,7 +91,7 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
         shadowDistance,shadowReceiverLead,planarWater,race,alpha,std::clamp(dt,0.f,.1f),preloadView};
     environment.deltaSeconds=std::min(.1f,dt);
     environment.speedEffects=speedEffects;
-    const float speedExposure=rf::mix(.20f,1.17f,smooth(3.f,73.f,roadSpeed));
+    const float speedExposure=rf::mix(.16f,1.21f,smooth(5.f,60.f,roadSpeed));
     const float cameraExposure=rf::mix(1.f,.24f,smooth(0.f,.85f,inspect));
     const float boostExposure=1.f-.35f*rf::clamp(speedEffects.radialBlur);
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
@@ -102,10 +133,11 @@ void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,c
 }
 
 void Scene::drawCityWeather(const WeatherFrame& weather,V3 car,V3 ahead) {
-    if (weather.fog<=.50f || renderer_.settings().effective.volumetricFog<gfx::Quality::Medium) return;
+    if ((weather.fog<=.50f && weather.rain<=.19f) || renderer_.settings().effective.volumetricFog<gfx::Quality::Medium) return;
     const auto position=car+ahead*13.f;
     const float coast=1.f-smooth(16.f,65.f,cityLayout().waterDistance(position.x,position.z));
-    const float density=.0011f*coast*smooth(.50f,.94f,weather.fog);
+    const float density=.00138f*coast*std::max(smooth(.50f,.94f,weather.fog),
+        .69f*smooth(.19f,.91f,weather.rain));
     if (density<=.00005f) return;
 
     // The atmosphere already attenuates the full scene. Add a shallow moving layer at the waterline.

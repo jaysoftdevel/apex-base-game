@@ -14,6 +14,27 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     const auto require=[](bool passed,const char* message) { if (!passed) throw std::runtime_error(message); };
     std::filesystem::create_directories(out);
     {
+        WorldArt index;
+        index.indexBatches();
+        for (unsigned segment=0;segment<34u;++segment) {
+            const auto first=unsigned(index.lights.size());
+            index.lights.push_back(gfx::pointLightLumens({float(segment)*6.f,-2.f,1.f},300.f,4.f));
+            index.lights.push_back(gfx::pointLightLumens({float(segment)*6.f,2.f,1.f},300.f,4.f));
+            index.entryLights.push_back(first+1u);
+            index.indexNewBatches();
+        }
+        const auto verify=[&](const SceneVisibility& tree,const std::vector<unsigned>& ids,bool entrances) {
+            std::vector<unsigned> found;
+            tree.query([](const auto&) { return true; },[&](unsigned item,const auto&) { found.push_back(ids[item]); });
+            std::ranges::sort(found);
+            require(found.size()==34u,"Appended fixture trees lost or duplicated a light");
+            for (unsigned i=0;i<found.size();++i)
+                require(found[i]==2u*i+unsigned(entrances),"A streamed light was assigned to the wrong visibility tree");
+        };
+        verify(index.fixtureVisibility,index.fixtureLights,false);
+        verify(index.entryLightVisibility,index.entryLights,true);
+    }
+    {
         const auto saved=menu_;
         menu_.graphics=graphics(GraphicsPreset::Minimal);
         setGraphics();
@@ -70,6 +91,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     });
     act({1});
     act({int(DriverSkill::Skilled)});
+    const auto residency=scene_.cityResidency(race_->racers.front().vehicle.state.position,500.f);
+    const auto& nearby=residency.nearby;
+    require(nearby.readyMeshes>0 && nearby.textures.readyBytes>0 && nearby.readyMeshes<=nearby.meshCount &&
+        nearby.meshes.readyBytes<=residency.registered.meshes.readyBytes &&
+        nearby.textures.readyBytes<=residency.registered.textures.readyBytes,
+        "City residency must count ready asset payloads within the measured area");
+    std::cout<<"City asset payload within 500 m: "<<nearby.meshes.readyBytes<<" / "<<nearby.meshes.targetBytes
+        <<" mesh bytes, "<<nearby.textures.readyBytes<<" / "<<nearby.textures.targetBytes<<" texture bytes"<<std::endl;
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
     require(worldArt.airportGuideSigns>=10u && worldArt.airportSpots.size()>=60u &&
@@ -79,6 +108,19 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         }),"The airport is missing guide signs or correctly aimed architectural lights");
     std::cout<<worldArt.airportGuideSigns<<" airport guide signs and "<<worldArt.airportSpots.size()
         <<" stable architectural spotlights\n";
+    std::vector<bool> shells(worldArt.buildingLods.size());
+    for (const auto& batch:worldArt.batches) {
+        if (batch.layer==SceneryLayer::Skyline && batch.buildingLod<shells.size() &&
+            !batch.streamed && renderer_.meshResident(batch.mesh)) shells[batch.buildingLod]=true;
+        if (batch.layer==SceneryLayer::Main && batch.streamed) {
+            if (batch.terrainFallbackTile && worldArt.fineTerrainTiles[batch.terrainFallbackTile-1u]) continue;
+            require(batch.coarse.value && renderer_.meshResident(batch.coarse),
+                "A streamed road or terrain patch lacks resident coverage");
+        }
+    }
+    require(!shells.empty() && std::ranges::all_of(shells,[](bool ready) { return ready; }),
+        "A building group has no resident skyline fallback");
+    std::cout<<shells.size()<<" building groups with resident silhouettes"<<std::endl;
     unsigned motorwayPaintBatches=0,streetPaintBatches=0,infrastructureBatches=0;
     for (const auto& batch:worldArt.batches) {
         if (!batch.roadMarking && batch.layer!=SceneryLayer::Infrastructure) continue;
@@ -152,7 +194,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     require(std::ranges::all_of(roofs,[](unsigned count){return count>=10u;}) && scene_.cityArt().steppedTowers>=10u,
         "Glassport is missing varied roofs or stepped skyscraper profiles");
     const auto& ring=city.highway().sections().front();
-    unsigned rearWings=0;
+    unsigned rearWings=0,largeComplexes=0;
+    float largestComplex=0.f;
     std::array<unsigned,4> districtBuildings{},suburbanHomes{};
     std::vector<unsigned> facadeSeeds;
     facadeSeeds.reserve(worldArt.mapBuildings.size());
@@ -160,6 +203,10 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         if (!building.landmark) {
             require(building.facadeSeed!=0u,"A generated building has no facade variation");
             facadeSeeds.push_back(building.facadeSeed);
+        }
+        if (building.landmark && building.commercial) {
+            largestComplex=std::max(largestComplex,4.f*building.halfWidth*building.halfDepth);
+            ++largeComplexes;
         }
         require(building.sourceStreet && *building.sourceStreet<city.streets().size(),
             "A building has no valid frontage street");
@@ -207,6 +254,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             ++rearWings;
         }
     }
+    require(largeComplexes>=6u && largestComplex>=2200.f,"Glassport is missing its large, street-accessible complexes");
+    std::cout<<largeComplexes<<" large urban complexes, largest footprint "<<largestComplex<<" square metres\n";
     std::ranges::sort(facadeSeeds);
     require(std::ranges::adjacent_find(facadeSeeds)==facadeSeeds.end(),"Generated buildings reuse a facade seed");
     std::cout<<facadeSeeds.size()<<" distinct generated building facade seeds\n";
@@ -645,7 +694,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             void submitted(const gfx::Draw& draw) override {
                 if (!draw.drawInCamera) return;
                 if (draw.material.receivesTireDecals) roadFilm=std::max(roadFilm,draw.material.wetness);
-                if (draw.objectId>=(1ull<<46) && draw.objectId<(1ull<<46)+256u && draw.material.probeReflectionsOnly)
+                if (draw.objectId>=(1ull<<46) && draw.objectId<(1ull<<46)+256u &&
+                    draw.material.clearcoat>0.f && !draw.material.surfaceWorld && draw.material.detail.cellsPerMetre>0.f)
                     paintFilm=std::max(paintFilm,draw.material.wetness);
             }
         } submitted;

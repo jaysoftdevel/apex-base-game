@@ -243,8 +243,12 @@ struct TrafficNetwork {
                 for (unsigned exit:node.streets) {
                     // Ambient routes follow through streets. A dead-end stub has no guaranteed turning bulb.
                     if (exit==entry) continue;
-                    if (node.motorwayFork && (city.streets()[entry].airportExpress==
-                        city.streets()[exit].airportExpress || i>0u)) continue;
+                    if (node.motorwayFork) {
+                        const bool incomingExpress=city.streets()[entry].airportExpress;
+                        const bool outgoingExpress=city.streets()[exit].airportExpress;
+                        if ((!incomingExpress && !outgoingExpress) || (incomingExpress!=outgoingExpress && i>0u))
+                            continue;
+                    }
                     const bool outgoing=city.streets()[exit].junctions[0]==index;
                     const auto& departures=streetLanes[exit][outgoing];
                     if (departures.empty()) continue;

@@ -138,6 +138,42 @@ void mailbox() {
     require(coherent,"The callback observed a torn or stale vehicle snapshot");
 }
 
+void meteredInjection() {
+    // Listen to the same loop at a fixed load. Do not change throttle, RPM or
+    // the turbo value when switching the nitrous valve.
+    const auto sample=[](float flow,bool electric,float throttle) {
+        VehicleAudioAssets assets;
+        EngineAudioProfile profile;
+        profile.layers.push_back({tone(rate/4,18),4200.f});
+        profile.voicing.firingOrder=electric?0u:8u;
+        profile.voicing.displacementLitres=electric?0.f:5.7f;
+        profile.voicing.intake=electric?0.f:.085f;
+        assets.engines.push_back(std::move(profile));
+        VehicleAudio mixer(std::move(assets));
+        VehicleAudioPhysics car;
+        car.rpm=4200.f;
+        car.idleRpm=780.f;
+        car.engineGain=1.f;
+        car.throttle=throttle;
+        car.load=throttle;
+        car.electric=electric;
+        car.gear=3;
+        car.injection=flow;
+        mixer.updateVehicleAudio(1.f/60.f,{.vehicles=std::span(&car,1),.generation=1});
+        hear(mixer,rate/5);
+        auto result=hear(mixer,rate/6);
+        for (const float v:result)
+            require(std::isfinite(v) && std::abs(v)<.9551f,"Nitrous air exceeded the mix headroom");
+        return result;
+    };
+    const auto baseline=sample(0.f,false,1.f);
+    auto active=sample(1.f,false,1.f);
+    for (std::size_t i=0;i<active.size();++i) active[i]-=baseline[i];
+    require(rms(active)>.0001f,"Open nitrous valve did not change the loaded intake");
+    require(sample(0.f,true,1.f)==sample(1.f,true,1.f),"Nitrous intake played on an electric motor");
+    require(sample(0.f,false,0.f)==sample(1.f,false,0.f),"Nitrous intake played at a closed throttle");
+}
+
 void engineAndDistance() {
     VehicleAudioAssets sound;
     sound.engines.resize(1);
@@ -895,6 +931,7 @@ int main() {
     try {
         pcmPlayback();
         mailbox();
+        meteredInjection();
         engineAndDistance();
         shiftingAndPedalRelease();
         displacementBass();
