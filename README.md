@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.122 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.123 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -43,6 +43,8 @@ Car paint and polished trim use separate paint and clearcoat roughness values. O
 On Direct3D 12, Reflection Quality enables opaque screen-space reflections for wet pavement and car paint. Medium and above blend nearby building reflections from a prefiltered, box-projected atlas where screen-space coverage falls away. The engine bakes the atlas from Glassport's building shapes during loading. High and Ultra sun shadows split near and far coverage in broad outdoor scenes, with stable texel alignment and a blended transition. Depth of Field uses the camera lens and focus distance with the opaque depth buffer. Both renderers use the same display transfer, with a soft highlight shoulder and hue-preserving gamut compression.
 
 Glassport uses a metre-scaled photo scan for close asphalt on eligible quality settings. Asphalt repairs follow the generated road surface and reuse its material maps. Source credits are recorded with the world assets. City lighting adjusts solar transmission, sky, wet ground bounce, streetlights and fog together from time of day and current weather.
+
+`--night-reference DIRECTORY --size 1920x1080` captures the same downtown viewpoints in dry, wet and rainy night conditions at fixed internal resolution. The output includes camera and streaming data for each image. Software rendering uses reduced effects and records that choice in its metadata.
 
 The Windows build compiles HLSL shaders ahead of time with the DirectX Shader Compiler. Bloom thresholds source HDR pixels before filtering the halo at half resolution, preserving small emissive details. Sun shadows use four hardware-filtered comparison taps with the same weights as the previous nine taps. It prepares the standard scene pipelines during startup and reuses the pipeline binaries on drivers with cache support. Direct3D 12 rejects covered fragments early and draws opaque shadow casters with a depth-only pass. The OpenGL renderer filters draw batches for the camera, shadows, and reflection captures independently. It retains valid sun shadow cascades when another cascade changes and uses roughness-filtered versions of the planar reflection. The OpenGL hardware path prepares its raster and compute shader variants during startup and reuses compatible cached binaries on subsequent starts. Linux software rendering uses Minimal for compatibility testing and render profiling.
 

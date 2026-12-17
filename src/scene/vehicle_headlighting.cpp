@@ -20,9 +20,10 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
                             const CityLighting& lighting,std::span<const Wheel> wheels) {
     const auto& damage=*look.damage;
     const float power=look.headlight*(1.f-damage.engine*.61f);
-    const float candela=13100.f*lighting.beamPower*power;
+    const float candela=11600.f*lighting.beamPower*power;
     const float reach=rf::mix(105.f,156.f,lighting.beamPower);
     const auto road=candela>1.f?lowBeamSupport(wheels):LowBeamSupport{};
+    float transmission=0.f;
     for (unsigned side=0;side<2u && candela>1.f;++side) {
         const float intact=art.lampOutput(damage,side,true,lod);
         if (intact<=0.f) continue;
@@ -32,6 +33,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         const float yaw=(side==0u?-1.f:1.f)*(.009f+.065f*(1.f-intact));
         const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-.011f-.10f*(1.f-intact),1.f});
         const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,intact);
+        transmission+=.5f*intact*cover.transmission;
         auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim,road),
             candela*intact*cover.transmission,reach,art.headlightTint());
         lamp.shadowId=vehicleLightBase+side;
@@ -41,6 +43,19 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         lamp.fogScattering=lighting.beamScattering*(.62f+.48f*cover.surfaceHaze);
         lamp.stableDirectLighting=true;
         renderer_.light(lamp);
+    }
+
+    if (options_.localLights>=2u && candela*transmission>800.f) {
+        const auto footprint=rf::transformPoint(pose,{0.f,0.f,7.2f});
+        const float roadHeight=cityCameraSurface(footprint);
+        if (std::abs(footprint.y-roadHeight)<1.9f) {
+            const float reflected=candela*transmission*.0046f*(1.f-.47f*lighting.rearRoadFilm);
+            auto bounce=gfx::spotLightLumens({footprint.x,roadHeight+.14f,footprint.z},{0,1,0},
+                reflected,9.5f,.69f,1.42f,{.88f,.76f,.64f,1});
+            bounce.sourceRadiusMetres=.80f;
+            bounce.stableDirectLighting=true;
+            renderer_.light(bounce);
+        }
     }
 
     if (look.reverse) for (unsigned side=0;side<2u;++side) {
@@ -66,7 +81,7 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
     const float right=art.lampOutput(damage,1u,true,lod);
     const float strength=left+right;
     const float fade=1.f-smooth(trafficHeadlampActivation*.75f,trafficHeadlampActivation,distance);
-    const float candela=735.f*strength*headlight*fade*(1.f-damage.engine*.61f);
+    const float candela=662.f*strength*headlight*fade*(1.f-damage.engine*.61f);
     if (candela<=1.f) return;
 
     const auto& leftLamp=art.lamp(VehicleLampKind::Head,0u,lod);

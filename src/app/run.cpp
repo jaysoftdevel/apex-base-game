@@ -74,14 +74,14 @@ int runApexRelay(int argc,char** argv) {
             reportGraphicsDriver(platform,renderer);
             return 0;
         }
-        const bool routeProfile=mode=="--route-profile";
+        const bool routeProfile=mode=="--route-profile",nightReference=mode=="--night-reference";
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
             captureFleet=mode=="--capture-fleet";
-        const bool diagnostic=capture || benchmark || benchmarkSuite || profile || routeProfile || workshop || newCar || career ||
+        const bool diagnostic=capture || benchmark || benchmarkSuite || profile || routeProfile || nightReference || workshop || newCar || career ||
             verifySession || verifyCityUpdate || captureFleet;
-        const bool routeSizedWindow=routeProfile && argc==6 &&
+        const bool routeSizedWindow=(routeProfile || nightReference) && argc==6 &&
             std::string_view(argv[3])=="--size" && std::string_view(argv[5])=="--windowed";
         const bool diagnosticWindow=routeSizedWindow || (diagnostic && argc==4 && std::string_view(argv[3])=="--windowed");
         const bool captureModel=newCar && argc==5 && std::string_view(argv[3])=="--model";
@@ -96,7 +96,7 @@ int runApexRelay(int argc,char** argv) {
             }
             capturedCar=*selected;
         }
-        const bool captureSize=(capture || profile || routeProfile || benchmark || benchmarkSuite || workshop || newCar ||
+        const bool captureSize=(capture || profile || routeProfile || nightReference || benchmark || benchmarkSuite || workshop || newCar ||
             verifyCityUpdate || captureFleet) &&
             (argc==5 || routeSizedWindow) && std::string_view(argv[3])=="--size";
         int width=verifySession?480:benchmark || benchmarkSuite?1920:capture || verifyCityUpdate?1024:1280;
@@ -118,6 +118,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --benchmark-suite DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --route-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --night-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --capture-workshop DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-career DIRECTORY [--windowed]\n"
@@ -281,6 +282,10 @@ int runApexRelay(int argc,char** argv) {
         }
         if (routeProfile) {
             game.captureRouteProfile(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (nightReference) {
+            game.captureNightReference(jsd::utf8_path(argv[2]));
             return 0;
         }
         if (capture) {

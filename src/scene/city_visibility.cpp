@@ -445,8 +445,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         // Separate CPU preparation from the shorter window for GPU uploads.
         // A fast approach can queue upcoming facade maps without filling VRAM
         // with their finest mips a full district in advance.
-        const float uploadLead=std::clamp(52.f+speed*3.1f,52.f,250.f);
-        const float preparationLead=std::clamp(116.f+speed*6.f,116.f,485.f);
+        const float uploadLead=std::clamp(48.f+speed*3.25f,48.f,271.f);
+        const float preparationLead=std::clamp(128.f+speed*7.6f,128.f,630.f);
         const float prepareDistance=std::min(buildingLimit,std::max(1000.f,detailDistance+lead));
         const float routeCorridor=std::clamp(detailDistance*.45f,64.f,140.f);
         constexpr float unreachable=std::numeric_limits<float>::max();
@@ -464,8 +464,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         }
         const float neighborhood=std::array{135.f,170.f,212.f,244.f}[options_.geometry]+std::min(speed*1.6f,76.f);
         struct ApproachingTile { const BuildingLod* tile; float uploadDistance,prepareDistance,rank; };
-        std::array<ApproachingTile,24> approachingMaterials{};
-        std::array<ApproachingTile,24> approachingMeshes{};
+        std::array<ApproachingTile,32> approachingMaterials{};
+        std::array<ApproachingTile,32> approachingMeshes{};
         unsigned materialCount=0,meshCount=0;
         const auto queueTile=[](auto& queue,unsigned& count,ApproachingTile candidate) {
             const auto where=std::upper_bound(queue.begin(),queue.begin()+count,candidate.rank,
@@ -556,7 +556,18 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 ++missingMeshes;
             }
         }
-        unsigned facadeTextures=32,surfaceTextures=16;
+        // Give continuous color and window lighting their own request slots.
+        // Finest mips and normal maps can prepare on the CPU in parallel.
+        unsigned previewTextures=24,facadeTextures=24,surfaceTextures=16;
+        for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
+            const int covered=std::min(previewEdge,facadeEdge(item.uploadDistance));
+            const auto rank=10.f+item.rank;
+            for (const auto color:item.tile->colorTextures)
+                prefetchTexture(color,covered,rank,previewTextures);
+            if (outdoor->fixtures>.01f)
+                for (const auto emission:item.tile->emissionTextures)
+                    prefetchTexture(emission,emissionMip(item.uploadDistance,covered),rank+2.f,previewTextures);
+        }
         for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
             const int refinement=facadeEdge(item.prepareDistance);
             const int upload=facadeEdge(item.uploadDistance);
@@ -566,7 +577,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                     rank,facadeTextures,refinement);
             if (outdoor->fixtures>.01f)
                 for (const auto emission:item.tile->emissionTextures)
-                    prefetchTexture(emission,emissionMip(item.uploadDistance,upload),rank+6.f,facadeTextures,
+                    prefetchTexture(emission,emissionMip(item.uploadDistance,previewEdge),rank+6.f,facadeTextures,
                         emissionMip(item.prepareDistance,refinement));
             if (options_.materialDetail>=2u && item.prepareDistance<detailDistance)
                 for (const auto surface:item.tile->surfaceTextures)
@@ -1096,12 +1107,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         }
         material.normalScale*=materialFade;
         if (buildingSurface && source.alphaMode==gfx::AlphaMode::Opaque) {
-            // Converge to a matte shell finish before the geometry handoff.
-            // Resident color stays visible through the independent mip reveal.
+            // Widen unresolved highlights while preserving the original
+            // finish. Glass and metal retain reflection energy in the shell.
             const float facades=smooth(80.f,292.f,finishDistance);
-            material.roughness=rf::mix(material.roughness,std::max(.79f,material.roughness),facades);
-            material.clearcoat*=1.f-facades*.79f;
-            material.indirectSpecular*=1.f-facades*.52f;
+            const float r=material.roughness;
+            material.roughness=std::sqrt(std::min(1.f,r*r+facades*.055f));
+            material.clearcoatRoughness=std::min(1.f,material.clearcoatRoughness+facades*.09f);
+            material.indirectSpecular*=1.f-facades*.11f;
         }
         if (!detailedMaterial) {
             material.surface=gfx::SurfaceKind::Textured;

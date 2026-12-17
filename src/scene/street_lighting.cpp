@@ -16,7 +16,7 @@ void balanceStreetLampPools(WorldArt& world) {
     for (unsigned index=0;index<world.streetLights.size();++index) {
         const auto& optic=world.lights[world.streetLights[index]];
         const bool motorway=optic.spotPattern==gfx::SpotPattern::Roadway;
-        const float reach=motorway?89.f:34.f;
+        const float reach=motorway?94.f:39.f;
         float crowd=0.f;
         emitters.query([&](const rf::VisibilityBounds& bounds) {
             return lightBoundsDistanceSquared(optic.position,bounds)<reach*reach;
@@ -30,7 +30,7 @@ void balanceStreetLampPools(WorldArt& world) {
             const float distance=std::hypot(delta.x,delta.z);
             crowd+=1.f-smooth(reach*.38f,reach,distance);
         });
-        world.streetLightOverlapGain[index]=std::clamp(1.f/(1.f+.42f*crowd),.63f,1.f);
+        world.streetLightOverlapGain[index]=std::clamp(1.f/(1.f+.56f*crowd),.57f,1.f);
     }
 }
 
@@ -76,7 +76,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         if (rangeFade>0.f) {
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
-            light.intensity*=power*rangeFade*overlap*(source.spotPattern==gfx::SpotPattern::Roadway?.79f:.84f);
+            light.intensity*=power*rangeFade*overlap*(source.spotPattern==gfx::SpotPattern::Roadway?.68f:.75f);
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
             const float shadowFade=castShadows && source.castShadow && shadows.count<shadows.volumes.size()?
