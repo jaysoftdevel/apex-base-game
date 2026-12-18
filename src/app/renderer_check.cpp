@@ -39,8 +39,20 @@ void reportGraphicsCapabilities(const rf::gfx::Capabilities& caps) {
         std::cout<<"Shader model "<<(caps.shaderModel>>4)<<'.'<<(caps.shaderModel&0x0fu)
             <<" | enhanced barriers "<<yes(caps.enhancedBarriers)
             <<" | variable-rate shading "<<yes(caps.variableRateShading)<<'\n';
-        std::cout<<"Mesh shaders in use "<<yes(caps.meshShaders)
-            <<" | ray tracing in use "<<yes(caps.hardwareRayTracing)<<'\n';
+        std::cout<<"NVIDIA adapter "<<yes(caps.nvidiaAdapter)
+            <<" | unified memory "<<yes(caps.unifiedMemory)
+            <<" | startup local memory budget ";
+        if (caps.localVideoMemoryBudgetBytes) std::cout<<caps.localVideoMemoryBudgetBytes/(1024u*1024u)<<" MiB\n";
+        else std::cout<<"unavailable\n";
+        std::cout<<"Supported features | mesh shaders "<<yes(caps.meshShaders)
+            <<" | wave operations "<<yes(caps.waveOps)<<" | native FP16 "<<yes(caps.nativeFloat16)
+            <<" | shader execution reordering "<<(caps.shaderExecutionReordering?"yes":"unconfirmed")<<'\n'
+            <<"DXR tier "<<caps.rayTracingTier/10u<<'.'<<caps.rayTracingTier%10u
+            <<" | hardware ray tracing available "<<yes(caps.hardwareRayTracing)
+            <<" | DLSS runtime available "<<yes(caps.vendorUpscaling)<<'\n'
+            <<"Low-latency presentation "<<yes(caps.lowLatencyPresentation);
+        if (caps.maximumFrameLatency) std::cout<<" | maximum queued frames "<<caps.maximumFrameLatency;
+        std::cout<<"\nSee frames.csv from a profile for actual DXR and DLSS activity.\n";
     }
 }
 
@@ -56,7 +68,7 @@ void reportGraphicsAdapters(const rf::Platform* platform) {
     for (const auto& adapter:rf::Platform::graphicsAdapters(platform)) {
         std::cout<<"DXGI "<<adapter.name<<(adapter.current?" (active adapter)":"")
             <<" | PCI "<<std::hex<<std::setfill('0')<<std::setw(4)<<adapter.vendorId<<':'
-            <<std::setw(4)<<adapter.deviceId<<std::dec<<std::setfill(' ')
+            <<std::setw(4)<<adapter.deviceId<<" | LUID 0x"<<adapter.nativeId<<std::dec<<std::setfill(' ')
             <<" | dedicated memory "<<adapter.dedicatedBytes/(1024u*1024u)<<" MiB"
             <<" | "<<(adapter.software?"software":"hardware");
         if (const auto level=adapter.d3d11FeatureLevel)
@@ -71,6 +83,14 @@ void reportGraphicsAdapters(const rf::Platform* platform) {
         }
         if (const auto tier=adapter.d3d12ResourceBindingTier)
             std::cout<<" | resource binding tier "<<tier;
+        if (adapter.d3d12FeatureLevel) {
+            std::cout<<" | DXR tier "<<adapter.d3d12RayTracingTier/10u<<'.'<<adapter.d3d12RayTracingTier%10u
+                <<" | mesh shader support "<<(adapter.d3d12MeshShaders?"yes":"no")
+                <<" | wave operations "<<(adapter.d3d12WaveOps?"yes":"no")
+                <<" | native FP16 "<<(adapter.d3d12NativeFloat16?"yes":"no");
+            if (adapter.localVideoMemoryBudgetBytes)
+                std::cout<<" | local budget "<<adapter.localVideoMemoryBudgetBytes/(1024u*1024u)<<" MiB";
+        }
         std::cout<<'\n';
     }
 }
@@ -156,6 +176,15 @@ void verifyRenderer(rf::Platform& platform) {
         high.upscaler!=gfx::Upscaler::Temporal || maximum.localExposure>=.2f ||
         high.renderScale>=1.f || high.viewDistance<=800.f || maximum.viewDistance<=high.viewDistance)
         throw std::runtime_error("High and Max lost their quality settings");
+    if (maximum.renderScale!=1.f || maximum.upscaler!=gfx::Upscaler::Temporal ||
+        maximum.anisotropy!=16 || maximum.illuminationQuality!=gfx::Quality::Ultra ||
+        maximum.ambientOcclusion!=gfx::Quality::Ultra || maximum.shadows!=gfx::Quality::Ultra ||
+        maximum.bloom!=gfx::Quality::Ultra || !maximum.autoExposure ||
+        maximum.volumetricFog!=gfx::Quality::Ultra || maximum.directLightSamples<32 ||
+        !maximum.worldIllumination || !maximum.worldRayReflections || !maximum.reservoirLighting ||
+        maximum.localExposure<=0.f || maximum.sharpening<=0.f ||
+        graphics(GraphicsPreset::Max).streetReflections!=StreetReflections::Hybrid)
+        throw std::runtime_error("Max lost native detail, wet reflection, exposure or lighting settings");
     const std::array presets{
         std::pair{"Minimal",minimal},
         std::pair{"Performance",relay::graphics(GraphicsPreset::Performance,tier).renderer},
@@ -235,6 +264,16 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.end();
         renderer.validateFrame();
         renderer.check();
+        if (native && settings==maximum) {
+            const auto& stats=renderer.statistics();
+            if (stats.dlssActive || stats.renderWidth!=stats.outputWidth || stats.renderHeight!=stats.outputHeight)
+                throw std::runtime_error("Native Max unexpectedly used a scaled render target");
+            if ((stats.dxrShadows || stats.dxrReflections) && !renderer.capabilities().hardwareRayTracing)
+                throw std::runtime_error("DXR activity was reported on an unsupported adapter");
+            std::cout<<"Max verification frame | DXR reflections "<<(stats.dxrReflections?"active":"inactive")
+                <<" | DXR shadows "<<(stats.dxrShadows?"active":"inactive")
+                <<" | "<<stats.dxrInstances<<" instances | "<<stats.dxrBytes<<" bytes | DLSS off at native resolution\n";
+        }
         if ((native || renderer.capabilities().nativeDirect3D11) && settings.renderScale<1.f) {
             const auto& stats=renderer.statistics();
             if (!stats.renderWidth || !stats.renderHeight ||
@@ -556,6 +595,37 @@ void verifyRenderer(rf::Platform& platform) {
                 std::to_string(farSharp)+" to "+std::to_string(farFiltered)+")");
         renderer.destroyTexture(windowMap);
         std::cout<<"Window emission is filtered in the distance and retains its near texture detail\n";
+    }
+    {
+        // A shaded pavement patch should pick up the sky, including at a
+        // reduced scene size and without a directional light or GI pass.
+        auto reduced=minimal;
+        reduced.renderScale=.325f;
+        const auto report=renderer.setSettings(reduced);
+        if (std::abs(report.effective.renderScale-reduced.renderScale)>.001f)
+            throw std::runtime_error("Minimal resolution budget was clamped");
+        gfx::Environment shade;
+        shade.sunIntensity=shade.fogDensity=0.f;
+        shade.sunIlluminanceLux=0.f;
+        shade.groundColor={.21f,.20f,.19f,1.f};
+        shade.skyColor={.43f,.55f,.72f,1.f};
+        gfx::Material patch;
+        patch.albedoTexture=asphalt;
+        patch.roughness=1.f;
+        patch.indirectSpecular=0.f;
+        const auto sample=[&](float ambient) {
+            shade.ambientIntensity=ambient;
+            renderer.begin({{}, {0,0,1},56.f,.08f},shade);
+            renderer.primitive(gfx::Primitive::Box,{{0,0,4},{7.f,5.f,.08f},0.f},patch);
+            renderer.end();
+            const auto image=renderer.captureRgba();
+            const auto at=(std::size_t(image.height/2)*image.width+image.width/2)*4u;
+            return int(image.rgba[at+1]);
+        };
+        const int dark=sample(0.f),lit=sample(.92f);
+        if (lit<dark+14 || lit>160)
+            throw std::runtime_error("Minimal shaded pavement lost sky illumination or clipped");
+        std::cout<<"Minimal ambient lighting verified ("<<dark<<" to "<<lit<<" green channel)\n";
     }
     const auto& shaders=renderer.shaderCacheStatistics();
     if (build.planned && (shaders.compiled!=build.compiled || shaders.loaded!=build.cached))

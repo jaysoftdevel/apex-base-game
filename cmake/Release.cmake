@@ -8,7 +8,8 @@ function(relay_compile_facades materials)
         return()
     endif()
     # Loose assets and world packs consume the same native BC7/BC5 output.
-    file(GLOB facade_inputs CONFIGURE_DEPENDS "${materials}/facade-hd-*.png" "${materials}/facade-urban-*.png")
+    file(GLOB facade_inputs CONFIGURE_DEPENDS "${materials}/facade-hd-*.png" "${materials}/facade-urban-*.png"
+        "${materials}/facade-core-*.png")
     set(cache "${CMAKE_BINARY_DIR}/compiled-facades/$<CONFIG>")
     set(outputs)
     foreach(facade IN LISTS facade_inputs)

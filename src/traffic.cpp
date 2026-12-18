@@ -31,6 +31,7 @@ struct Lane {
     unsigned previous=noLane, junction=noLane;
     float stopLineAhead{};
     bool signalled{},alternate{},overnightFlash{};
+    unsigned stage{},stageCount{2};
     unsigned priority{};
     int turnSignal{};
     bool spawnable=true,freightOnly{};
@@ -178,8 +179,8 @@ struct TrafficNetwork {
             const bool startOnRamp=street.rampDirection && !forward;
             const bool endOnRamp=street.rampDirection && forward;
             const float start=startOnRamp?0.f:std::min(city.junctions()[origin].radius+.7f,street.length*.40f);
-            const float stop=marks.stop>0.f?marks.stop+.29f:target.radius+.8f;
-            const float end=street.length-(endOnRamp?0.f:std::min(stop+2.55f,street.length*.48f));
+            const float stop=marks.stop>0.f?marks.stop+ApproachMarkings::barWidth:target.radius+.8f;
+            const float end=street.length-(endOnRamp?0.f:std::min(stop+2.55f,std::max(street.length*.48f,street.length-start-1.6f)));
             const float entryStation=forward?start:street.length-start;
             const float limit=float(street.rampDirection?50u:streetSpeedLimitKph(city,street.at(entryStation)))/3.6f;
             for (unsigned track=0;track<street.lanesPerDirection();++track) {
@@ -189,8 +190,13 @@ struct TrafficNetwork {
                 spec.junction=endOnRamp?noLane:destination;
                 spec.signalled=marks.signalled;
                 spec.alternate=marks.alternate;
+                spec.stage=marks.stage;
+                spec.stageCount=marks.stageCount;
                 spec.overnightFlash=marks.overnightFlash;
-                spec.priority=streetApproachPriority(street);
+                // Use the same right of way as the painted teeth and yield sign,
+                // including equal-width approaches at a skewed T intersection.
+                spec.priority=streetApproachPriority(street)*2u;
+                if (marks.giveWay && spec.priority>0u) --spec.priority;
                 spec.freightOnly=street.access==CityStreet::AirportAccess::Freight;
                 spec.spawnable=!spec.freightOnly && (track==street.lanesPerDirection()-1 || (id+track)%3u==0u);
                 const float offset=street.laneCenter(forward,track);
@@ -272,7 +278,15 @@ struct TrafficNetwork {
                     lanes[link].turnSignal=turn;
                     lanes[link].spawnable=false;
                     lanes[link].next.push_back(target);
-                    sample(link,0.f,1.f,1.f/std::max(6.f,std::ceil((span+control)/1.15f)),[&](float t) {
+                    if (node.islandRadius>0.f) {
+                        auto& arc=lanes[link];
+                        const int ringLane=right || (!left && (i>0u || approaches.size()==1u))?1:-1;
+                        arc.turnSpeedCap=std::sqrt(node.circulatingRadius(ringLane)*3.6f);
+                        for (auto p:node.circulation(start,end,ringLane)) {
+                            p.y=city.elevation(p.x,p.z);
+                            arc.add(p);
+                        }
+                    } else sample(link,0.f,1.f,1.f/std::max(6.f,std::ceil((span+control)/1.15f)),[&](float t) {
                         const float u=1.f-t;
                         const V3 a=start+forward*control,b=end-exitHeading*control;
                         auto p=start*(u*u*u)+a*(3.f*u*u*t)+b*(3.f*u*t*t)+end*(t*t*t);
@@ -503,7 +517,7 @@ bool signalActive(const Lane& lane,const WeatherFrame& weather) {
 bool signalAllowsEntry(const Lane& lane,const CarSpec& car,float remaining,float speed,float braking,
                        const WeatherFrame& weather) {
     if (!signalActive(lane,weather)) return true;
-    const auto aspect=signalAspect(weather.seconds,lane.junction,lane.alternate);
+    const auto aspect=signalAspect(weather.seconds,lane.junction,lane.stage,lane.stageCount);
     if (aspect==SignalAspect::Green) return true;
     const float room=lane.roomToStopLine(remaining,car);
     return aspect==SignalAspect::Amber && speed>=2.f && room<speed*brakeResponse+speed*speed/(2.f*braking)+.28f;
@@ -862,7 +876,9 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         const auto forward=rf::transformVector(pose,{0,0,1});
         const auto upVector=rf::transformVector(pose,up);
         const float alignment=rf::dot(forward,lane.heading(car.station));
-        const float look=std::clamp(3.1f+speed*.43f,3.8f,lane.travel==Travel::Junction?7.2f:15.f);
+        const bool circle=lane.travel==Travel::Junction && cityLayout().junctions()[lane.junction].islandRadius>0.f;
+        const float look=circle?std::clamp(1.7f+speed*.22f,2.1f,3.65f):
+            std::clamp(3.1f+speed*.43f,3.8f,lane.travel==Travel::Junction?7.2f:15.f);
         const V3 target=look>remaining && car.enterNext?
             graph.lanes[car.next].at(look-remaining):lane.at(car.station+look);
         const auto rearAxle=vehicle.state.position-forward*(vehicle.spec().wheelbase*vehicle.spec().frontWeight);
@@ -1167,7 +1183,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             if (next.travel==Travel::Junction) {
                 car.enterNext=clearToCross[i] && (remaining>junctionApproach || car.junctionGrant);
                 waitingAtSignal=signalActive(lane,weather) && remaining<18.f &&
-                    signalAspect(weather.seconds,lane.junction,lane.alternate)!=SignalAspect::Green;
+                    signalAspect(weather.seconds,lane.junction,lane.stage,lane.stageCount)!=SignalAspect::Green;
             }
             if (next.travel==Travel::MergeIn && remaining<92.f) car.enterNext=entranceClear(car.next,i,remaining);
             if (nextSpeed<speed)

@@ -20,7 +20,8 @@ inline float solarAirMass(float altitude) {
 
 inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const WeatherFrame& weather,
                                             const gfx::GraphicsSettings& graphics,gfx::EnvironmentId sunset,
-                                            bool atmosphere,gfx::Quality clouds,bool distanceHaze) {
+                                            bool atmosphere,gfx::Quality clouds,bool distanceHaze,
+                                            bool refinedLighting=false) {
     const V3 sun=weather.sunDirection();
     const float altitude=sun.y;
     const float day=smooth(-.11f,.32f,altitude);
@@ -121,6 +122,43 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     const float moonHeight=smooth(.008f,.13f,environment.moon.direction.y);
     const float lunarContrast=1.f-smooth(-.23f,-.075f,altitude);
     environment.moon.intensity=1.26f*moonHeight*lunarContrast*clearSkyVisibility;
+
+    if (refinedLighting) {
+        // A brighter direct component over cooler skylight separates sunlit faces
+        // from the shadows. Keep the diffuse cover when the sun is obscured.
+        const float clear=cloudTransmission*mistTransmission;
+        const float directional=day*clear;
+        const float lowSun=solarVisibility*(1.f-smooth(.06f,.46f,altitude))*clear;
+        environment.sunIntensity*=1.f+.115f*directional;
+        environment.ambientIntensity*=1.f-.125f*directional;
+        environment.skyColor=blend(environment.skyColor,{.32f,.48f,.735f,1.f},.33f*directional);
+        environment.groundColor=blend(environment.groundColor,{.31f,.176f,.104f,1.f},
+            .34f*lowSun*(1.f-.69f*wetGround));
+        if (graphics.shadows==gfx::Quality::Ultra)
+            environment.shadowDistance=std::min(250.f,environment.shadowDistance*(1.f+.105f*directional));
+
+        // In the blue hour the street-level irradiance and the sun overlap.
+        // Fade reflected shop and lamp light later than the bright upper sky.
+        const float night=1.f-smooth(-.23f,-.015f,altitude);
+        environment.diffuseIrradiance.strength*=1.f+.21f*twilight+.105f*night;
+        environment.skyColor=blend(environment.skyColor,{.037f,.068f,.135f,1.f},
+            night*(.47f+.12f*clearSkyVisibility*moonHeight));
+        environment.imageLightingWeight*=1.f+.12f*(1.f-overcast);
+        environment.exposureKey*=1.f+.052f*night;
+        // A thin layer of clear-air aerosols near the road separates distant
+        // rooflines without flattening nearby asphalt. Leave fog-off at zero.
+        if (scattering) {
+            const float aerosol=rf::mix(.000095f,.000072f,day)*clear;
+            environment.aerial.extinctionPerMetre=std::min(.25f,
+                environment.aerial.extinctionPerMetre+fogScale*aerosol);
+            environment.aerial.scaleHeightMetres*=1.f-.24f*clear;
+            environment.aerial.albedo=blend(environment.aerial.albedo,{.95f,.61f,.38f,1.f},.35f*lowSun);
+        }
+        if (atmosphere && lowSun>0.f) {
+            environment.horizonGlowDirection=rf::normalized(V3{sun.x,0.f,sun.z});
+            environment.horizonGlow=colored({.124f,.052f,.018f,1.f},lowSun);
+        }
+    }
 
     const float dimSky=1.f-smooth(-.015f,.37f,altitude);
     const float visibility=std::max({dimSky,.88f*poorVisibility,.76f*overcast});

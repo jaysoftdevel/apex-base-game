@@ -262,9 +262,13 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
     const float departure=rf::clamp((elapsed()-.6f)/3.35f);
     targetOffset=rf::mix(racer.gridLane,targetOffset,departure);
     targetOffset=rf::clamp(targetOffset,-width,width);
+    const bool circulating=!track.motorway() && (cityLayout().islandClearance(now.position)<12.f ||
+        cityLayout().islandClearance(track.at(p.s+11.f).position)<10.f);
+    if (circulating) targetOffset=rf::clamp(targetOffset,-.68f,.36f);
     if (p.distance>track.halfWidth()*.69f) targetOffset=0.f;
     racer.aiOffset+=rf::clamp(targetOffset-racer.aiOffset,-dt*(1.9f+d.nerve),dt*(1.9f+d.nerve));
-    const float look=rf::clamp(5.3f+speed*.37f,6.45f,18.4f);
+    const float look=circulating?rf::clamp(2.6f+speed*.23f,3.35f,6.5f):
+        rf::clamp(5.3f+speed*.37f,6.45f,18.4f);
     const V3 aim=track.lane(p.s+look,racer.aiOffset)-v.state.position;
     const float lateral=rf::dot(aim,side);
     const float desiredAngle=std::atan2(2.f*v.spec().wheelbase*lateral,std::max(4.f,rf::dot(aim,aim))) - v.damage.alignment*.064f;

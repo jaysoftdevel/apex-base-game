@@ -776,7 +776,14 @@ void Game::capture(const std::filesystem::path& out) {
         race_->racers.front().vehicle.place(race_->world(),event.position,event.forward);
         tick(1.f/60.f,{});
         captureFrame("world-start-"+std::to_string(unsigned(event.venue)));
+        const bool unlocked=raceUnlocked(event.venue,careerCarRating(activeModel_,activeTune_).raceClass,
+            menu_.careerMode?career_.level():careerMaximumLevel);
         tick(1.f/60.f,enter);
+        if (!unlocked) {
+            if (!race_->openWorld() || screen_!=Screen::Race)
+                throw std::runtime_error("A locked race accepted the car from its ring");
+            continue;
+        }
         if (race_->openWorld() || race_->track.venue()!=event.venue || race_->countdown()<=0.f || !menu_.worldReturn ||
             race_->racers.size()!=fieldSize)
             throw std::runtime_error("Race entry did not start the correct event");

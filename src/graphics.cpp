@@ -20,7 +20,7 @@ constexpr std::string_view tone[]{"ACES","REINHARD","NEUTRAL","FILMIC"};
 constexpr std::string_view tessellation[]{"AUTOMATIC","MESH","HARDWARE"};
 constexpr std::array textureTiers{gfx::TextureQuality::Lowest,gfx::TextureQuality::Low,gfx::TextureQuality::Medium,
                                   gfx::TextureQuality::High,gfx::TextureQuality::Ultra};
-constexpr std::string_view textureNames[]{"64 PX","512 PX","1024 PX","2048 PX","4096 PX"};
+constexpr std::string_view textureNames[]{"256 PX","512 PX","1024 PX","2048 PX","4096 PX"};
 constexpr GraphicsRow menuRows[]{
     {F::DisplayMode,"Display mode"},
 #ifndef _WIN32
@@ -265,13 +265,16 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     auto& s=options.renderer;
     if (preset==GraphicsPreset::Minimal) {
         s=gfx::GraphicsSettings::minimal();
-        s.renderScale=.50f;
+        s.renderScale=.75f;
+        s.gpuTargetHz=30;
+        s.upscaler=gfx::Upscaler::Spatial;
+        s.anisotropy=2;
         s.viewDistance=cityMinimumViewDistance;
-        s.sharpening=0.f;
+        s.sharpening=.18f;
         options.materialDetail=options.terrainDetail=options.clutter=options.particles=options.localLights=options.geometry=0;
         options.clutterRange=25;
         options.decals=options.haze=false;
-        options.streetReflections=StreetReflections::Off;
+        options.streetReflections=StreetReflections::Basic;
         return options;
     }
     if (preset==GraphicsPreset::Performance) {
@@ -305,7 +308,9 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
 
     const bool max=preset==GraphicsPreset::Max;
     s=max?gfx::GraphicsSettings::max():gfx::GraphicsSettings::high();
-    s.renderScale=max?.95f:.90f;
+    // A native first frame preserves distant lane paint and bright subpixel fixtures.
+    // The D3D12 budget can still reconstruct from a smaller scene under sustained load.
+    s.renderScale=max?1.f:.90f;
     s.viewDistance=max?gfx::maximumViewDistance:2100.f;
     s.tessellationBackend=gfx::TessellationBackend::Automatic;
     s.msaaSamples=max?8:4;
@@ -316,22 +321,27 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     s.depthOfField=max?Q::Ultra:Q::Low;
     s.volumetricFog=max?Q::Ultra:Q::Medium;
     s.antiAliasing=A::TAA;
-    s.temporalWeight=max?.86f:.88f;
-    s.sharpening=max?.12f:.14f;
+    s.temporalWeight=max?.89f:.88f;
+    s.sharpening=max?.16f:.14f;
     if (!max) s.gpuTargetHz=60;
-    s.motionBlurStrength=max?.24f:.18f;
-    s.aperture=max?.70f:.55f;
+    s.motionBlurStrength=max?.20f:.18f;
+    s.aperture=max?.57f:.55f;
     s.focusAdaptation=5.f;
-    s.maximumBlur=max?6.f:4.f;
+    s.maximumBlur=max?4.5f:4.f;
     s.toneMapper=gfx::ToneMapper::ACES;
-    s.exposureCompensation=max?-.12f:-.025f;
+    s.exposureCompensation=max?-.035f:-.025f;
     s.minExposureEV=-1.60f;
-    s.maxExposureEV=1.05f;
-    s.localExposure=max?.11f:0.f;
-    s.contrast=max?1.057f:1.034f;
+    s.maxExposureEV=max?1.27f:1.05f;
+    s.localExposure=max?.175f:0.f;
+    if (max) {
+        s.exposureAdaptation=2.65f;
+        s.focusAdaptation=4.2f;
+        s.saturation=1.035f;
+    }
+    s.contrast=max?1.044f:1.034f;
     s.vignette=.019f;
-    s.bloomThreshold=max?1.76f:1.81f;
-    s.bloomStrength=max?.145f:.105f;
+    s.bloomThreshold=max?1.48f:1.81f;
+    s.bloomStrength=max?.132f:.105f;
     s.directLightSamples=max?32:12;
     s.subsurfaceScattering=max?Q::Ultra:Q::Medium;
     s.denoiser=max?gfx::Denoiser::ATrous:gfx::Denoiser::Basic;

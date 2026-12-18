@@ -57,6 +57,7 @@ std::optional<double> threadMilliseconds() noexcept {
 
 struct ProcessSample {
     std::optional<double> workingSetMiB,readMiB,onDiskReadMiB,faults,diskReadMs;
+    std::optional<double> peakRssMiB,privateCommitMiB,anonymousRssMiB,swapMiB;
 };
 
 struct ProcessCounters {
@@ -83,9 +84,12 @@ struct ProcessCounters {
 #ifdef _WIN32
         IO_COUNTERS io{};
         if (GetProcessIoCounters(GetCurrentProcess(),&io)) read=double(io.ReadTransferCount);
-        PROCESS_MEMORY_COUNTERS memory{};
+        PROCESS_MEMORY_COUNTERS_EX memory{};
         memory.cb=static_cast<DWORD>(sizeof(memory));
-        if (K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,memory.cb)) {
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(),
+                reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),memory.cb)) {
+            value.peakRssMiB=double(memory.PeakWorkingSetSize)/mib;
+            value.privateCommitMiB=double(memory.PrivateUsage)/mib;
             value.workingSetMiB=double(memory.WorkingSetSize)/mib;
             faults=double(memory.PageFaultCount);
         }
@@ -98,10 +102,10 @@ struct ProcessCounters {
         std::ifstream status("/proc/self/status");
         for (std::string line;std::getline(status,line);) {
             unsigned long long kb=0;
-            if (std::sscanf(line.c_str(),"VmRSS: %llu",&kb)==1) {
-                value.workingSetMiB=double(kb)/1024.;
-                break;
-            }
+            if (std::sscanf(line.c_str(),"VmRSS: %llu",&kb)==1) value.workingSetMiB=double(kb)/1024.;
+            else if (std::sscanf(line.c_str(),"VmHWM: %llu",&kb)==1) value.peakRssMiB=double(kb)/1024.;
+            else if (std::sscanf(line.c_str(),"RssAnon: %llu",&kb)==1) value.anonymousRssMiB=double(kb)/1024.;
+            else if (std::sscanf(line.c_str(),"VmSwap: %llu",&kb)==1) value.swapMiB=double(kb)/1024.;
         }
         std::optional<double> physical;
         std::ifstream io("/proc/self/io");
@@ -140,7 +144,7 @@ struct FrameRow {
     FramePhases phases;
     HardwareSample hardware;
     std::optional<GpuSample> gpu;
-    std::uint64_t frame{},gpuUsageBytes{},gpuBudgetBytes{};
+    std::uint64_t frame{},gpuUsageBytes{},gpuBudgetBytes{},dxrBytes{};
     unsigned width{},height{},outputWidth{},outputHeight{},draws{},triangles{},pendingMeshes{},particles{},lights{};
     std::size_t meshBytes{},mipBytes{};
     std::size_t residentMeshBytes{},residentTextureBytes{};
@@ -149,7 +153,8 @@ struct FrameRow {
     unsigned sceneDraws{},culledDraws{},indirectDraws{},gpuDrivenInstances{},lightClusters{};
     std::string scenario;
     float speed{};
-    bool vsync{};
+    unsigned dxrInstances{};
+    bool vsync{},dxrReflections{},dxrShadows{},dlssActive{},waveDepth{};
 };
 
 double frameTime(const FrameRow& row) {
@@ -210,12 +215,36 @@ struct PerformanceTrace::State {
         worker=std::jthread([this](std::stop_token stop) {
             try {
                 ProcessCounters process;
+                // Keep low-rate samples even if the driver or OS terminates the
+                // game before shutdown. Never hold the game lock during file I/O.
+                std::ofstream trend(directory/"memory.csv");
+                trend.imbue(std::locale::classic());
+                trend<<std::fixed<<std::setprecision(2)
+                    <<"time_ms,process_rss_mib,process_peak_rss_mib,process_private_commit_mib,"
+                      "process_anonymous_rss_mib,process_swap_mib,ram_used_mib,ram_total_mib,"
+                      "vram_used_mib,vram_total_mib\n";
                 while (!stop.stop_requested()) {
                     HardwareSample sample{Milliseconds(Clock::now()-started).count(),telemetry.sample(),process.sample()};
+                    if (trend) {
+                        trend<<sample.atMs;
+                        field(trend,sample.process.workingSetMiB);
+                        field(trend,sample.process.peakRssMiB);
+                        field(trend,sample.process.privateCommitMiB);
+                        field(trend,sample.process.anonymousRssMiB);
+                        field(trend,sample.process.swapMiB);
+                        field(trend,sample.system.ramUsedMiB);
+                        field(trend,sample.system.ramTotalMiB);
+                        field(trend,sample.system.vramUsedMiB);
+                        field(trend,sample.system.vramTotalMiB);
+                        trend<<'\n'<<std::flush;
+                        if (trend) ++trendSamples;
+                    }
                     std::unique_lock lock(mutex);
                     hardware=std::move(sample);
                     ready.wait_for(lock,stop,std::chrono::milliseconds(500),[]{return false;});
                 }
+                trend.close();
+                trendComplete=bool(trend) && trendSamples>0;
             } catch (const std::exception& error) {
                 std::clog<<"Apex Relay hardware sampling stopped: "<<error.what()<<'\n';
             }
@@ -244,11 +273,15 @@ struct PerformanceTrace::State {
               "particle_sprites,light_sprites,signal,scenario,resource_stream_cpu_ms,upload_fence_wait_ms,"
               "gpu_base_lighting_ms,gpu_indirect_ms,gpu_probe_ms,mesh_resident_mib,texture_resident_mib,"
               "local_lights,light_cluster_references,local_shadow_updates,scene_draws,culled_draws,indirect_draws,"
-              "gpu_driven_instances,light_clusters\n";
+              "gpu_driven_instances,light_clusters,process_peak_rss_mib,process_private_commit_mib,"
+              "process_anonymous_rss_mib,process_swap_mib,dxr_reflections,dxr_shadows,dlss_active,dxr_instances,dxr_bytes,wave_depth\n";
         const bool dx11=driver.path==rf::GraphicsPath::Direct3D11;
         const bool dx12=driver.path==rf::GraphicsPath::Direct3D12;
         std::vector<double> times;
         times.reserve(rows.size());
+        std::optional<double> firstRss,lastRss,peakRss;
+        std::uint64_t dxrPeakBytes{},localPeakBytes{};
+        unsigned peakInstances{},reflectionFrames{},shadowFrames{},dlssFrames{};
         std::map<std::string,std::vector<double>> scenarios;
         for (std::size_t i=0;i<rows.size();++i) {
             const auto& row=rows[(rows.size()==historyLimit?(cursor+i)%rows.size():i)];
@@ -264,6 +297,11 @@ struct PerformanceTrace::State {
                 frames<<','<<row.gpu->transparency<<','<<row.gpu->post;
             } else frames<<",,,,,,,,";
             frames<<','<<p.assets.milliseconds<<','<<p.assets.bytes<<','<<p.assets.reads;
+            if (const auto rss=row.hardware.process.workingSetMiB) {
+                if (!firstRss) firstRss=rss;
+                lastRss=rss;
+                peakRss=std::max(peakRss.value_or(0.),*rss);
+            }
             field(frames,row.hardware.process.workingSetMiB);
             field(frames,row.hardware.system.ramUsedMiB);
             field(frames,row.hardware.system.ramTotalMiB);
@@ -292,7 +330,19 @@ struct PerformanceTrace::State {
             field(frames,row.gpu && row.gpu->probe>0.?std::optional(row.gpu->probe):std::nullopt);
             frames<<','<<double(row.residentMeshBytes)/mib<<','<<double(row.residentTextureBytes)/mib<<','<<row.localLights
                 <<','<<row.lightReferences<<','<<row.shadowUpdates<<','<<row.sceneDraws<<','<<row.culledDraws
-                <<','<<row.indirectDraws<<','<<row.gpuDrivenInstances<<','<<row.lightClusters<<'\n';
+                <<','<<row.indirectDraws<<','<<row.gpuDrivenInstances<<','<<row.lightClusters;
+            field(frames,row.hardware.process.peakRssMiB);
+            field(frames,row.hardware.process.privateCommitMiB);
+            field(frames,row.hardware.process.anonymousRssMiB);
+            field(frames,row.hardware.process.swapMiB);
+            frames<<','<<row.dxrReflections<<','<<row.dxrShadows<<','<<row.dlssActive
+                <<','<<row.dxrInstances<<','<<row.dxrBytes<<','<<row.waveDepth<<'\n';
+            reflectionFrames+=row.dxrReflections;
+            shadowFrames+=row.dxrShadows;
+            dlssFrames+=row.dlssActive;
+            peakInstances=std::max(peakInstances,row.dxrInstances);
+            dxrPeakBytes=std::max(dxrPeakBytes,row.dxrBytes);
+            if (row.gpuBudgetBytes) localPeakBytes=std::max(localPeakBytes,row.gpuUsageBytes);
             times.push_back(frameTime(row));
             if (!row.scenario.empty()) scenarios[row.scenario].push_back(frameTime(row));
         }
@@ -305,6 +355,23 @@ struct PerformanceTrace::State {
         };
         summary<<"Apex Relay "<<APEX_RELAY_VERSION<<" frame timing\n"<<driver.renderer<<'\n'<<driver.version<<'\n';
         summary<<rows.size()<<" recent driving frames. Blank fields are unavailable.\n";
+        if (dx12 && !rows.empty()) {
+            summary<<"Measured DXR reflection frames "<<reflectionFrames<<", DXR shadow frames "<<shadowFrames
+                <<", DLSS frames "<<dlssFrames<<".\n"
+                <<"Peak DXR instances "<<peakInstances<<", peak DXR allocation "<<dxrPeakBytes<<" bytes.\n";
+            if (localPeakBytes)
+                summary<<"Local graphics memory peak "<<std::fixed<<std::setprecision(1)<<double(localPeakBytes)/mib
+                    <<" MiB. DXR allocation and local graphics memory totals can overlap.\n";
+        }
+        if (firstRss) summary<<std::fixed<<std::setprecision(1)
+            <<"Process RAM in MiB across sampled driving frames, first "<<*firstRss
+            <<", peak "<<*peakRss<<", last "<<*lastRss<<".\n";
+        if (const auto peak=hardware.process.peakRssMiB)
+            summary<<"OS process peak resident memory through the last sample, including loading, "
+                   <<std::fixed<<std::setprecision(1)<<*peak<<" MiB.\n";
+        summary<<"Memory samples written to memory.csv, "<<trendSamples<<". ";
+        if (!trendComplete) summary<<"The memory log is missing or incomplete. ";
+        summary<<"The GPU mesh column in frames.csv counts streamed mesh payloads only.\n";
         if (!times.empty()) {
             distribution(times);
             const auto slow=std::ranges::max_element(rows,{},frameTime);
@@ -336,6 +403,9 @@ struct PerformanceTrace::State {
     HardwareSample hardware;
     std::vector<FrameRow> rows;
     std::size_t cursor{},last{};
+    // Written by the sampler and inspected only after joining that thread.
+    std::size_t trendSamples{};
+    bool trendComplete{};
     std::uint64_t gpuMatched{};
     bool waitingForInterval=false,saveAttempted=false;
     std::jthread worker;
@@ -374,6 +444,12 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.uploadFenceMs=graphics.uploadFenceWaitMilliseconds;
     row.gpuUsageBytes=graphics.gpuMemoryUsageBytes;
     row.gpuBudgetBytes=graphics.gpuMemoryBudgetBytes;
+    row.dxrBytes=graphics.dxrBytes;
+    row.dxrInstances=graphics.dxrInstances;
+    row.dxrReflections=graphics.dxrReflections;
+    row.dxrShadows=graphics.dxrShadows;
+    row.dlssActive=graphics.dlssActive;
+    row.waveDepth=graphics.dxrReflections && graphics.screenReflectionPasses==3u;
     row.width=graphics.renderWidth;
     row.height=graphics.renderHeight;
     row.outputWidth=graphics.outputWidth;

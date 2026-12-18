@@ -66,20 +66,26 @@ void Game::setGraphics() {
     menu_.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,menu_.graphics.renderer.viewDistance);
     menu_.preset=matchGraphicsPreset(menu_.graphics,menu_.graphicsTier);
     auto settings=menu_.graphics.renderer;
-    adaptiveTemporalScale_=interactiveTuning_ && menu_.preset==GraphicsPreset::Max &&
-        renderer_.capabilities().nativeDirect3D12;
-    temporalScale_.reset(settings.renderScale);
-    if (adaptiveTemporalScale_ || performanceTrace_) settings.gpuProfiling=true;
+    const auto scaleMode=configureMaxBudget(settings,renderer_.capabilities(),menu_.preset,interactiveTuning_);
+    adaptiveTemporalScale_=scaleMode!=MaxScaleMode::Fixed;
+    adaptiveMinimal_=interactiveTuning_ && menu_.preset==GraphicsPreset::Minimal;
+    if (adaptiveMinimal_) settings.renderScale=minimalBudget_.reset(platform_.height);
+    temporalScale_.reset(settings.renderScale,scaleMode);
+    if (performanceTrace_) settings.gpuProfiling=true;
     renderer_.setSettings(settings);
     scene_.setGraphics(menu_.graphics);
     effects_.configure(menu_.graphics.particles,menu_.graphics.decals);
     benchmarkEffects_.configure(menu_.graphics.particles,menu_.graphics.decals);
 }
 
-void Game::updateTemporalScale() {
-    if (!adaptiveTemporalScale_) return;
-    const auto& stats=renderer_.statistics();
-    const auto scale=temporalScale_.observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds);
+void Game::updateDrivingScale(double frameMs) {
+    if (!adaptiveTemporalScale_ && !adaptiveMinimal_) return;
+    float scale;
+    if (adaptiveMinimal_) scale=minimalBudget_.observe(platform_.height,frameMs);
+    else {
+        const auto& stats=renderer_.statistics();
+        scale=temporalScale_.observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds);
+    }
     auto settings=renderer_.settings().requested;
     if (scale==settings.renderScale) return;
     settings.renderScale=scale;

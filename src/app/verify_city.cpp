@@ -10,6 +10,160 @@
 
 namespace relay::app {
 
+const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const WorldArt& art) {
+    const auto require=[](bool passed,const char* message) { if (!passed) throw std::runtime_error(message); };
+    require(art.streetSigns>=60 && art.highwaySigns>=20 && art.highwaySignLights.size()>art.highwaySigns,
+        "City or beltway road signs are missing");
+    const auto& highway=city.highway();
+    const auto& sections=highway.sections();
+    std::vector<std::array<unsigned,2>> guides(sections.size());
+    std::vector<unsigned> entries(sections.size()),departures(sections.size());
+    require(art.highwaySignLightOwners.size()==art.highwaySignLights.size(),"A motorway spotlight has no damage owner entry");
+    unsigned earlyGuides=0,confirmations=0,entranceGates=0;
+    for (const auto& board:art.countdowns) {
+        const auto& warning=board.plan;
+        const auto& source=sections.at(warning.section);
+        const auto at=source.at(warning.station);
+        const float direction=Highway::travelSign(warning.side);
+        const auto& exit=sections.at(warning.exitRamp);
+        const float distance=(departureOpening(exit)-warning.station)*direction;
+        if (warning.via==~0u)
+            require(std::abs((source.ring()?std::remainder(distance,source.length()):distance)-warning.metres)<.05f,
+                "Incorrect warning distance on the motorway");
+        require(rf::dot(rf::cross(at.right,V3{0,1,0})*direction,board.normal)<-.99f &&
+            (board.median?source.mainline() && rf::flatDistance(board.support,at.center)<.05f:
+            highway.hasBarrier(warning.section,warning.station,warning.side)),
+            "Unprotected countdown or reverse-facing motorway sign");
+        guides[warning.exitRamp][0]|=warning.metres==1000u?4u:warning.metres==500u?2u:warning.metres==200u?1u:0u;
+        earlyGuides+=warning.metres>200u;
+    }
+    require(art.distanceBoards.size()>=6u,"Missing route distance boards");
+    const HighwayGuideSign* firstGate=nullptr;
+    for (const auto& sign:art.highwayGuideSigns) {
+        require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
+        const auto& ramp=sections[sign.exitRamp];
+        if (sign.kind==HighwayGuideKind::Entrance || sign.kind==HighwayGuideKind::EntranceGate) {
+            const bool gate=sign.kind==HighwayGuideKind::EntranceGate;
+            const auto at=ramp.at(sign.station);
+            const float anchor=rf::dot(sign.rightSupport-at.center,at.right);
+            const float ledge=ramp.edge(at,-1.f)-Highway::barrierCenterOffset;
+            require(!ramp.mainline() && ramp.entrance && !ramp.connector() && sign.station<=(gate?57.f:20.f) &&
+                std::abs(anchor-ledge)<.04f && highway.hasBarrier(sign.exitRamp,sign.station,-1.f) &&
+                rf::dot(rf::cross(at.right,V3{0,1,0}),sign.normal)<-.99f,
+                "A motorway entrance marker misses its barrier or faces away from the ramp");
+            if (gate) {
+                require(sign.clearance>=5.60f && highway.hasBarrier(sign.exitRamp,sign.station,1.f),
+                    "A motorway entrance gate lacks clearance or an opposing shoulder");
+                if (!firstGate) firstGate=&sign;
+                ++entranceGates;
+            }
+            ++entries[sign.exitRamp];
+            continue;
+        }
+        require(!ramp.mainline() && (!ramp.entrance || ramp.connector()) && ramp.interchange>0u,
+            "A motorway guide lacks a numbered departure");
+        if (sign.kind==HighwayGuideKind::Confirmation) {
+            const float travel=ramp.connector()?1.f:-1.f;
+            const auto at=ramp.at(sign.station);
+            const float split=ramp.stations[ramp.connector()?ramp.sourceLevelEnd:ramp.levelStart].distance;
+            const float ledge=std::abs(ramp.edge(at,-travel))+Highway::barrierCenterOffset;
+            const float offset=rf::dot(sign.rightSupport-at.center,at.right)*-travel;
+            const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
+            require((sign.station-split)*travel>=12.9f && std::abs(offset-ledge)<.04f &&
+                highway.hasBarrier(sign.exitRamp,sign.station,-travel) && rf::dot(forward,sign.normal)<-.99f,
+                "A numbered exit confirmation is unprotected or faces away from the ramp");
+            ++confirmations;
+            ++departures[sign.exitRamp];
+            continue;
+        }
+        const auto host=ramp.connector()?ramp.sourceHighway:ramp.mergeHighway;
+        const auto& road=sections[host];
+        const float side=ramp.connector()?ramp.sourceMergeSide:ramp.mergeSide;
+        const float travel=Highway::travelSign(side);
+        const float merge=ramp.connector()?ramp.sourceMergeDistance:ramp.mergeDistance;
+        const float gap=ramp.connector()?(travel>0.f?ramp.sourceGapStart:ramp.sourceGapEnd):
+            (travel>0.f?ramp.mergeGapStart:ramp.mergeGapEnd);
+        const float opening=ramp.sourceTerminal?merge:merge+gap;
+        const float approaching=(opening-sign.station)*travel;
+        const float advance=road.ring()?std::remainder(approaching,road.length()):approaching;
+        const auto at=road.at(sign.station);
+        const float offset=rf::dot(sign.rightSupport-at.center,at.right)*side;
+        const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
+        const float ledge=std::abs(road.edge(at,side))+Highway::barrierCenterOffset;
+        require(rf::dot(forward,sign.normal)<-.99f && std::abs(offset-ledge)<.04f &&
+            highway.hasBarrier(host,sign.station,side),
+            "A motorway exit sign faces the wrong traffic or obstructs its right shoulder");
+        if (sign.kind==HighwayGuideKind::Departure) {
+            const float minimum=host==0u?30.f:24.f;
+            require(sign.clearance>=5.60f && advance+.01f>=minimum && advance<=160.f &&
+                highway.hasBarrier(host,sign.station,-side),
+                "A motorway overhead sign lacks lane clearance or an opposing shoulder");
+            ++guides[sign.exitRamp][1];
+        }
+    }
+    for (unsigned index=1;index<sections.size();++index) {
+        const auto& road=sections[index];
+        if (road.mainline()) continue;
+        if (road.entrance && !road.connector()) {
+            require(entries[index]==1u,"A surface entrance is missing its start sign");
+            continue;
+        }
+        if (guides[index][0]==7u && guides[index][1]==1u && departures[index]==1u) continue;
+        throw std::runtime_error("Motorway exit lacks its lead-up or confirmation signs: "+
+            std::string(sections[index].name));
+    }
+    require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");
+    require(entranceGates==std::ranges::count_if(sections,[](const auto& road) {
+        return !road.mainline() && road.entrance && !road.connector();
+    }),"Motorway entrances lack illuminated gates");
+    std::cout<<art.highwayGuideSigns.size()+art.countdowns.size()<<" motorway guides, including "<<earlyGuides<<
+        " early warnings, "<<confirmations<<" numbered exit confirmations and "<<entranceGates<<" entrance gates\n";
+    require(firstGate!=nullptr,"Missing entrance gate");
+    return firstGate;
+}
+
+void Game::verifyAdvanceSigns(const CityLayout& city,const WorldArt& art) {
+    const auto require=[](bool passed,const char* message) { if (!passed) throw std::runtime_error(message); };
+    const auto& signs=art.advanceSigns;
+    const auto entranceDirections=highwayEntranceDirections(city);
+    std::vector<bool> signedInterchanges(city.junctions().size());
+    std::array<unsigned,4> suburbanGuides{};
+    unsigned serviceGuides=0,upstreamGuides=0;
+    for (const auto& sign:signs) {
+        const auto& street=city.streets().at(sign.approach);
+        const auto& node=city.junctions().at(sign.junction);
+        const bool forward=street.junctions[1]==sign.junction;
+        const auto projection=street.project(sign.position);
+        require(std::ranges::find(street.junctions,sign.junction)!=street.junctions.end() &&
+            projection.offset*(forward?1.f:-1.f)>street.halfWidth &&
+            rf::dot(sign.normal,street.heading(projection.along,forward))<-.97f &&
+            sign.advanceMetres>=node.radius+24.f && !city.highway().reserves(sign.position,1.f) &&
+            (sign.directions==1u || sign.directions==2u),"An advance direction sign faces the wrong approach");
+        for (unsigned i=0;i<sign.directions;++i) {
+            const auto branch=sign.branches[i];
+            require(branch!=sign.approach && std::ranges::find(node.streets,branch)!=node.streets.end() &&
+                city.streets().at(branch).rampDirection>=0,
+                "An advance direction sign points into a nonconnecting or exit-only street");
+            if (city.streets()[branch].rampDirection>0) signedInterchanges[sign.junction]=true;
+        }
+        if (sign.entrance!=~0u) {
+            const auto& direction=entranceDirections[sign.approach][forward];
+            require(direction && sign.entrance==direction->entrance && sign.branches[0]==direction->branch,
+                "An advance sign points away from the next reachable highway entrance");
+            upstreamGuides+=sign.entrance!=sign.branches[0];
+        }
+        if (street.outskirts && city.urbanDensity(sign.position)<.22f)
+            ++suburbanGuides[unsigned(sign.position.x>=0.f)+2u*unsigned(sign.position.z>=0.f)];
+        serviceGuides+=sign.service;
+    }
+    const auto interchanges=std::count(signedInterchanges.begin(),signedInterchanges.end(),true);
+    std::cout<<signs.size()<<" advance direction signs across "<<interchanges<<" signed entrance junctions, "
+        <<serviceGuides<<" directions to services, "<<upstreamGuides<<" upstream entrance guides\n";
+    require(signs.size()>=150u && interchanges>=12 && serviceGuides>=8u && upstreamGuides>=35u &&
+        std::ranges::all_of(suburbanGuides,[](unsigned count) { return count>0u; }),
+        "The advance guides miss important suburban, service or motorway approaches");
+}
+
 void Game::verifyCityUpdate(const std::filesystem::path& out) {
     const auto require=[](bool passed,const char* message) { if (!passed) throw std::runtime_error(message); };
     std::filesystem::create_directories(out);
@@ -342,7 +496,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         std::cout<<facades<<" registered building facade materials, "<<countTextures(visibleFacadeTextures)
             <<" represented in startup batches, with "<<occupied<<" occupied and "<<unoccupied
             <<" dark room styles\n";
-        require(facades==48,"Glassport did not load all 48 facade material sets");
+        require(facades==60,"Glassport did not load all 60 facade material sets");
         require(!visibleFacadeTextures.empty(),"The starting district is missing building facade batches");
         require(occupied==12 && unoccupied==12,
             "Glassport room interiors are missing occupied or dark windows");
@@ -354,104 +508,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     race_->setWeather(weather);
     {
         const auto& art=scene_.cityArt();
-        require(art.streetSigns>=60 && art.highwaySigns>=20 && art.highwaySignLights.size()>art.highwaySigns,
-            "City or beltway road signs are missing");
-        const auto& highway=city.highway();
-        const auto& sections=highway.sections();
-        std::vector<std::array<unsigned,2>> guides(sections.size());
-        std::vector<unsigned> entries(sections.size()),departures(sections.size());
-        require(art.highwaySignLightOwners.size()==art.highwaySignLights.size(),"A motorway spotlight has no damage owner entry");
-        unsigned earlyGuides=0,confirmations=0,entranceGates=0;
-        const HighwayGuideSign* firstGate=nullptr;
-        for (const auto& sign:art.highwayGuideSigns) {
-            require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
-            const auto& ramp=sections[sign.exitRamp];
-            if (sign.kind==HighwayGuideKind::Entrance || sign.kind==HighwayGuideKind::EntranceGate) {
-                const bool gate=sign.kind==HighwayGuideKind::EntranceGate;
-                const auto at=ramp.at(sign.station);
-                const float anchor=rf::dot(sign.rightSupport-at.center,at.right);
-                const float ledge=ramp.edge(at,-1.f)-Highway::barrierCenterOffset;
-                require(!ramp.mainline() && ramp.entrance && !ramp.connector() && sign.station<=(gate?57.f:20.f) &&
-                    std::abs(anchor-ledge)<.04f && highway.hasBarrier(sign.exitRamp,sign.station,-1.f) &&
-                    rf::dot(rf::cross(at.right,V3{0,1,0}),sign.normal)<-.99f,
-                    "A motorway entrance marker misses its barrier or faces away from the ramp");
-                if (gate) {
-                    require(sign.clearance>=5.60f && highway.hasBarrier(sign.exitRamp,sign.station,1.f),
-                        "A motorway entrance gate lacks clearance or an opposing shoulder");
-                    if (!firstGate) firstGate=&sign;
-                    ++entranceGates;
-                }
-                ++entries[sign.exitRamp];
-                continue;
-            }
-            require(!ramp.mainline() && (!ramp.entrance || ramp.connector()) && ramp.interchange>0u,
-                "A motorway guide lacks a numbered departure");
-            if (sign.kind==HighwayGuideKind::Confirmation) {
-                const float travel=ramp.connector()?1.f:-1.f;
-                const auto at=ramp.at(sign.station);
-                const float split=ramp.stations[ramp.connector()?ramp.sourceLevelEnd:ramp.levelStart].distance;
-                const float ledge=std::abs(ramp.edge(at,-travel))+Highway::barrierCenterOffset;
-                const float offset=rf::dot(sign.rightSupport-at.center,at.right)*-travel;
-                const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
-                require((sign.station-split)*travel>=12.9f && std::abs(offset-ledge)<.04f &&
-                    highway.hasBarrier(sign.exitRamp,sign.station,-travel) && rf::dot(forward,sign.normal)<-.99f,
-                    "A numbered exit confirmation is unprotected or faces away from the ramp");
-                ++confirmations;
-                ++departures[sign.exitRamp];
-                continue;
-            }
-            const auto host=ramp.connector()?ramp.sourceHighway:ramp.mergeHighway;
-            const auto& road=sections[host];
-            const float side=ramp.connector()?ramp.sourceMergeSide:ramp.mergeSide;
-            const float travel=Highway::travelSign(side);
-            const float merge=ramp.connector()?ramp.sourceMergeDistance:ramp.mergeDistance;
-            const float gap=ramp.connector()?(travel>0.f?ramp.sourceGapStart:ramp.sourceGapEnd):
-                (travel>0.f?ramp.mergeGapStart:ramp.mergeGapEnd);
-            const float opening=ramp.sourceTerminal?merge:merge+gap;
-            const float approaching=(opening-sign.station)*travel;
-            const float advance=road.ring()?std::remainder(approaching,road.length()):approaching;
-            const auto at=road.at(sign.station);
-            const float offset=rf::dot(sign.rightSupport-at.center,at.right)*side;
-            const auto forward=rf::cross(at.right,V3{0,1,0})*travel;
-            const float ledge=std::abs(road.edge(at,side))+Highway::barrierCenterOffset;
-            require(rf::dot(forward,sign.normal)<-.99f && std::abs(offset-ledge)<.04f &&
-                highway.hasBarrier(host,sign.station,side),
-                "A motorway exit sign faces the wrong traffic or obstructs its right shoulder");
-            if (sign.kind==HighwayGuideKind::Departure) {
-                const float minimum=host==0u?30.f:24.f;
-                require(sign.clearance>=5.60f && advance+.01f>=minimum && advance<=160.f &&
-                    highway.hasBarrier(host,sign.station,-side),
-                    "A motorway overhead sign lacks lane clearance or an opposing shoulder");
-                ++guides[sign.exitRamp][1];
-            } else if (sign.kind==HighwayGuideKind::Advance) {
-                const float minimum=host==0u?170.f:78.f;
-                require(sign.clearance>=2.10f && advance+.01f>=minimum && advance<=335.f,
-                    "A motorway roadside sign is too low or too close to the exit");
-                ++guides[sign.exitRamp][0];
-            } else {
-                require(sign.clearance>=2.10f &&
-                    advance+.01f>=Highway::accelerationLength(host)+Highway::taperLength(host)+66.f,
-                    "An early motorway guide is downstream of its advance position");
-                ++earlyGuides;
-            }
-        }
-        for (unsigned index=1;index<sections.size();++index) {
-            const auto& road=sections[index];
-            if (road.mainline()) continue;
-            if (road.entrance && !road.connector()) {
-                require(entries[index]==1u,"A surface entrance is missing its start sign");
-                continue;
-            }
-            if (guides[index][0]==1u && guides[index][1]==1u && departures[index]==1u) continue;
-            throw std::runtime_error("Motorway exit lacks its lead-up or confirmation signs: "+
-                std::string(sections[index].name));
-        }
-        require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");
-        require(entranceGates==std::ranges::count_if(sections,[](const auto& road) {
-            return !road.mainline() && road.entrance && !road.connector();
-        }),"Motorway entrances lack illuminated gates");
-        std::cout<<art.highwayGuideSigns.size()<<" motorway guides, including "<<earlyGuides<<
-            " early warnings, "<<confirmations<<" numbered exit confirmations and "<<entranceGates<<" entrance gates\n";
+        const auto* firstGate=verifyMotorwaySigns(city,art);
+        const auto& sections=city.highway().sections();
         const auto& gateRamp=sections[firstGate->exitRamp];
         const auto gateStation=gateRamp.at(firstGate->station);
         const auto gatePosition=gateStation.center+V3{0,6.1f,0};
@@ -587,43 +645,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     }
     {
         const auto& signs=scene_.cityArt().advanceSigns;
-        const auto entranceDirections=highwayEntranceDirections(city);
-        std::vector<bool> signedInterchanges(city.junctions().size());
-        std::array<unsigned,4> suburbanGuides{};
-        unsigned serviceGuides=0,upstreamGuides=0;
-        for (const auto& sign:signs) {
-            const auto& street=city.streets().at(sign.approach);
-            const auto& node=city.junctions().at(sign.junction);
-            const bool forward=street.junctions[1]==sign.junction;
-            const auto projection=street.project(sign.position);
-            require(std::ranges::find(street.junctions,sign.junction)!=street.junctions.end() &&
-                projection.offset*(forward?1.f:-1.f)>street.halfWidth &&
-                rf::dot(sign.normal,street.heading(projection.along,forward))<-.97f &&
-                sign.advanceMetres>=node.radius+24.f && !city.highway().reserves(sign.position,1.f) &&
-                (sign.directions==1u || sign.directions==2u),"An advance direction sign faces the wrong approach");
-            for (unsigned i=0;i<sign.directions;++i) {
-                const auto branch=sign.branches[i];
-                require(branch!=sign.approach && std::ranges::find(node.streets,branch)!=node.streets.end() &&
-                    city.streets().at(branch).rampDirection>=0,
-                    "An advance direction sign points into a nonconnecting or exit-only street");
-                if (city.streets()[branch].rampDirection>0) signedInterchanges[sign.junction]=true;
-            }
-            if (sign.entrance!=~0u) {
-                const auto& direction=entranceDirections[sign.approach][forward];
-                require(direction && sign.entrance==direction->entrance && sign.branches[0]==direction->branch,
-                    "An advance sign points away from the next reachable highway entrance");
-                upstreamGuides+=sign.entrance!=sign.branches[0];
-            }
-            if (street.outskirts && city.urbanDensity(sign.position)<.22f)
-                ++suburbanGuides[unsigned(sign.position.x>=0.f)+2u*unsigned(sign.position.z>=0.f)];
-            serviceGuides+=sign.service;
-        }
-        const auto interchanges=std::count(signedInterchanges.begin(),signedInterchanges.end(),true);
-        std::cout<<signs.size()<<" advance direction signs across "<<interchanges<<" signed entrance junctions, "
-            <<serviceGuides<<" directions to services, "<<upstreamGuides<<" upstream entrance guides\n";
-        require(signs.size()>=150u && interchanges>=12 && serviceGuides>=8u && upstreamGuides>=35u &&
-            std::ranges::all_of(suburbanGuides,[](unsigned count) { return count>0u; }),
-            "The advance guides miss important suburban, service or motorway approaches");
+        verifyAdvanceSigns(city,scene_.cityArt());
         const auto& sign=*std::ranges::find_if(signs,[](const AdvanceDirectionSign& guide) {
             return guide.entrance!=~0u && guide.entrance!=guide.branches[0];
         });
@@ -1021,7 +1043,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
 
     setMap(true);
     const auto mapCapture=key(vl::sdl::key::f12,true,true);
-    require(!mapCapture.screenshot,"F12 tried to capture the map menu");
+    require(mapCapture.screenshot,"F12 ignored the map menu");
     render(1.f/60.f,mapCapture,false);
     renderer_.screenshot(out/"beltway-map.ppm");
     {

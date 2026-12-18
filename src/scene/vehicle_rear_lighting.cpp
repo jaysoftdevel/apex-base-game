@@ -56,24 +56,43 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
     const auto& art=*rear.art;
     const auto& damage=*rear.damage;
     const float detail=player?1.f:1.f-smooth(24.f,86.f,rear.distance);
+    const bool refined=options_.geometry>=3u && options_.localLights>=3u;
+    // Hybrid reflections carry the lamp image. Add only its downward spill,
+    // tapering the gain as the film becomes continuous. The resulting flux
+    // remains monotone. Keep the full signal on the Basic fallback path.
+    const bool hybrid=refined && options_.streetReflections==StreetReflections::Hybrid &&
+        renderer_.settings().effective.reflections==gfx::Quality::Ultra;
+    const float coupling=hybrid?.006f/(.08f+.92f*reflection):1.f;
+    const Color emission=hybrid?Color{1.f,.018f,.007f,1.f}:rearRed;
     for (unsigned side=0;side<2;++side) {
         const float output=art.lampOutput(damage,side,false,rear.lod);
         if (output*flux<.15f) continue;
         const auto& lens=art.lamp(VehicleLampKind::Tail,side,rear.lod);
         const auto surface=art.deformedPoint(damage,lens.position);
-        auto direction=rf::normalized(V3{lens.normal.x*.24f,-.18f+std::clamp(lens.normal.y,-.32f,.32f)*.18f,-1.f});
+        // The wet reflection follows the actual lens height. Keep the centre
+        // of the pool clear of the bumper on low and high-mounted lamp sets.
+        const float height=surface.y+carSpec(art.model()).ride;
+        const float slope=refined?std::clamp(height/rf::mix(3.2f,4.6f,rear.brake),.11f,.30f):.18f;
+        auto direction=rf::normalized(V3{lens.normal.x*.24f,-slope+std::clamp(lens.normal.y,-.32f,.32f)*.18f,-1.f});
         if (damage.scarCount) {
             const auto bent=art.deformedPoint(damage,lens.position+direction*.16f)-surface;
             if (rf::dot(bent,bent)>.001f) direction=rf::normalized(bent);
         }
         const auto position=rf::transformPoint(rear.pose,surface+lens.normal*.038f);
-        auto spill=gfx::spotLightLumens(position,rf::transformVector(rear.pose,direction),flux*output,
-            rf::mix(7.5f,13.3f,rear.brake),.16f,.48f,rearRed);
+        auto spill=gfx::spotLightLumens(position,rf::transformVector(rear.pose,direction),flux*output*coupling,
+            rf::mix(7.5f,13.3f,rear.brake),hybrid?.11f:.16f,hybrid?.65f:.48f,emission);
         spill.shadowId=vehicleLightBase+std::uint64_t(rear.index)*12u+4u+side;
         spill.sourceRadiusMetres=std::max(.036f,lens.radius());
         spill.sourceSpan=rf::transformVector(rear.pose,lens.span)*detail;
         spill.sourceCrossSpan=rf::transformVector(rear.pose,lens.crossSpan)*detail;
         spill.contactShadowReach=spill.fogScattering=0.f;
+        if (refined) {
+            // Let water mist scatter a small share of this same red source.
+            // Keep the immediate reflection steady under sampled lighting.
+            spill.stableDirectLighting=player;
+            spill.fogScattering=detail*roadFilm*rf::mix(.13f,.32f,rear.brake);
+            spill.contactShadowReach=detail*.38f;
+        }
         // The asphalt and objects use their own reflectance. No extra red overlay is painted on the road.
         renderer_.light(spill);
     }

@@ -1,3 +1,4 @@
+#include "race/ring.hpp"
 #include "game.hpp"
 #include "career_access.hpp"
 #include "load_progress.hpp"
@@ -274,18 +275,16 @@ void Game::tick(float dt,const Input& input) {
             return;
         }
     }
-    if (race_->openWorld()) {
-        if (input.ui.accept && rf::flatDistance({},player.state.velocity)<=OpenWorld::entrySpeed) {
-            if (const auto event=layout_.nearbyEvent(player.state.position);event &&
-                raceUnlocked(*event,careerCarRating(activeModel_,activeTune_).raceClass,
-                    menu_.careerMode?career_.level():careerMaximumLevel)) {
-                if (menu_.careerMode) chooseCareerEvent(*event);
-                else {
-                    saveOpenPosition();
-                    startRace(*event,activeModel_,activeTune_,false,false,true);
-                }
-                return;
+    if (race_->openWorld() && input.ui.accept) {
+        const auto ring=raceRing(*race_->openWorld(),player.state.position,player.state.velocity,
+            careerCarRating(activeModel_,activeTune_).raceClass,menu_.careerMode?career_.level():careerMaximumLevel);
+        if (ring && ring->action==RingAction::Ready) {
+            if (menu_.careerMode) chooseCareerEvent(ring->venue);
+            else {
+                saveOpenPosition();
+                startRace(ring->venue,activeModel_,activeTune_,false,false,true);
             }
+            return;
         }
     }
     resetNotice_=std::max(0.f,resetNotice_-dt);

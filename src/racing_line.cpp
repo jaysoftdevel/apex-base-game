@@ -56,7 +56,7 @@ RacingLine::RacingLine(const Track& track,const CarSpec& car):length_(track.leng
             for (float offset=.50f;offset<width+.50f;offset+=.50f) {
                 const float next=std::min(offset,width);
                 const auto candidate=center+sample.side*(direction*next);
-                if (city.roadClearance(candidate)>-margin) break;
+                if (city.roadClearance(candidate)>-margin || city.islandClearance(candidate)<margin+.30f) break;
                 reach=next;
             }
             return reach;

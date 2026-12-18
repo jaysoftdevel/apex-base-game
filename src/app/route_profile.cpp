@@ -1,3 +1,4 @@
+#include "load_progress.hpp"
 #include "game.hpp"
 #include "performance_trace.hpp"
 
@@ -70,7 +71,11 @@ void appendCityLeg(Route& route,const CityLayout& city,unsigned from,unsigned to
         const auto end=sample(first);
         auto junction=city.junctions()[from].position;
         junction.y=(start.y+end.y)*.5f;
-        for (unsigned index=1;index<12;++index) {
+        if (city.junctions()[from].islandRadius>0.f) {
+            for (const auto p:city.junctions()[from].circulation(start,end)) {
+                if (rf::flatDistance(p,start)>.05f && rf::flatDistance(p,end)>.05f) route.add(p);
+            }
+        } else for (unsigned index=1;index<12;++index) {
             const float t=float(index)/12.f;
             route.add(rf::mix(rf::mix(start,junction,t),rf::mix(junction,end,t),t));
         }
@@ -117,7 +122,7 @@ void positionPlayer(Race& race,const Route& route,float metres,float speed) {
 
 } // namespace
 
-void Game::captureNightReference(const std::filesystem::path& out,bool daylight) {
+void Game::captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture) {
     std::filesystem::create_directories(out);
     if (!std::filesystem::is_empty(out)) throw std::runtime_error("Choose a fresh downtown reference output folder");
     const auto route=nightReferenceRoute(cityLayout());
@@ -150,14 +155,203 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight)
     std::ofstream metadata(out/"reference.txt");
     metadata.exceptions(std::ios::failbit|std::ios::badbit);
     metadata.imbue(std::locale::classic());
-    metadata<<(daylight?"recipe=3\n":"recipe=2\n")<<"game_version=" APEX_RELAY_VERSION "\n"
+    metadata<<(architecture?"recipe=5\n":roads?"recipe=4\n":daylight?"recipe=3\n":"recipe=2\n")<<"game_version=" APEX_RELAY_VERSION "\n"
         <<"engine_version="<<jsd_game_engine_version()<<'\n'
         <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'<<"adapter="<<driver.renderer<<'\n'
-        <<"route="<<route.roads<<'\n'<<"route_metres="<<route.length()<<'\n'
+        <<"route="<<(architecture?"Glassport architecture":roads?"Glassport roads":route.roads)<<'\n'<<"route_metres="<<(roads || architecture?0.f:route.length())<<'\n'
         <<"preset="<<(driver.isSoftware()?"High (software reference)":"High")<<'\n'
         <<"fov="<<fov<<'\n'<<"width="<<platform_.width<<'\n'<<"height="<<platform_.height<<'\n'
         <<"preload_limit="<<preloadLimit<<'\n'<<"settle_frames="<<settleFrames<<'\n';
     metadata.close();
+    Race actor(layout_,productionCar,{},route.at(0.f),route.heading(0.f));
+    actor.addCityScenery(scene_.cityArt());
+    scene_.prepareDrivingVehicles(actor,{});
+    actor.carLights=true;
+    if (roads || architecture) {
+        const auto& city=cityLayout();
+        const auto& world=scene_.cityArt();
+        const auto& highway=city.highway();
+        const auto& sections=highway.sections();
+        std::ofstream inventory(out/(architecture?"views.csv":"roads.csv"));
+        inventory.exceptions(std::ios::badbit|std::ios::failbit);
+        inventory.imbue(std::locale::classic());
+        inventory<<"frame,eye_x,eye_y,eye_z,target_x,target_y,target_z,fov_deg,missing_structures,pending_mips\n";
+        std::cout<<world.signalHeads.size()<<" signal heads, "<<world.countdowns.size()<<" exit warnings, "
+            <<world.distanceBoards.size()<<" distance boards and "<<world.advanceSigns.size()<<" street guides"<<std::endl;
+        verifyMotorwaySigns(city,world);
+        verifyAdvanceSigns(city,world);
+        const auto shot=[&](std::string name,V3 eye,V3 target,bool night=false,float lens=56.f) {
+            const gfx::Camera cam{eye,rf::normalized(target-eye),lens,.10f,{},5500.f};
+            const BenchmarkPass pass{preset,night,night?BenchmarkSurface::Wet:BenchmarkSurface::Dry};
+            actor.setWeather(pass.weather(122.));
+            actor.carLights=night;
+            scene_.warmCity(eye,150.f);
+            scene_.cameraCut();
+            benchmarkEffects_.clear();
+            benchmarkEffects_.configure(options.particles,options.decals);
+            for (unsigned i=0;i<preloadLimit;++i) {
+                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,0.f,{},&cam,false,nullptr,std::nullopt,true);
+                renderer_.preloadSceneResources();
+                const auto& s=renderer_.statistics();
+                if (i>=2 && !s.pendingVisibleTextures && !s.meshUploadBytes && !scene_.missingProfiledCityMeshes()) break;
+                if (i>=5 && !s.mipUploadBytes && !s.meshUploadBytes) break;
+            }
+            for (unsigned i=0;i<settleFrames;++i) {
+                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,1.f/60.f,{},&cam);
+                renderer_.end();
+                platform_.present();
+            }
+            renderer_.waitForGpu();
+            renderer_.screenshot(out/(name+".ppm"));
+            inventory<<name<<','<<eye.x<<','<<eye.y<<','<<eye.z<<','<<target.x<<','<<target.y<<','<<target.z<<','<<lens
+                <<','<<scene_.missingProfiledCityMeshes()<<','<<scene_.cityStreamingStats().visibleMipsPending<<std::endl;
+            std::cout<<name<<std::endl;
+        };
+        if (architecture) {
+            unsigned glass=0,cast=0,heritage=0,towers=0,assigned=0,stationScreens=0;
+            float peak=0.f;
+            std::vector<unsigned> seeds;
+            const MapBuilding* showcase=nullptr;
+            std::ofstream survey(out/"buildings.csv");
+            survey.exceptions(std::ios::failbit|std::ios::badbit);
+            survey.imbue(std::locale::classic());
+            survey<<"x,y,z,front_x,front_z,width,depth,height,major,tower,family,finish,seed,street\n";
+            for (const auto& plot:world.mapBuildings) {
+                const auto family=plot.facadeFamily;
+                if (family==FacadeFamily::Unassigned) continue;
+                ++assigned;
+                seeds.push_back(plot.facadeSeed);
+                if (!plot.streetAccess || !plot.sourceStreet || *plot.sourceStreet>=city.streets().size())
+                    throw std::runtime_error("A building has no connection to its street");
+                for (float x:{-1.f,-.5f,0.f,.5f,1.f}) for (float z:{-1.f,0.f,1.f}) {
+                    const auto p=plot.center+plot.right*(x*plot.halfWidth)+plot.front*(z*plot.halfDepth);
+                    if (city.roadClearance(p)<0.f || city.sidewalkClearance(p)<0.f || city.waterDistance(p.x,p.z)<0.f)
+                        throw std::runtime_error("A generated building crosses a street, public walk or shoreline");
+                }
+                towers+=plot.tower;
+                heritage+=family==FacadeFamily::Historic;
+                peak=std::max(peak,plot.roofHeight);
+                survey<<plot.center.x<<','<<plot.center.y<<','<<plot.center.z<<','<<plot.front.x<<','<<plot.front.z
+                    <<','<<2*plot.halfWidth<<','<<2*plot.halfDepth<<','<<plot.roofHeight<<','<<plot.innerCityMajor
+                    <<','<<plot.tower<<','<<unsigned(family)<<','<<plot.facadeFinish<<','<<plot.facadeSeed<<','
+                    <<plot.sourceStreet.value_or(~0u)<<'\n';
+                if (!plot.innerCityMajor) continue;
+                if (family==FacadeFamily::Glass) ++glass;
+                else if (family==FacadeFamily::Concrete) ++cast;
+                else throw std::runtime_error("Masonry or unclassified cladding on a major building");
+                if (!showcase && plot.tower && plot.streetAccess && family==FacadeFamily::Glass &&
+                    plot.roofHeight>130.f && plot.halfWidth>11.f) showcase=&plot;
+            }
+            survey.close();
+            std::ranges::sort(seeds);
+            if (seeds.empty() || !seeds.front() || std::ranges::adjacent_find(seeds)!=seeds.end())
+                throw std::runtime_error("Missing or duplicate facade identity");
+            if (!glass || std::abs(int(glass)-int(cast))>3 || !towers)
+                throw std::runtime_error("Large building facade balance is outside the downtown brief");
+            for (const auto& panel:world.plazaScreens) stationScreens+=panel.station;
+            if (world.metroAccess.size()!=city.railway().stations().size() ||
+                stationScreens!=world.metroAccess.size() || world.plazaScreens.size()<=stationScreens)
+                throw std::runtime_error("Incomplete station or plaza coverage");
+            std::size_t next=0;
+            for (const auto& lobby:world.metroAccess) {
+                if (lobby.stairWidth<2.4f || lobby.flights<2u || lobby.flights%2u ||
+                    lobby.run<1.7f*lobby.rise || lobby.rise>3.32f || lobby.bridge.y<lobby.platform.y+4.f)
+                    throw std::runtime_error("Invalid transfer geometry");
+                if (std::abs(lobby.bridge.y-lobby.entrance.y-lobby.rise*float(lobby.flights))>.01f)
+                    throw std::runtime_error("Top landing misses the overbridge");
+                for (unsigned i=0;i<lobby.flights;++i) for (unsigned j=0;j<2;++j) {
+                    const auto& belt=world.escalators.at(next++);
+                    const float y=lobby.entrance.y+float(i)*lobby.rise;
+                    if (std::abs(belt.bottom.y-y)>.01f || std::abs(belt.top.y-(y+lobby.rise))>.01f ||
+                        std::abs(rf::flatDistance(belt.bottom,belt.top)-lobby.run)>.01f ||
+                        !belt.steps || belt.ascending!=(j==0u)) throw std::runtime_error("Disconnected escalator");
+                }
+            }
+            if (next!=world.escalators.size()) throw std::runtime_error("Unexpected escalator count");
+            std::cout<<assigned<<" buildings, "<<towers<<" towers, "<<peak<<" m peak, "<<heritage<<" historic, "
+                <<glass<<" large glass, "<<cast<<" large concrete, "<<world.metroAccess.size()<<" station entrances, "
+                <<next<<" escalators, "<<world.plazaScreens.size()<<" screens"<<std::endl;
+            for (unsigned index:{0u,2u}) {
+                const auto& stop=city.railway().stations()[index];
+                const auto toRoad=rf::normalized(V3{stop.approach.x-stop.entrance.x,0.f,stop.approach.z-stop.entrance.z});
+                const auto eye=stop.entrance+toRoad*17.f+V3{0,3.8f,0};
+                shot(index?"airport":"central",eye,stop.entrance+V3{0,7.6f,0},false,59.f);
+                if (!index) shot("transfer",stop.entrance+toRoad*10.f+V3{0,1.67f,0},stop.entrance+V3{0,2.1f,0},true,65.f);
+            }
+            shot("river",{-280.f,108.f,437.f},{68.f,58.f,-25.f},false,54.f);
+            shot("eastbank",{545.f,128.f,244.f},{8.f,58.f,-22.f},false,48.f);
+            shot("westbank",{-460.f,117.f,-175.f},{10.f,54.f,0.f},false,50.f);
+            shot("city",{-25.f,64.f,-154.f},{88.f,61.f,75.f},false,58.f);
+            shot("glassport",{-134.f,165.f,-454.f},{14.f,71.f,54.f},false,44.f);
+            shot("core",{180.f,96.f,260.f},{315.f,56.f,368.f},false,54.f);
+            if (showcase) {
+                const auto& site=*showcase;
+                auto eye=site.streetAccess->sidewalk+site.front*11.f;
+                eye.y=city.elevation(eye.x,eye.z)+2.25f;
+                shot("boulevard",eye,site.center+V3{0,14.f,0},false,64.f);
+                shot("boulevard-night",eye,site.center+V3{0,10.f,0},true,66.f);
+            }
+            for (const auto& panel:world.plazaScreens) if (!panel.station) {
+                // Look out from the reserved square. The opposite approach
+                // can land inside the next building on narrow frontages.
+                const auto right=rf::cross(V3{0,1,0},panel.normal);
+                const auto eye=panel.position-panel.normal*8.25f+right*1.5f-V3{0,.50f,0};
+                shot("plaza",eye,panel.position,true,46.f);
+                break;
+            }
+            shot("blue-hour",{545.f,128.f,244.f},{8.f,58.f,-22.f},true,48.f);
+            return;
+        }
+        const auto cross=[&](std::string name,unsigned id,unsigned arm,float setback,float height,bool night=false) {
+            const auto& j=city.junctions().at(id);
+            const auto& street=city.streets().at(arm);
+            const bool first=street.junctions[0]==id;
+            const float across=height>10.f?0.f:street.laneCenter(!first,0);
+            auto view=street.at(first?setback:street.length-setback,across);
+            view.y=city.elevation(view.x,view.z)+height;
+            shot(name,view,j.position+V3{0,height>10.f?0.f:.78f,0},night);
+        };
+        const auto& nodes=city.junctions();
+        const auto ring=std::ranges::find_if(nodes,[](const auto& j){return j.ringDivider()>0.f;});
+        if (ring==nodes.end()) throw std::runtime_error("No circulating reference site");
+        const auto site=unsigned(ring-nodes.begin()),approach=ring->streets.front();
+        cross("garden",site,approach,25.f,34.f);
+        cross("garden-street",site,approach,19.f,3.98f);
+        cross("crossing",285,494,21.f,36.f);
+        cross("approach",285,494,38.f,2.25f);
+        const auto viewSign=[&](unsigned section,float station,float side,float range,V3 target,std::string name,bool night=false) {
+            const auto& r=sections[section];
+            const auto before=r.atRouteDistance(station-range*Highway::travelSign(side));
+            const auto eye=before.at(side*Highway::laneCenter(2))+V3{0,1.81f,0};
+            shot(name,eye,target,night,42.f);
+        };
+        for (const auto& board:world.countdowns) {
+            const auto& p=board.plan;
+            if (p.exitRamp!=6u) continue;
+            const auto target=board.support+V3{0,3.31f,0};
+            viewSign(p.section,p.station,p.side,16.f,target,"countdown-"+std::to_string(p.metres));
+        }
+        for (const auto& sign:world.highwayGuideSigns) if (sign.exitRamp==6u && sign.kind==HighwayGuideKind::Departure) {
+            const auto& r=sections[sign.exitRamp];
+            auto target=sections[r.mergeHighway].at(sign.station).at(r.mergeSide*Highway::laneCenter(2));
+            viewSign(r.mergeHighway,sign.station,r.mergeSide,24.f,target+V3{0,5.4f,0},"departure");
+        }
+        if (!world.distanceBoards.empty()) {
+            const auto& p=world.distanceBoards.front();
+            const auto at=sections[p.section].at(p.station);
+            viewSign(p.section,p.station,p.side,18.f,at.at(sections[p.section].edge(at,p.side))+V3{0,3.f,0},"distances");
+        }
+        for (const auto& board:world.advanceSigns) if (board.entrance!=~0u && board.entrance!=board.branches[0]) {
+            const auto& road=city.streets().at(board.approach);
+            const bool forward=road.junctions[1]==board.junction;
+            const float s=road.project(board.position).along+(forward?-14.f:14.f);
+            const auto lane=road.laneCenter(forward,road.lanesPerDirection()-1u);
+            shot("motorway-entry",road.at(s,lane)+V3{0,1.8f,0},board.position+V3{0,3.15f,0},false,32.f);
+            break;
+        }
+        cross("garden-night",site,approach,30.f,5.15f,true);
+        return;
+    }
     std::ofstream frameLog(out/"reference.csv");
     frameLog.exceptions(std::ios::failbit|std::ios::badbit);
     frameLog.imbue(std::locale::classic());
@@ -165,10 +359,6 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight)
     frameLog<<"condition,station_m,camera_x,camera_y,camera_z,target_x,target_y,target_z,fov_deg,width,height,"
         "visible_textures,visible_mips_pending,detailed_building_tiles,waiting_building_tiles,missing_structures,image\n";
 
-    Race actor(layout_,productionCar,{},route.at(0.f),route.heading(0.f));
-    actor.addCityScenery(scene_.cityArt());
-    scene_.prepareDrivingVehicles(actor,{});
-    actor.carLights=true;
     const std::array sampleDistances{14.f,112.f,226.f,route.length()-24.f};
     std::ofstream timing;
     if (daylight) {
@@ -297,15 +487,31 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight)
     }
 }
 
-void Game::captureRouteProfile(const std::filesystem::path& out) {
+void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mode) {
+    const bool minimal=mode==RouteProfile::Minimal;
+    const bool accelerated=mode==RouteProfile::Rtx;
+    const bool raster=mode==RouteProfile::Raster;
+    const bool maximum=mode==RouteProfile::Max || accelerated || raster;
+    const auto& caps=renderer_.capabilities();
+    if (accelerated && !supportsRtxProfile(caps))
+        throw std::invalid_argument("The RTX route requires Max on a Direct3D 12 NVIDIA DXR 1.1 adapter");
     if (platform_.window && !platform_.setVSync(false))
         throw std::runtime_error("Could not disable VSync for the route profile");
-    const unsigned renderWidth=unsigned(platform_.width),renderHeight=unsigned(platform_.height);
+    const unsigned outputWidth=unsigned(platform_.width),outputHeight=unsigned(platform_.height);
+    const bool quality=accelerated && caps.vendorUpscaling;
+    const float fixedScale=quality?dlssQualityScale:1.f;
+    const auto fixedExtent=[fixedScale](unsigned pixels) {
+        return static_cast<unsigned>(std::lround(double(pixels)*fixedScale));
+    };
+    const unsigned renderWidth=fixedExtent(outputWidth),renderHeight=fixedExtent(outputHeight);
     const auto driver=platform_.graphicsDriver();
-    const auto preset=driver.isSoftware()?GraphicsPreset::Minimal:GraphicsPreset::High;
+    const auto preset=maximum?GraphicsPreset::Max:
+        minimal || driver.isSoftware()?GraphicsPreset::Minimal:GraphicsPreset::High;
     auto options=graphics(preset,menu_.graphicsTier);
-    options.renderer.renderScale=1.f;
-    options.renderer.gpuTargetHz=0;
+    MinimalFrameBudget budget;
+    if (raster) options.renderer.worldRayReflections=options.renderer.worldRayShadows=false;
+    options.renderer.renderScale=minimal?budget.reset(platform_.height):fixedScale;
+    if (!minimal) options.renderer.gpuTargetHz=0;
     options.renderer.frameInterpolation=false;
     options.renderer.gpuProfiling=true;
     scene_.setGraphics(options);
@@ -313,14 +519,18 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     scene_.setViewport(platform_.width,platform_.height);
     const auto& city=cityLayout();
     const std::array routes{motorwayRoute(city),cityRoute(city)};
-    scene_.prepare({},routes.front().at(0.f));
+    LoadingProgress pump;
+    if ((minimal || maximum) && platform_.window) pump=[this](std::string_view,float) {
+        if (pollLoadEvents(platform_,true)) throw jsd::shell::StartupCancelled{};
+    };
+    scene_.prepare(pump,routes.front().at(0.f));
 
     PerformanceTrace trace(platform_,out);
     {
         std::ofstream metadata(trace.directory()/"route-profile.txt");
         metadata.exceptions(std::ios::failbit|std::ios::badbit);
         metadata.imbue(std::locale::classic());
-        metadata<<"route_recipe=2\n"
+        metadata<<(accelerated?"route_recipe=4\nreference_hz=60\n":minimal?"route_recipe=3\nframe_budget_hz=30\n":"route_recipe=2\n")
             <<"game_version=" APEX_RELAY_VERSION "\n"
             <<"engine_version="<<jsd_game_engine_version()<<'\n'
             <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'
@@ -328,14 +538,46 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
             <<"driver="<<driver.version<<'\n'
             <<"dedicated_adapter_bytes="<<renderer_.capabilities().dedicatedVideoMemoryBytes<<'\n'
             <<"presentation="<<(platform_.window?"windowed":"offscreen")<<'\n'
-            <<"width="<<renderWidth<<'\n'
-            <<"height="<<renderHeight<<'\n'
+            <<"width="<<outputWidth<<'\n'
+            <<"height="<<outputHeight<<'\n'
             <<"preset="<<presetName(preset)<<'\n'
             <<"fov="<<options.fieldOfView<<'\n'
             <<"frames_per_scenario="<<measuredFrames<<'\n'
             <<"warmup_frames="<<warmupFrames<<'\n'
             <<"physics_hz=120\n"
             <<"physics_steps="<<physicsSteps<<'\n';
+        if (maximum) {
+            const auto& report=renderer_.settings();
+            const auto& actual=report.effective;
+            std::string error;
+            if (!gfx::saveSettings(trace.directory()/"requested.ini",report.requested,error) ||
+                !gfx::saveSettings(trace.directory()/"effective.ini",actual,error))
+                throw std::runtime_error("Could not save Max profile graphics settings: "+error);
+            metadata<<"profile_mode="<<(accelerated?"rtx":raster?"raster":"max")<<'\n'
+                <<"nvidia_adapter="<<caps.nvidiaAdapter<<'\n'
+                <<"dxr_tier="<<caps.rayTracingTier<<'\n'
+                <<"dxr_available="<<caps.hardwareRayTracing<<'\n'
+                <<"dlss_available="<<caps.vendorUpscaling<<'\n'
+                <<"dlss_quality_requested="<<quality<<'\n'
+                <<"local_startup_budget_bytes="<<caps.localVideoMemoryBudgetBytes<<'\n'
+                <<"maximum_frame_latency="<<caps.maximumFrameLatency<<'\n'
+                <<"low_latency_presentation="<<caps.lowLatencyPresentation<<'\n'
+                <<"effective_world_ray_reflections="<<actual.worldRayReflections<<'\n'
+                <<"effective_world_ray_shadows="<<actual.worldRayShadows<<'\n'
+                <<"effective_anti_aliasing="<<gfx::name(actual.antiAliasing)<<'\n'
+                <<"effective_texture_quality="<<gfx::name(actual.textureQuality)<<'\n'
+                <<"effective_shadows="<<gfx::name(actual.shadows)<<'\n'
+                <<"effective_reflections="<<gfx::name(actual.reflections)<<'\n'
+                <<"effective_global_illumination="<<gfx::name(actual.globalIllumination)<<'\n'
+                <<"effective_ambient_occlusion="<<gfx::name(actual.ambientOcclusion)<<'\n'
+                <<"effective_volumetric_fog="<<gfx::name(actual.volumetricFog)<<'\n'
+                <<"effective_render_scale="<<actual.renderScale<<'\n'
+                <<"effective_frame_interpolation="<<actual.frameInterpolation<<'\n'
+                <<"effective_gpu_target_hz="<<actual.gpuTargetHz<<'\n'
+                <<"adjustment_count="<<report.adjustments.size()<<'\n';
+            for (std::size_t i=0;i<report.adjustments.size();++i)
+                metadata<<"adjustment_"<<i<<'='<<report.adjustments[i]<<'\n';
+        }
         metadata.close();
     }
     std::ofstream details(trace.directory()/"routes.txt");
@@ -380,8 +622,13 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
         write("predicted_route",data.ahead);
         residency.flush();
     };
+    const double deadline=1000./(accelerated?60.:30.);
+    std::uint64_t measured{},dxrReflections{},dxrShadows{},dlssFrames{},dxrPeakBytes{},localPeakBytes{};
+    unsigned dxrPeakInstances{},waveDepthFrames{};
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
-        <<platform_.width<<" x "<<platform_.height<<" fixed at 100% internal scale, VSync off.\n"
+        <<platform_.width<<" x "<<platform_.height
+        <<(minimal?" adaptive internal scale, 30 fps target, VSync off.\n":
+            quality?" fixed at DLSS Quality input size, VSync off.\n":" fixed at 100% internal scale, VSync off.\n")
         <<warmupFrames<<" warm-up frames and "<<measuredFrames<<" measured frames per condition. "
         <<physicsSteps<<" simulation steps per frame at 120 Hz.\n"
         <<"The player follows fixed lane positions over the named roads. Traffic, physics and effects run normally.\n"
@@ -390,22 +637,30 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
           "Target bytes count all mesh levels and the texture quality ceiling. DXGI local bytes are for the whole process.\n"
         <<"Registered, nearby and predicted areas can share asset handles. Each area counts a handle once.\n";
     describeResidency("startup",routes.front().at(0.f));
+    if (maximum)
+        details<<"Max requested. See requested.ini, effective.ini and route-profile.txt for backend adjustments. "
+                 "Interpolation and adaptive scaling are off. "
+            <<(accelerated?"16.67":"33.33")<<" ms is a reference deadline.\n";
     if (driver.isSoftware()) details<<"Software rendering. GPU timings describe the software driver.\n";
     else if (driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11)
         details<<"Direct lighting is included in the opaque geometry GPU pass.\n";
     for (const auto& route:routes) {
         details<<route.name<<" | "<<route.roads<<" | "<<route.length()<<" m\n";
-        scene_.warmCity(route.at(0.f),145.f);
+        scene_.warmCity(route.at(0.f),145.f,pump);
         for (const auto& conditions:{BenchmarkPass{preset,false,BenchmarkSurface::Dry},
                                     BenchmarkPass{preset,true,BenchmarkSurface::Dry},
                                     BenchmarkPass{preset,true,BenchmarkSurface::Wet}}) {
+            if (minimal) {
+                options.renderer.renderScale=budget.reset(platform_.height);
+                renderer_.setSettings(options.renderer);
+            }
             std::vector<Peak> peaks;
             peaks.reserve(measuredFrames);
             const auto scenario=std::string(route.name)+'-'+conditions.fileStem();
             std::cout<<scenario<<std::endl;
             Race actor(layout_,productionCar,{},route.at(0.f),route.heading(0.f));
             actor.addCityScenery(scene_.cityArt());
-            scene_.prepareDrivingVehicles(actor,{});
+            scene_.prepareDrivingVehicles(actor,pump);
             actor.carLights=conditions.night;
             scene_.cameraCut();
             benchmarkEffects_.clear();
@@ -413,6 +668,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
             const float speed=route.length()/(float(measuredFrames)*frameSeconds);
             // A short rendering tail lets timestamp queries from the last measured frames retire.
             for (unsigned i=0;i<warmupFrames+measuredFrames+6u;++i) {
+                if (pump) pump({},0.f);
                 const bool moving=i>=warmupFrames;
                 const unsigned sample=moving?std::min(i-warmupFrames,measuredFrames-1u):0u;
                 const float metres=route.length()*float(sample)/float(measuredFrames);
@@ -420,6 +676,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                 FramePhases phases;
                 FrameMeasurement measurement(phases);
                 const auto started=Clock::now();
+                if (minimal && options.renderer.renderScale!=renderer_.settings().requested.renderScale)
+                    renderer_.setSettings(options.renderer);
                 const auto weather=conditions.weather(120.+double(i)*frameSeconds);
                 actor.setWeather(weather);
                 positionPlayer(actor,route,metres,moving?speed:0.f);
@@ -437,12 +695,27 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                 const auto finished=Clock::now();
                 measurement.finish();
                 const auto& stats=renderer_.statistics();
+                if (minimal)
+                    options.renderer.renderScale=budget.observe(platform_.height,Milliseconds(finished-started).count());
                 if (!measure) {
                     trace.collectGpu(stats);
                     continue;
                 }
-                if (stats.renderWidth!=renderWidth || stats.renderHeight!=renderHeight)
+                if (!minimal && (stats.renderWidth!=renderWidth || stats.renderHeight!=renderHeight))
                     throw std::runtime_error("The route profile requires a fixed internal resolution");
+                if (maximum) {
+                    ++measured;
+                    if (raster && (stats.dxrReflections || stats.dxrShadows || stats.dlssActive))
+                        throw std::runtime_error("The raster reference must keep DXR and DLSS off");
+                    // Three passes mean one compute dispatch plus reflection trace and composite.
+                    waveDepthFrames+=stats.dxrReflections && stats.screenReflectionPasses==3u;
+                    dxrReflections+=stats.dxrReflections;
+                    dxrShadows+=stats.dxrShadows;
+                    dlssFrames+=stats.dlssActive;
+                    dxrPeakBytes=std::max(dxrPeakBytes,stats.dxrBytes);
+                    dxrPeakInstances=std::max(dxrPeakInstances,stats.dxrInstances);
+                    if (stats.gpuMemoryBudgetBytes) localPeakBytes=std::max(localPeakBytes,stats.gpuMemoryUsageBytes);
+                }
                 phases.simulationMs=Milliseconds(beforeScene-started).count();
                 phases.sceneMs=Milliseconds(beforeRender-beforeScene).count();
                 phases.presentMs=Milliseconds(finished-beforePresent).count();
@@ -469,6 +742,23 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
                     <<','<<world.routeMaterialsPrepared<<','<<world.routeBuildingMeshesRetained
                     <<','<<world.routeStructuresQueued<<','<<phases.frameMs<<','<<phases.sceneMs<<','<<phases.cityMs<<'\n';
             }
+            if (minimal || maximum) {
+                // Capture after the untimed query tail. Readback must never
+                // influence adaptive scaling or any measured frame.
+                renderer_.screenshot(trace.directory()/(scenario+".ppm"));
+                double total=0.;
+                unsigned late=0;
+                for (const auto& peak:peaks) {
+                    total+=peak.elapsed;
+                    if (peak.elapsed>deadline) ++late;
+                }
+                const auto fps=total>0.?1000.*double(peaks.size())/total:0.;
+                const auto& stats=renderer_.statistics();
+                const auto deadlineLabel=accelerated?"16.67":"33.33";
+                details<<scenario<<" | "<<fps<<" fps | "<<late<<" of "<<peaks.size()
+                    <<" frames over "<<deadlineLabel<<" ms | final scene "<<stats.renderWidth<<" x "<<stats.renderHeight<<'\n';
+                std::cout<<fps<<" fps, "<<late<<" of "<<peaks.size()<<" frames over "<<deadlineLabel<<" ms"<<std::endl;
+            }
             std::stable_sort(peaks.begin(),peaks.end(),[](const Peak& a,const Peak& b) { return a.elapsed>b.elapsed; });
             for (std::size_t i=0;i<5u && i<peaks.size();++i) {
                 const auto& f=peaks[i];
@@ -480,6 +770,32 @@ void Game::captureRouteProfile(const std::filesystem::path& out) {
     }
     renderer_.waitForGpu();
     trace.collectGpu(renderer_.statistics());
+    if (maximum) {
+        // A runtime can decline an evaluation even after a successful SDK
+        // initialization. Count completed passes separately from support.
+        const auto reconstruction=!quality?"native":dlssFrames==measured?"DLSS Quality":
+            dlssFrames?"mixed DLSS Quality and engine TAA upscaling":"engine TAA upscaling";
+        std::ofstream metadata(trace.directory()/"route-profile.txt",std::ios::app);
+        metadata.exceptions(std::ios::failbit|std::ios::badbit);
+        metadata.imbue(std::locale::classic());
+        metadata<<"effective_reconstruction="<<reconstruction<<'\n'
+            <<"measured_frames="<<measured<<'\n'
+            <<"wave_depth_frames="<<waveDepthFrames<<'\n'
+            <<"dxr_reflection_frames="<<dxrReflections<<'\n'
+            <<"dxr_shadow_frames="<<dxrShadows<<'\n'
+            <<"dlss_frames="<<dlssFrames<<'\n'
+            <<"peak_dxr_instances="<<dxrPeakInstances<<'\n'
+            <<"peak_dxr_bytes="<<dxrPeakBytes<<'\n';
+        if (localPeakBytes) metadata<<"peak_local_bytes="<<localPeakBytes<<'\n';
+        metadata.close();
+        details<<"Reconstruction | "<<reconstruction<<" | "<<measured<<" measured frames\n"
+            <<"DXR reflections | "<<dxrReflections<<" frames | DXR shadows | "<<dxrShadows
+            <<" frames | DLSS | "<<dlssFrames<<" frames\n"
+            <<"Wave depth reduction | "<<waveDepthFrames<<" frames\n"
+            <<"Peak DXR allocation | "<<dxrPeakBytes<<" bytes | peak instances | "<<dxrPeakInstances<<'\n';
+        std::cout<<reconstruction<<", "<<dlssFrames<<" DLSS frames, "<<dxrReflections<<" DXR reflection frames, "
+            <<dxrShadows<<" DXR shadow frames out of "<<measured<<std::endl;
+    }
     details.close();
     slow.close();
     streaming.close();

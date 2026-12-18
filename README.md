@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.129 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.135 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -34,9 +34,9 @@ Hold **Shift** under throttle with a fitted, charged nitrous kit to engage overd
 
 Glassport uses right-hand traffic. The beltway and the north–south and east–west motorways each have three through lanes in both directions. Both cross-city routes connect to both directions of the beltway at each end. Two-lane turning links carry traffic between each pair of connecting carriageways. Local ramps connect the Beltway, M1 and M2 to surface streets, including six added accesses on the two cross-city motorways. Local exits begin with a gentle turn off the motorway. The Beltway uses 550-metre speed-change sections with 120-metre tapers. M1 and M2 use 140-metre speed-change sections with 72-metre tapers. Exit lanes lead into their off-ramps and end at the split. Acceleration lanes begin at their on-ramp connections. Short dotted lines tie the markings together and numbered signs guide drivers to the exits. The minimap draws the full visible highway deck and ramp curves. The three motorways use precomputed vertical profiles with gradual grade changes across shared decks. Concrete medians have 24-metre paved crossovers marked by cones that move when hit. The beltway encloses the metropolitan street network, with apartments, shops, offices, houses and workshops along the district streets. Connected suburban streets and neighborhood loops extend outside the Beltway. New residential plots fill suitable frontage, with smaller houses, local shops, and wider lots farther from downtown. The map shows eight more suburban races, 12 neighborhood workshops and eight additional fuel stops. Buildings and highway supports clear street pavement, waterfront routes, driveways and motorway decks.
 
-High and Max draw additional tree branches and leaf clusters, layered grass blades and planted flowers. The existing **Ground clutter** setting controls their visibility and range in Custom. The highest material detail streams sharper nearby façade and wet-road maps as needed.
+High and Max draw additional tree branches and leaf clusters, layered grass blades and planted flowers. The existing **Ground clutter** setting controls their visibility and range in Custom. Max requests façade detail ahead of the car and streams road normals and surface maps through an intermediate 2,048 px level. Separate approach and departure thresholds help keep the same building detail when the camera moves near a transition.
 
-Both backends render using linear HDR. High and Max use ACES tone mapping. Max extends sun shadow coverage and limits the exposure lift and bloom that can flatten night scenes. In the OpenGL renderer, High and Max use depth-clustered lighting and HDR temporal reconstruction. The temporal pass resolves the moving HDR scene before exposure and bloom, and the reflection pass uses the same color clipping for its history. A sunset HDR panorama supplies light and reflections as the sun approaches the horizon. Wet asphalt retains its surface texture beneath a reflective water film. OpenGL High and Max combine screen-space reflections with local probes and a mirrored view of nearby rivers and lakes. The Graphics menu shows both requested and active values when a backend or driver adjusts a setting.
+Both backends render using linear HDR. High and Max use ACES tone mapping. Max extends sun shadow coverage, uses light from nearby fixtures for the street tint and adjusts exposure as the camera passes under viaducts. The camera meters the scene below the horizon more heavily and limits the effect of small, intense lights. Bloom places a soft halo around bright highlights. In the OpenGL renderer, High and Max use depth-clustered lighting and HDR temporal reconstruction. The temporal pass resolves the moving HDR scene before exposure and bloom, and the reflection pass uses the same color clipping for its history. A sunset HDR panorama supplies light and reflections as the sun approaches the horizon. Wet asphalt retains its surface texture beneath a reflective water film. OpenGL High and Max combine screen-space reflections with local probes and a mirrored view of nearby rivers and lakes. The Graphics menu shows both requested and active values when a backend or driver adjusts a setting.
 
 Car paint and polished trim use separate paint and clearcoat roughness values. OpenGL combines the sky with prefiltered local reflections at scene resolution. Moving cars stay out of the OpenGL incremental city cubemap captures, and their planar reflections still appear on nearby water. Sun and spotlight filters account for the orientation of the surface receiving the shadow.
 
@@ -46,11 +46,13 @@ Glassport uses a metre-scaled photo scan for close asphalt on eligible quality s
 
 `--night-reference DIRECTORY --size 1920x1080` captures the same downtown viewpoints in dry, wet and rainy night conditions at fixed internal resolution. The output includes camera and streaming data for each image. Software rendering uses reduced effects and records that choice in its metadata.
 
+Use `--architecture-reference DIRECTORY --size 960x540` to survey the generated buildings, check station transfers, and capture the skyline, boulevard, plaza and metro entrances in a fresh directory. The run writes `views.csv`, `buildings.csv`, `reference.txt` and lossless PPM frames. The building family codes are 1 for heritage, 2 for residential, 3 for industrial, 4 for other modern buildings, 5 for glass curtain walls and 6 for architectural concrete with large windows.
+
 Use `--district-reference DIRECTORY --size 1920x1080` for the four Glassport stations by day, by night, on a wet night and in rain. Use an empty directory on each run. After the fixed views, the game records 29 steps through a turn, stop and reversal with the Compact HUD. The speeds and poses are scripted for rendering tests. Review `turn.csv` with its images and `settled-times.csv` with the fixed views. Both include synchronization and shader warm-up costs. The full `--route-profile` run lists each scenario’s five slowest measured frames in `slowest-frames.csv`.
 
 The Windows build compiles HLSL shaders ahead of time with the DirectX Shader Compiler. Bloom thresholds source HDR pixels before filtering the halo at half resolution, preserving small emissive details. Sun shadows use four hardware-filtered comparison taps with the same weights as the previous nine taps. It prepares the standard scene pipelines during startup and reuses the pipeline binaries on drivers with cache support. Direct3D 12 rejects covered fragments early and draws opaque shadow casters with a depth-only pass. The OpenGL renderer filters draw batches for the camera, shadows, and reflection captures independently. It retains valid sun shadow cascades when another cascade changes and uses roughness-filtered versions of the planar reflection. The OpenGL hardware path prepares its raster and compute shader variants during startup and reuses compatible cached binaries on subsequent starts. Linux software rendering uses Minimal for compatibility testing and render profiling.
 
-Select **Temporal** under **Upscaling** and set the **3D render scale** below 100% to reconstruct the scene from jittered samples and motion history. High starts at 90% and Max starts at 95%. Interactive Direct3D 12 Max can adapt down to 70% under sustained GPU load. With contact shadows off, the opaque pass writes motion vectors alongside color and reflection data. The full-resolution HUD is composited after scene reconstruction.
+Select **Temporal** under **Upscaling** and set the **3D render scale** below 100% to reconstruct the scene from jittered samples and motion history. High starts at 90% and Max starts at 100%. At native scale, Max applies temporal anti-aliasing without enlarging the image. Interactive Direct3D 12 Max can adapt down to 70% under sustained GPU load. With contact shadows off, the opaque pass writes motion vectors alongside color and reflection data. The full-resolution HUD is composited after scene reconstruction.
 
 Cockpit rain follows the visible windshield, vehicle speed, wind, and rainfall. Automatic wipers clear the glass as they sweep. Higher weather quality on Direct3D 12 integrates fog over a camera-aligned 3D grid and lights the volume with the sun and nearby lamps.
 
@@ -101,6 +103,8 @@ Desktop play tries the installed OpenGL driver first. Hardware-backed Mesa drive
 | `./run.sh --debug` | Launch the Debug game |
 | `./run.sh --benchmark /tmp/foundry` | Find the best tested graphics setup and write a report |
 | `./run.sh --benchmark-suite /tmp/glassport-suite --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
+| `./run.sh --minimal-profile /tmp/apex-minimal --size 1920x1080 --windowed` | Measure the Minimal preset against a 30 FPS target on the motorway and downtown routes |
+| `./run.sh --max-profile /tmp/apex-max --size 1920x1080 --windowed` | Measure Max at a fixed native resolution and save six comparison frames |
 | `./run.sh --route-profile /tmp/glassport-routes --size 1920x1080` | Profile the same motorway and city routes in dry day, dry night and wet night conditions |
 | `./build.sh --build-tests` | Compile the game and test executables |
 | `./test.sh` | Run the vehicle simulation and audio tests |
@@ -157,7 +161,15 @@ Both platforms read the game release from `VERSION` and require the JSD source r
 
 `run.bat` checks the installed game executables with their own graphics runtimes and prefers Direct3D 12 if it can initialize a hardware device. It tries the Direct3D 11 executable when Direct3D 12 is unavailable. Direct3D 11 uses a Shader Model 5 forward renderer with tiled lamp and vehicle lighting, one directional shadow map, HDR bloom, FXAA, sorted glass, and texture mip streaming. Its settings menu shows which graphics features are available. Use `build.bat --target relay-release` to package the detected renderer or specify `--dx11` or `--dx12` for a distribution target.
 
-The Windows graphics menu reports effective settings for the native renderer. Direct3D 12 supports FXAA, temporal antialiasing, screen-space reflections, HDR bloom, depth of field, and velocity-buffer motion blur. Screen-space ambient occlusion is available with the OpenGL renderer.
+The Windows graphics menu reports effective settings for the native renderer. Direct3D 12 supports FXAA, temporal antialiasing, screen-space reflections, HDR bloom, depth of field, and velocity-buffer motion blur. Screen-space ambient occlusion runs on Direct3D 12 and OpenGL.
+
+### RTX on native Direct3D 12
+
+Select **Max** to use hardware city shadows and reflections with DXR 1.1. The engine traces simplified static building and light geometry. Motion, fine shadow detail and visible reflections still use the raster scene. The interactive preset starts at native resolution. On eligible NVIDIA adapters sustained GPU pressure activates DLSS Quality if available, or incremental temporal scaling down to 70%. Custom settings retain their selected scale.
+
+The default build includes DXR. To add DLSS Super Resolution, supply the NVIDIA SDK and the application's own NGX GUID with `build.bat game-engine --dx12 --dlss-sdk "D:\SDKs\DLSS" --dlss-project-id "%JSD_DLSS_PROJECT_ID%"`. Use `--no-dlss` to clear the cached SDK. Set `JSD_D3D12_ADAPTER_LUID` to an adapter LUID from the diagnostic output to override adapter selection. `JSD_D3D12_FRAME_LATENCY` accepts 1 (default), 2 or 0 to disable the waitable presentation path.
+
+Compare `--raster-profile` (native Max with city rays off), `--max-profile` (native Max) and `--rtx-profile` (NVIDIA DXR, fixed DLSS Quality when available). Each takes a separate output directory. Compare matched sizes and presentation modes with `python tools/compare_route_profiles.py baseline candidate --allow-mismatch`. Check the recorded coverage before attributing a performance difference to a feature.
 
 `run.bat --gpu-info` reports the Direct3D 12 driver and detected DXGI adapters. It marks the adapter that created the active device and reports its feature level, shader model, resource binding tier and acceleration features.
 
@@ -167,6 +179,10 @@ Windows borderless fullscreen uses the monitor’s configured desktop resolution
 run.bat --gpu-info
 run.bat --verify-renderer
 run.bat --render-profile "D:\Profiles\Direct3D12" --windowed
+run.bat --minimal-profile "D:\Profiles\Minimal" --size 1920x1080 --windowed
+run.bat --raster-profile "D:\Profiles\Raster" --size 1920x1080 --windowed
+run.bat --max-profile "D:\Profiles\Max" --size 1920x1080 --windowed
+run.bat --rtx-profile "D:\Profiles\RTX" --size 1920x1080 --windowed
 run.bat --route-profile "D:\Profiles\Routes" --size 1920x1080
 py -3 tools\compare_route_profiles.py "D:\Profiles\Before" "D:\Profiles\After" --csv "D:\Profiles\route-comparison.csv"
 ```
@@ -201,6 +217,16 @@ On both platforms build launchers show the compiled targets and diagnostics and 
 
 A fresh profile uses the **Performance** graphics preset in borderless fullscreen at the desktop resolution. All stock presets, including **Minimal** and **Performance**, draw to at least 500 m using distant geometry. Existing stock presets adopt the new distance automatically. The FPS and frame-time overlay starts on. The game saves display and graphics choices, including custom settings, when they change and on a normal exit. Camera and transmission choices return on the next launch. Earlier profiles are imported automatically. Toggle the overlay with **F3** or in Settings. It stays in the driving HUD and uses measured frame time including presentation.
 
+**Minimal** targets 30 FPS while driving. At 1920 × 1080 it starts at 1440 × 810 and can drop to 1152 × 648 after sustained slow frames. The HUD stays at display resolution. The preset uses the authored asphalt, up to 256 px material maps, basic wet-road reflections and spatial upscaling where supported. The first 128 MiB of staged mesh payloads stay in memory. Additional immutable geometry uses a compressed, session-only cache in the user's cache directory on Linux or the temporary directory on Windows. At registration, individual texture levels of 256 KiB or more above the current quality limit can also use file-backed storage. Select Minimal before loading the city to minimize startup memory. Raising the quality restores the source bytes. The game falls back to RAM if it cannot write there. A cache on a RAM disk can still consume system memory.
+
+Use `--minimal-profile DIRECTORY --size 1920x1080 --windowed` to check performance. In the new run folder, check the adapter in `route-profile.txt`, then open `routes.txt` for FPS and the count of frames over 33.33 ms. The summary includes median and 95th percentile frame times. Each of the six runs includes 24 warm-up and 120 measured frames with VSync off. Camera and weather are repeatable. This test exercises traffic, physics and city rendering without the driving HUD. Use F3 to check normal play with your usual display settings.
+
+For a repeatable **Max** comparison, use `--max-profile DIRECTORY --size 1920x1080 --windowed`. The two routes each run in dry daylight, dry night and wet night conditions. Max stays selected even on software drivers, which can take much longer to finish. The run disables frame interpolation and adaptive resolution. Check `requested.ini`, `effective.ini` and the adjustments in `route-profile.txt` for driver and backend limits. Each scenario saves a lossless PPM frame. Compare two completed runs using `python3 tools/compare_route_profiles.py BEFORE AFTER` with the respective run folders. Keep the display size, hardware and driver the same.
+
+For a longer session, add `--diagnose-fps DIRECTORY`. The process writes `memory.csv` about twice a second while sampling is active. Each row gives the current and peak process working set, system usage and available GPU counters. Windows adds private commit and Linux adds anonymous resident pages and swap. Blank fields mean unavailable. The peak includes time before sampling began. Close the game normally to finish the detailed frame report. A partial memory log can survive an interrupted run. Read the log with `python3 tools/analyze_memory.py DIRECTORY` or `py -3 tools\analyze_memory.py DIRECTORY`. Pass a specific run folder if the directory holds multiple runs.
+
+For adaptive Minimal comparisons, also check the range of internal pixel counts. The same display resolution can have a different rendering cost on two runs. The route comparison tool includes the fraction of frame times above the target and the median rendered pixel count.
+
 A pair of values such as `HIGH / MEDIUM` shows the saved request and the active renderer setting. Advanced shader and lighting options are managed by the presets. Existing custom profiles retain their saved values.
 
 Switch **Driving HUD** to **Compact** in Settings for a smaller speed and gear display and quieter overlays. The radio display sits below the minimap. The FPS and frame-time overlay remains separately configurable.
@@ -227,10 +253,12 @@ Choose **Settings → Graphics** to select a preset. The preset reads **Custom**
 
 | Preset | Internal scale | Anti-aliasing | Surface textures | Lighting and detail |
 |---|---:|---|---|---|
-| Minimal | 50% | Off | 64 px | Compact forward rendering with essential vehicle and street lighting |
+| Minimal | 60–75% at 1080p | Off | 256 px | Compact forward rendering, basic wet-road highlights and vehicle contact shading |
 | Performance | 60%, 75%, or 90% | FXAA or SMAA | 512 or 1,024 px | Device-dependent resolution, filtering, shadows and scenery detail |
-| High | 100% | Temporal | 2,048 px | 1,050 m view distance, detailed materials, shadows, reflections and clouds |
-| Max | 200% | Temporal | 4,096 px | 1,600 m view distance, supersampling and the highest supported lighting and rendering settings |
+| High | 90% | Temporal | 2,048 px | 2,100 m view distance, detailed materials, shadows, reflections and clouds |
+| Max | 100% | Temporal when scaled | 4,096 px | 6,400 m view distance, 7,200 m skyline, native temporal AA and the highest supported lighting settings |
+
+At Max, asphalt texture remains visible under the reflective film. Water collects unevenly, and rain disturbs the reflections. Vehicle paint and glass respond to shelter. Contact shadows follow wheel steering and suspension. Up to three nearby moving traffic vehicles contribute tire spray within the existing particle limit.
 
 Prior stock Minimal, Performance, High and Max profiles migrate to the corresponding presets. Other saved configurations retain their values and are classified by what they match on the active renderer.
 
@@ -250,9 +278,9 @@ Run `python3 tools/compare_benchmarks.py` from the game directory, or `py -3 too
 
 Performance draws scenery to 500 or 600 m with a full-resolution HUD. Motion blur follows the movement of the camera and individual objects. The driving cameras retain focus on the car while depth of field softens objects outside the focus plane. Set the focus distance, aperture and blur radius in **Camera & lens**.
 
-Temporal AA reconstructs the image across 16 subpixel sample positions with separate handling for motion, depth, and transparent surfaces. High uses it at native resolution. Max uses a larger internal image subject to the driver's texture limit and downsamples it for presentation. A display-resolution edge filter keeps diagonal edges smooth when the camera settles.
+Temporal AA reconstructs the image across 16 subpixel sample positions with separate handling for motion, depth, and transparent surfaces. High starts with temporal reconstruction at 90%. Max starts with native temporal AA and rejects history that belongs to a different surface at moving edges. A display-resolution edge filter keeps diagonal edges smooth when the camera settles.
 
-Press **F12** while driving to save a lossless PNG of the live scene at the current output resolution. A small confirmation appears after saving. The PNG contains the driving view without the HUD, notification or menus. The game saves captures to the `screenshots` folder next to its preferences and prints the full path in the console.
+Press **F12** to save a lossless PNG at the current output resolution. During driving the saved image omits the HUD and a confirmation appears after saving. The startup splash, menus, map, graphics benchmark and loading screens include their visible interface. Press F12 once per image. The game reads back the frame on the render thread, then hands encoding and saving to one worker. A second capture waits for the previous write if necessary. The game saves captures to the `screenshots` folder next to its preferences and prints the full path in the console.
 
 Dry asphalt retains its aggregate, repairs, and rough direct-light highlights. A damp road darkens as it retains water, and a heavier film gradually reflects its surroundings. Puddles keep sharper reflections. **Street reflections** controls that wet response. Basic uses the sky and nearby light pools. Screen Space adds traced reflections, and Hybrid blends two local captures for offscreen detail. The engine's indirect specular material weight preserves direct lighting at every setting. Car paint, architectural glass, and metals keep their own material response.
 
@@ -323,7 +351,11 @@ The river promenade follows both developed banks through stepped seating courts,
 
 Yellow centerlines separate opposing traffic. White dashes separate lanes going the same way, and white edge lines separate travel lanes from shoulders. Crosswalks, stop bars, direction arrows, and parking bays follow the surveyed pavement. Paint stops where street footprints meet. [FHWA marking reference](https://mutcd.fhwa.dot.gov/pdfs/11th_Editionr1/part3r1.pdf)
 
-Downtown parcels have their own building layouts. Glass towers vary their podiums, offsets, setbacks and crowns. Vertical mullions, illuminated entrances and scattered occupancy shape the night skyline. Lower buildings vary their window spacing, entrances and roof forms. The original buildings include closely spaced downtown towers, low-rise street fronts and scattered farmsteads.
+Downtown towers cluster around seven centres. Glass curtain walls and architectural concrete share the large urban buildings. The generator balances towers, offices and blocks of six or more storeys separately. Brick belongs to the historic stock. Short streets need room for building plots, and the ground follows the sidewalk past each forecourt.
+
+Look for planted islands at converging routes with enough clear space. Through streets and compact T junctions keep direct lanes. Follow the traffic signals at junctions with four or more arms. On an approach without lights, a row of white triangles marks where to yield.
+
+Each of the six elevated stations has a lit entrance, a staircase and paired up and down escalators. An overbridge leads to stairs on the island platform. The stairs and escalators are scenery viewed from the car. Use the station marker for travel.
 
 Glassport uses metre-scaled rolled asphalt and staggered concrete paving. Intersections, Civic Square, driveways and adjoining sidewalks use the same terrain mesh, including their kerb transitions. Scanned brick and concrete, cut-stone kerbs, chipped paint, roof coverings, timber, and weathered glass have their own surface detail. The texture streamer prioritizes the highest mips for nearby surfaces. [Scan credits](game-assets/assets/glassport/CREDITS.md)
 
@@ -341,7 +373,7 @@ Scroll over a block to zoom around the cursor. At close range, the map draws bui
 
 The **Glassport Beltway** covers 14.5 km, with a divider separating three marked lanes in each direction. Sixteen ramps connect to local roads at four grade-separated interchanges. Raised signs on the right announce each exit, and overhead gantries mark the approach to the exit lane. Dedicated spotlights illuminate both signs at night. City approaches use street-name blades, speed limits and one-way ramp signs. The city map and minimap show the beltway in blue, and the destination list includes its entrances. Route guidance takes the correct carriageway to an exit when you set a destination while on the beltway.
 
-In Open World, approach an unlocked event marker at under 22 km/h and press **Enter / A** when prompted. Event cards and race summaries list the required driver level and eligible car classes. Starting a city event uses the car's current fuel, nitrous, and wear. Returning to the city after a finish restores the condition recorded at the finish line. The navigation panel displays the distance along the entire remaining route.
+In Open World, each race ring shows the event name and requirements, even when your car class or career level prevents entry. Slow to 21.6 km/h or less and press **Enter / A** when prompted. If you are parked in a service bay, move out of the bay to enter the event. Event cards and race summaries list the required driver level and eligible car classes. Starting a city event uses the car's current fuel, nitrous, and wear. Returning to the city after a finish restores the condition recorded at the finish line. The navigation panel displays the distance along the entire remaining route.
 
 Races and free roam use the same roads, terrain, water levels, and obstacle shapes. Race chevrons show turns, and a checkpoint validates each street on the selected route. City roads stay open during the event. Select Championship from the main menu for a four-round series.
 

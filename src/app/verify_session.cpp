@@ -134,12 +134,69 @@ void Game::verifySession() {
     Controls mouse(platform_);
     verifyController(mouse);
     verifyRadioShuffle(persistence_);
-    const auto loadKey=[&](int scancode) {
+    const auto loadKey=[&](int scancode,bool repeat=false) {
         SDL_Event key{};
         key.key.type=vl::sdl::keyDown;
+        key.key.repeat=repeat?1u:0u;
         key.key.keysym.scancode=scancode;
         require(SDL_PushEvent(&key)==1,"Could not submit a loading screen key");
     };
+    {
+        const auto folder=persistence_/"screenshots";
+        LoadingScreen loading(platform_,persistence_);
+        loadingScreen_=&loading;
+        const auto inspect=[&](const char* label) {
+            require(loading.screenshots().finish(),"F12 background write failed");
+            std::filesystem::directory_iterator files(folder);
+            require(files!=std::filesystem::directory_iterator{},"F12 did not write a PNG");
+            const auto path=files->path();
+            const auto image=jsd::loadImage(path);
+            require(image.width==platform_.width && image.height==platform_.height,
+                "F12 menu/loading capture has the wrong output dimensions");
+            std::size_t changed=0;
+            for (std::size_t i=0;i<image.rgba.size();i+=4u) {
+                require(image.rgba[i+3u]==255,"F12 saved transparent pixels");
+                if (image.rgba[i]!=image.rgba[0] || image.rgba[i+1]!=image.rgba[1]) ++changed;
+            }
+            require(changed>image.rgba.size()/500u,"F12 menu/loading capture was blank");
+            require(++files==std::filesystem::directory_iterator{},"F12 saved multiple frames");
+            std::filesystem::rename(path,persistence_/label);
+            return image.rgba;
+        };
+        loadKey(vl::sdl::key::f12);
+        const auto titleInput=mouse.poll(canOrbit(),false,false);
+        require(titleInput.screenshot,"The title screen ignored F12");
+        render(1.f/60.f,titleInput,false);
+        const auto title=inspect("title.png");
+        const auto visible=renderer_.captureRgba();
+        require(visible.rgba.size()==title.size(),"F12 changed title output size");
+        for (std::size_t i=0;i<title.size();i+=4)
+            require(title[i]==visible.rgba[i] && title[i+1]==visible.rgba[i+1] && title[i+2]==visible.rgba[i+2],
+                "F12 did not preserve the rendered menu");
+        loading.begin("Loading interface");
+        loading.update("Loading interface",.43f,true);
+        loadKey(vl::sdl::key::f12);
+        loading.update("Loading interface",.43f);
+        require(!loading.skipRequested() && !mouse.poll(false,false,false).screenshot,
+                "F12 skipped a loading screen or leaked into the next menu");
+        const auto progress=inspect("loading.png");
+        require(title!=progress,"F12 captured a stale menu while loading");
+        loadKey(vl::sdl::key::f12,true);
+        loading.update("Loading interface",.43f);
+        require(!loading.screenshots().finish() && std::filesystem::is_empty(folder),
+                "A held F12 key saved a second loading frame");
+        loading.beginCancelable("Preparing Glassport");
+        loadKey(vl::sdl::key::f12);
+        loadKey(vl::sdl::key::esc);
+        loading.update("Preparing Glassport",.75f);
+        require(loading.skipRequested() && inspect("cancel.png")!=progress,
+                "F12 and Escape failed to capture and cancel the current load");
+        loading.begin("Subsequent load");
+        require(!loading.screenshots().finish() && std::filesystem::is_empty(folder),
+                "A cancelled F12 request leaked into a later load");
+        loadingScreen_=nullptr;
+        std::cout<<"F12 title, loading, repeat suppression and simultaneous cancellation verified\n";
+    }
     SDL_Event wheel{};
     wheel.wheel.type=vl::sdl::mouseWheel;
     wheel.wheel.y=2;
@@ -486,6 +543,13 @@ void Game::verifySession() {
                 city.roadClearance(lamp.position)>1.f && city.sidewalkClearance(lamp.position)<0.f &&
                 art.roadsideLightOwners.at(index)<art.roadsideSigns.size();
         }),"Sidewalk spotlights are missing, obstruct traffic, or have no supporting pole");
+        require(!art.plazaLights.empty() && std::ranges::all_of(art.plazaLights,[&](unsigned index) {
+            const auto& spot=art.lights.at(index);
+            return spot.type==gfx::LightType::Spot && spot.direction.y<-.65f && spot.intensity>0.f &&
+                (index>=art.roadsideLightOwners.size() || art.roadsideLightOwners[index]==~0u) &&
+                !std::binary_search(art.walkwayLights.begin(),art.walkwayLights.end(),index) &&
+                !std::binary_search(art.fixtureLights.begin(),art.fixtureLights.end(),index);
+        }),"Station and plaza lights share a pole or are submitted twice");
         const auto keySpots=std::ranges::count_if(art.monumentSpots,[](const MonumentSpot& fixture) {
             return !fixture.accent;
         });

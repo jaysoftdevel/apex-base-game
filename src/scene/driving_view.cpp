@@ -166,8 +166,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const bool boostChase=boostCamera && !mountedView && !cabinView && nitrousView_>.001f;
     if (boostChase) {
         const auto axis=rf::normalized(V3{cameraTarget_.x-eye.x,0.f,cameraTarget_.z-eye.z});
-        const float followDistance=rf::flatDistance(eye,car);
-        eye=eye-axis*(followDistance*.129f*nitrousView_+.44f*onset);
+        const float currentGap=rf::flatDistance(eye,car);
+        eye=eye-axis*(currentGap*.129f*nitrousView_+.44f*onset);
         eye.y+=.16f*nitrousView_;
     }
     if (bumperOnly) {
@@ -397,30 +397,103 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         auto farthest=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
         if (distance<farthest->distance) *farthest=rear;
     };
-    const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,float distance,uint64_t serial) {
+    const bool refinedVehicles=options_.geometry>=3u && options_.materialDetail>=3u;
+    const auto paintFilm=[&](const Vehicle& vehicle,V3 center) {
+        // The saved value follows water lifted off the tyres. Direct rainfall
+        // also beads on stationary paint and glazing. Shelter attenuates only
+        // this extra layer, so a wet car stays wet under a span.
+        if (!refinedVehicles || weather.rain<=.001f) return vehicle.bodyWetness;
+        const auto& road=cityLayout().highway();
+        float exposure=1.f;
+        if (const auto deck=road.contact(center+V3{0.f,34.f,0.f},0.f)) {
+            const auto& section=road.sections()[deck->section];
+            const float edge=deck->offset>=0.f?1.f:-1.f;
+            const float inset=edge*(section.edge(section.at(deck->distance),edge)-deck->offset);
+            exposure-=smooth(1.7f,4.f,deck->height-center.y)*smooth(0.f,2.4f,inset);
+        }
+        const float beads=.66f*smooth(.0f,.88f,weather.rain)*exposure;
+        return rf::mix(vehicle.bodyWetness,1.f,beads);
+    };
+    const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,const std::array<Wheel,4>& wheels,
+                                 float distance,uint64_t serial) {
         const float reach=options_.geometry>=2u?55.f:24.f;
         if (distance>reach || preloadView) return;
         const float visibility=1.f-smooth(.62f*reach,reach,distance);
         const auto forward=rf::transformVector(pose,{0,0,1});
-        for (unsigned j=0;j<vehicle.wheels.size();++j) {
-            const auto& w=vehicle.wheels[j];
+        const auto& bodySpec=vehicle.spec();
+        V3 ground{},normal{};
+        unsigned grounded=0;
+        float support=1.f;
+        std::array<V3,4> contacts{};
+        for (unsigned j=0;j<wheels.size();++j) {
+            const auto& w=refinedVehicles?wheels[j]:vehicle.wheels[j];
             if (!w.grounded || w.normal.y<.34f || w.normalLoad<1.f) continue;
-            const auto side=rf::normalized(rf::cross(w.normal,forward));
+            const auto heading=refinedVehicles?
+                rf::transformVector(pose,{std::sin(w.steer),0.f,std::cos(w.steer)}):forward;
+            const auto side=rf::normalized(rf::cross(w.normal,heading));
             if (rf::length(side)<.89f) continue;
             const auto dir=rf::normalized(rf::cross(side,w.normal));
-            const auto origin=w.contact+w.normal*.036f;
+            V3 contact=w.contact;
             const float load=rf::clamp(w.normalLoad/3280.f);
-            const auto x=side*(vehicle.spec().tread(j<2)*.94f+.096f);
+            float strength=1.f;
+            if (refinedVehicles) {
+                // Project the interpolated wheel hub onto the suspension
+                // contact plane. Tick-space contacts otherwise trail the
+                // rendered hubs by up to one physics step at speed.
+                const auto hub=rf::transformPoint(pose,bodySpec.wheelMount(j)-V3{0,w.springLength,0});
+                contact=hub-w.normal*rf::dot(hub-w.contact,w.normal);
+                strength=smooth(.03f,.74f,w.contactBlend)*smooth(1.f,410.f,w.normalLoad);
+                support=std::min(support,strength);
+            }
+            ground+=contact;
+            contacts[j]=contact;
+            normal+=w.normal;
+            ++grounded;
+            const auto origin=contact+w.normal*.036f;
+            const auto x=side*(bodySpec.tread(j<2)*.94f+.096f);
             const auto z=dir*(.36f+load*.166f);
             const auto y=w.normal;
             Mat4 patch{{x.x,x.y,x.z,0, y.x,y.y,y.z,0, z.x,z.y,z.z,0, origin.x,origin.y,origin.z,1}};
-            gfx::Material shade{{.008f,.009f,.012f,visibility*(.28f+.31f*load)}};
+            gfx::Material shade{{.008f,.009f,.012f,visibility*(.28f+.31f*load)*strength}};
             shade.alphaMode=gfx::AlphaMode::Blend;
             shade.roughness=1.f;
             shade.indirectSpecular=0.f;
             shade.castShadow=shade.castLocalShadow=shade.receiveShadow=false;
             shade.temporalReactive=true;
+            shade.doubleSided=true;
             submit(renderer_,tyreShade_,shade,patch,serial+j,false);
+        }
+        // Shadow maps model the lamps and sun. On Max a much weaker local
+        // term models the sky blocked by a low floor, including at night.
+        const bool fallback=renderer_.settings().effective.shadows==gfx::Quality::Off;
+        if (grounded==4u && (fallback || refinedVehicles)) {
+            const auto y=rf::normalized(normal);
+            const auto axis=rf::cross(y,forward);
+            if (rf::length(axis)<.5f) return;
+            float strength=.74f;
+            if (refinedVehicles) {
+                // If wheels straddle a kerb, a single receiver plane could
+                // float in space. Keep the four independent tyre contacts.
+                const auto center=ground*.25f;
+                float deviation=0.f;
+                for (auto point:contacts) deviation=std::max(deviation,std::abs(rf::dot(point-center,y)));
+                const float lift=rf::dot(rf::transformPoint(pose,{})-center,y)-bodySpec.ride;
+                support*=(1.f-smooth(.025f,.096f,deviation))*(1.f-smooth(.035f,.17f,lift));
+                strength=support*(fallback?.74f:rf::mix(.265f,.43f,tailNight));
+                if (visibility*strength<.004f) return;
+            }
+            const auto x=rf::normalized(axis)*(bodySpec.width*.91f);
+            const auto dir=rf::normalized(rf::cross(x,y));
+            const auto z=dir*(bodySpec.length*.77f);
+            const auto center=ground*.25f+y*.029f-dir*(bodySpec.axlePosition(true)-bodySpec.wheelbase*.5f);
+            Mat4 patch{{x.x,x.y,x.z,0, y.x,y.y,y.z,0, z.x,z.y,z.z,0, center.x,center.y,center.z,1}};
+            gfx::Material shade{{.002f,.003f,.006f,strength*visibility}};
+            shade.alphaMode=gfx::AlphaMode::Blend;
+            shade.roughness=1.f;
+            shade.indirectSpecular=0.f;
+            shade.doubleSided=shade.temporalReactive=true;
+            shade.castShadow=shade.castLocalShadow=shade.receiveShadow=false;
+            submit(renderer_,tyreShade_,shade,patch,serial+4u,false);
         }
     };
     const auto exhaustSample=vfx.takeExhaustSample();
@@ -458,7 +531,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const float headlight=i==0?float(race.carLights):npcHeadlights;
         const auto wheels=vehicle.interpolatedWheels(alpha);
         VehicleLook look{vehicle.color,vehicle.bodyStyle,&vehicle.damage,headlight,vehicle.brake,
-            vehicle.bodyWetness,vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
+            paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment,i!=0u || !bumperOnly || filmCamera};
         const auto id=(1ull<<46)+i*256u;
         look.indicators=distance<108.f?race.litIndicators(i):0u;
@@ -467,8 +540,13 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             look.tailLampGain=npcTailLampGain;
             look.rearLampFill=npcTailFill;
             look.frontLampFill=npcFrontLights-npcHeadlights;
+        } else if (refinedVehicles) {
+            // Keep the running optic distinct from braking under night exposure.
+            // A disabled circuit remains completely dark.
+            const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,1.f);
+            look.tailLampGain=rf::mix(1.f,2.34f,tailNight)*cover.transmission;
         }
-        if (look.drawInCamera) contactShades(vehicle,pose,distance,(1ull<<52)+uint64_t(i)*8u);
+        if (look.drawInCamera) contactShades(vehicle,pose,wheels,distance,(1ull<<52)+uint64_t(i)*8u);
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
         drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,i?npcFrontLights:headlight,
             lighting.night,i?npcRaceHeadReach:racerHeadReach,i==0u);
@@ -496,8 +574,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
                     centerOfJets+=tip;
                     ++count;
                     if (!look.drawInCamera || cockpit) continue;
-                    for (int step=0;step<4;++step) {
-                        const float t=float(step)/3.f;
+                    for (int segment=0;segment<4;++segment) {
+                        const float t=float(segment)/3.f;
                         const auto color=Color{.81f-.74f*t,1.22f-.80f*t,2.38f,jet*(.79f-.67f*t)};
                         lightSprites_.push_back({tip+rear*(t*.52f*jet),{},color,(.164f-.077f*t)*jet,
                             0.f,0.f,.082f,0.f,gfx::ParticleStyle::Light,{}});
@@ -541,7 +619,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             continue;
         }
         VehicleLook look{vehicle.color,vehicle.bodyStyle,&vehicle.damage,npcHeadlights,vehicle.brake,
-            vehicle.bodyWetness,vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
+            paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment};
         look.headlampGain=trafficHeadlampGain*lightFade;
         look.tailLampGain=npcTailLampGain*lightFade;
@@ -549,8 +627,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.frontLampFill=npcFrontLights-npcHeadlights;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
         look.indicators=traffic.litIndicators();
-        contactShades(vehicle,pose,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
-        const auto lod=art.draw(pose,look,vehicle.interpolatedWheels(alpha),distance,id,false,options_.geometry,&vehicleStructures);
+        const auto wheels=vehicle.interpolatedWheels(alpha);
+        contactShades(vehicle,pose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
+        const auto lod=art.draw(pose,look,wheels,distance,id,false,options_.geometry,&vehicleStructures);
         drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights*lightFade,
             lighting.night,npcTrafficHeadReach,false);
         drawTurnLights(art,lod,pose,look,camera.position,distance,index);

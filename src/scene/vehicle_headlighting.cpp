@@ -23,7 +23,9 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
     const float candela=11600.f*lighting.beamPower*power;
     const float reach=rf::mix(105.f,156.f,lighting.beamPower);
     const auto road=candela>1.f?lowBeamSupport(wheels):LowBeamSupport{};
+    const bool refined=options_.geometry>=3u && options_.localLights>=3u;
     float transmission=0.f;
+    float bounceOffset=0.f;
     for (unsigned side=0;side<2u && candela>1.f;++side) {
         const float intact=art.lampOutput(damage,side,true,lod);
         if (intact<=0.f) continue;
@@ -34,6 +36,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-.011f-.10f*(1.f-intact),1.f});
         const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,intact);
         transmission+=.5f*intact*cover.transmission;
+        if (refined) bounceOffset+=.5f*intact*cover.transmission*(deformed.x+7.2f*aim.x);
         auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim,road),
             candela*intact*cover.transmission,reach,art.headlightTint());
         lamp.shadowId=vehicleLightBase+side;
@@ -46,13 +49,28 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
     }
 
     if (options_.localLights>=2u && candela*transmission>800.f) {
-        const auto footprint=rf::transformPoint(pose,{0.f,0.f,7.2f});
+        const auto footprint=rf::transformPoint(pose,{bounceOffset/transmission,0.f,7.2f});
         const float roadHeight=cityCameraSurface(footprint);
         if (std::abs(footprint.y-roadHeight)<1.9f) {
             const float reflected=candela*transmission*.0046f*(1.f-.47f*lighting.rearRoadFilm);
             auto bounce=gfx::spotLightLumens({footprint.x,roadHeight+.14f,footprint.z},{0,1,0},
                 reflected,9.5f,.69f,1.42f,{.88f,.76f,.64f,1});
             bounce.sourceRadiusMetres=.80f;
+            if (refined) {
+                // Approximate one extended patch of reflected flux, anchored
+                // to the surviving projectors and aligned to the road grade.
+                const V3 up=rf::normalized(rf::mix(V3{0,1,0},road.normal,road.weight));
+                const auto across=rf::normalized(rf::cross(up,rf::transformVector(pose,{0,0,1})));
+                const auto along=rf::normalized(rf::cross(across,up));
+                const float wet=lighting.rearRoadFilm;
+                bounce.direction=rf::normalized(up+along*(.12f+.41f*wet));
+                bounce.sourceSpan=along*rf::mix(1.05f,2.25f,wet);
+                bounce.sourceCrossSpan=across*(.48f+.64f*transmission);
+                bounce.sourceRadiusMetres=rf::mix(.68f,.41f,wet);
+                // Diffuse bounce should not produce a second visible beam.
+                bounce.fogScattering=0.f;
+                bounce.contactShadowReach=0.f;
+            }
             bounce.stableDirectLighting=true;
             renderer_.light(bounce);
         }
@@ -68,6 +86,11 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         auto lamp=gfx::spotLightLumens(position,rf::transformVector(pose,aim),130.f*intact,9.f,.30f,.71f,{1.f,.98f,.90f,1.f});
         lamp.shadowId=vehicleLightBase+2u+side;
         lamp.sourceRadiusMetres=lens.radius();
+        if (refined) {
+            lamp.sourceSpan=rf::transformVector(pose,lens.span);
+            lamp.sourceCrossSpan=rf::transformVector(pose,lens.crossSpan);
+            lamp.stableDirectLighting=true;
+        }
         lamp.contactShadowReach=0.f;
         renderer_.light(lamp);
     }
@@ -93,6 +116,15 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
         trafficLowBeamReach,art.headlightTint(),gfx::SpotPattern::TrafficLowBeam);
     spill.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u;
     spill.sourceRadiusMetres=.12f;
+    if (options_.geometry>=3u && options_.localLights>=3u) {
+        // Integrate the unresolved pair into one finite-width source.
+        // Damage pulls its centre toward the surviving lamp and contracts it.
+        const float support=1.f-smooth(24.f,84.f,distance);
+        const float paired=2.f*std::min(left,right)/strength;
+        const auto span=(rightLamp.position-leftLamp.position)*(.5f*paired*support);
+        spill.sourceSpan=rf::transformVector(pose,span);
+        spill.fogScattering=.085f*support;
+    }
     renderer_.light(spill);
 }
 

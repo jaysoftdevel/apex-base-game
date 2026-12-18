@@ -96,7 +96,7 @@ def cook_facades(cooker, out):
         work = Path(temp)
         inputs, compiled = work / "input", work / "compiled"
         inputs.mkdir()
-        for texture in sorted((*source.glob("facade-hd-*.png"), *source.glob("facade-urban-*.png"))):
+        for texture in sorted(source / name for name in FACADE_TEXTURES):
             copy_material_input(texture, inputs / texture.name)
         run_material_cooker(cooker, inputs, compiled)
         require_cooked_facades(compiled)

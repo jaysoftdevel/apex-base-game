@@ -53,7 +53,14 @@ private:
     void ageParticles(float dt);
     bool emitInterval(float dt);
     struct WheelSpray { float droplets{}, mist{}; };
-    void spray(const Wheel&,WheelSpray&,V3 motion,V3 outward,float tread,const WeatherFrame&,const jsd::PhysicsWorld*);
+    void spray(const Wheel&,WheelSpray&,V3 motion,V3 outward,float tread,const WeatherFrame&,
+               const jsd::PhysicsWorld*,float emission=1.f);
+    void sprayTraffic(const Race&,V3 eye);
+    struct TrafficWake {
+        unsigned id=~0u;
+        std::array<WheelSpray,2> rear{};
+    };
+    std::array<TrafficWake,3> trafficWakes_{};
     void surfaceParticles(const Vehicle&,V3 forward,const WeatherFrame&,std::span<WheelSpray>,
         const jsd::PhysicsWorld*);
     void rainParticles(V3 position,V3 velocity,const WeatherFrame&,float dt);

@@ -3,9 +3,11 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import compare_route_profiles as profiles
+import profile_rtx
 
 
 class CompareProfiles(unittest.TestCase):
@@ -60,6 +62,53 @@ class CompareProfiles(unittest.TestCase):
             self.assertEqual(upload[3:9], (None, 0, 4, 0, 4, 4))
             self.assertIsNone(upload[9])
 
+    def test_adaptive_minimal_throughput_and_memory(self):
+        with TemporaryDirectory() as temp:
+            path = self.capture(Path(temp) / "run")
+            frames = path / "frames.csv"
+            metadata = path / "route-profile.txt"
+            recipe = metadata.read_text(encoding="utf-8").replace("recipe=1", "recipe=3") + "preset=Minimal\n"
+            metadata.write_text(recipe, encoding="utf-8")
+            original = frames.read_text(encoding="utf-8").replace("-high-", "-minimal-")
+            frames.write_text(original, encoding="utf-8")
+            fixed = profiles.read_profile(path)
+            lines = original.splitlines()
+            lines[0] += ",process_peak_rss_mib,process_private_commit_mib"
+            for i in range(1, len(lines)):
+                if i % 4:
+                    lines[i] = lines[i].replace(",1920,1080,", ",1152,648,", 1)
+                lines[i] += ",4096,5150"
+            frames.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            adaptive = profiles.read_profile(path)
+            self.assertIsNone(adaptive.resolution)
+            self.assertEqual(adaptive.output_resolution, (1920, 1080))
+            self.assertEqual(profiles.differences(fixed, adaptive), [])
+            rows = {r[1]: r for r in profiles.report_rows(fixed, adaptive) if r[0] == "city-night-dry"}
+            self.assertAlmostEqual(rows["Throughput"][6], 4000 / 120)
+            self.assertEqual(rows["Frames over 33.33 ms"][6], 25)
+            self.assertEqual(rows["Internal pixels minimum"][6], 1152 * 648)
+            self.assertEqual(rows["Internal pixels median"][6], 1152 * 648)
+            self.assertEqual(rows["Internal pixels maximum"][6], 1920 * 1080)
+            self.assertEqual(rows["Lifetime RSS high water mark"][3:9], (None, 0, 4, 4096, 4, 4))
+            self.assertEqual(rows["Private commit peak"][6], 5150)
+            self.assertEqual(profiles.aggregate(
+                [{"ms": "33.333"}, {"ms": "33.334"}], "ms", "late"), (50, 2))
+
+            valid = frames.read_text(encoding="utf-8")
+            frames.write_text(valid.replace(",1152,", ",0,", 1), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "render dimensions"):
+                profiles.read_profile(path)
+            frames.write_text(valid.replace(",1920,", ",1280,", 1), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "output dimensions"):
+                profiles.read_profile(path)
+            frames.write_text(valid, encoding="utf-8")
+            metadata.write_text(recipe.replace("recipe=3", "recipe=2"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "render dimensions"):
+                profiles.read_profile(path)
+            metadata.write_text(recipe.replace("Minimal", "High"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "conflicting preset"):
+                profiles.read_profile(path)
+
     def test_reject_incomplete_or_variable_capture(self):
         with TemporaryDirectory() as temp:
             path = self.capture(Path(temp) / "run")
@@ -72,6 +121,157 @@ class CompareProfiles(unittest.TestCase):
             frames.write_text("\n".join([original[0], changed_resolution, *original[2:]]) + "\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "changing render dimensions"):
                 profiles.read_profile(path)
+
+    def test_native_max_and_backend_adjustments(self):
+        with TemporaryDirectory() as temp:
+            path = self.capture(Path(temp) / "run", backend="Surfaceless EGL")
+            frames, metadata = path / "frames.csv", path / "route-profile.txt"
+            original = frames.read_text(encoding="utf-8").replace("-high-", "-max-")
+            frames.write_text(original, encoding="utf-8")
+            recipe = metadata.read_text(encoding="utf-8").replace("recipe=1", "recipe=2")
+            recipe += "preset=Max\neffective_anti_aliasing=taa\neffective_reflections=ultra\n"
+            metadata.write_text(recipe, encoding="utf-8")
+            base = profiles.read_profile(path)
+            self.assertEqual(base.info["preset"], "max")
+            self.assertEqual(len(base.scenarios), 6)
+            self.assertEqual(base.resolution, base.output_resolution)
+            self.assertEqual(profiles.differences(base, base), [])
+
+            metadata.write_text(recipe.replace("ultra", "medium"), encoding="utf-8")
+            difference = profiles.differences(base, profiles.read_profile(path))
+            self.assertEqual(difference, ["effective reflections setting differs (ultra vs medium)"])
+            metadata.write_text(recipe.replace("Max", "Minimal"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "conflicting preset"):
+                profiles.read_profile(path)
+
+    def test_reject_scaled_max_profile(self):
+        with TemporaryDirectory() as temp:
+            path = self.capture(Path(temp) / "run")
+            frames = path / "frames.csv"
+            original = frames.read_text(encoding="utf-8").replace("-high-", "-max-")
+            scaled = original.replace(",1920,1080,1920,1080", ",1440,810,1920,1080")
+            frames.write_text(scaled, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "native resolution"):
+                profiles.read_profile(path)
+
+    def rtx_capture(self, folder, quality=True, active=True):
+        path = self.capture(folder)
+        metadata, frames = path / "route-profile.txt", path / "frames.csv"
+        recipe = metadata.read_text(encoding="utf-8").replace("recipe=1", "recipe=4")
+        reconstruction = "native" if not quality else "DLSS Quality" if active else "engine TAA upscaling"
+        recipe += ("preset=Max\nprofile_mode=rtx\nnvidia_adapter=1\ndxr_available=1\ndxr_tier=11\n"
+                   f"dlss_available={int(quality)}\ndlss_quality_requested={int(quality)}\n"
+                   f"effective_reconstruction={reconstruction}\ndlss_frames={24 if active else 0}\n"
+                   "dxr_shadow_frames=12\ndxr_reflection_frames=24\n")
+        metadata.write_text(recipe, encoding="utf-8")
+        original = frames.read_text(encoding="utf-8").replace("-high-", "-max-")
+        if quality:
+            original = original.replace(",1920,1080,1920,1080", ",1280,720,1920,1080")
+        lines = original.splitlines()
+        lines[0] += ",dxr_reflections,dxr_shadows,dlss_active,dxr_instances,dxr_bytes"
+        for i in range(1, len(lines)):
+            lines[i] += f",1,{i % 2},{int(active)},80,8388608"
+        frames.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def test_raster_reference_and_wave_depth(self):
+        with TemporaryDirectory() as temp:
+            path = self.capture(Path(temp) / "baseline")
+            metadata, frames = path / "route-profile.txt", path / "frames.csv"
+            recipe = metadata.read_text(encoding="utf-8").replace("recipe=1", "recipe=2")
+            recipe += "preset=Max\nprofile_mode=raster\nwave_depth_frames=0\n"
+            metadata.write_text(recipe, encoding="utf-8")
+            lines = frames.read_text(encoding="utf-8").replace("-high-", "-max-").splitlines()
+            lines[0] += ",dxr_reflections,dxr_shadows,dlss_active,wave_depth"
+            for i in range(1, len(lines)):
+                lines[i] += ",0,0,0,0"
+            frames.write_text("\n".join(lines)+"\n", encoding="utf-8")
+            self.assertEqual(profiles.read_profile(path).info["profile_mode"], "raster")
+            lines[1] = lines[1][:-7]+ "1,0,0,1"
+            frames.write_text("\n".join(lines)+"\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "raster Max"):
+                profiles.read_profile(path)
+            metadata.write_text(recipe.replace("mode=raster", "mode=max"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "wave depth"):
+                profiles.read_profile(path)
+            metadata.write_text(recipe.replace("mode=raster", "mode=max").replace("frames=0", "frames=1"),
+                                encoding="utf-8")
+            self.assertEqual(profiles.read_profile(path).info["wave_depth_frames"], "1")
+
+    def test_combined_rtx_measurement(self):
+        def simulate(args, **kwargs):
+            if "--gpu-info" in args:
+                return
+            mode, output = args[6:8]
+            self.assertEqual(args[4:6], ["--dx12", "--release"])
+            self.assertEqual(args[-3:], ["--size", "1920x1080", "--windowed"])
+            quality = mode == "--rtx-profile"
+            folder = self.rtx_capture(Path(output) / "ApexRelay-FPS-1", quality, quality)
+            if quality:
+                return
+            raster = mode == "--raster-profile"
+            metadata = folder / "route-profile.txt"
+            properties = metadata.read_text(encoding="utf-8").replace("recipe=4", "recipe=2")
+            properties = properties.replace("mode=rtx", "mode=raster" if raster else "mode=max")
+            if raster:
+                frames = folder / "frames.csv"
+                rows = frames.read_text(encoding="utf-8").splitlines()
+                for i in range(1, len(rows)):
+                    rows[i] = rows[i].rsplit(",", 5)[0] + ",0,0,0,0,0"
+                frames.write_text("\n".join(rows)+"\n", encoding="utf-8")
+                properties = properties.replace("shadow_frames=12", "shadow_frames=0")
+                properties = properties.replace("reflection_frames=24", "reflection_frames=0")
+            metadata.write_text(properties, encoding="utf-8")
+
+        with TemporaryDirectory() as temp, patch.object(profile_rtx.subprocess, "run", side_effect=simulate):
+            folder = Path(temp)
+            profile_rtx.capture(folder, "1920x1080", True)
+            for pair in ("raster-vs-max", "max-vs-rtx"):
+                csv_text = (folder / f"{pair}.csv").read_text(encoding="utf-8")
+                self.assertIn("DXR reflection coverage", csv_text)
+                self.assertIn("city-night-wet", csv_text)
+                self.assertIn("motorway-day-dry", csv_text)
+            candidate = profiles.read_profile(folder / "max")
+            for rows in candidate.scenarios.values():
+                for row in rows:
+                    row["dxr_shadows"] = "0"
+            with self.assertRaisesRegex(ValueError, "no dxr_shadows"):
+                profile_rtx.verify(candidate, "max", None)
+
+    def test_rtx_coverage_and_reconstruction(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            quality = profiles.read_profile(self.rtx_capture(root / "quality"))
+            native = profiles.read_profile(self.rtx_capture(root / "native", quality=False, active=False))
+            fallback = profiles.read_profile(self.rtx_capture(root / "fallback", active=False))
+            self.assertEqual(native.resolution, native.output_resolution)
+            self.assertEqual(quality.resolution, (1280, 720))
+            self.assertEqual(profiles.differences(quality, fallback), [
+                "effective reconstruction setting differs (DLSS Quality vs engine TAA upscaling)"])
+            rows = {r[1]: r for r in profiles.report_rows(native, quality) if r[0] == "city-night-dry"}
+            self.assertEqual(rows["Frames over 16.67 ms"][6], 50)
+            self.assertEqual(rows["DXR reflection coverage"][6], 100)
+            self.assertEqual(rows["DXR shadow coverage"][6], 50)
+            self.assertEqual(rows["DLSS coverage"][3:9], (0, 4, 4, 100, 4, 4))
+            self.assertEqual(rows["DXR allocation peak"][6], 8)
+            self.assertEqual(rows["DXR instances peak"][6], 80)
+
+    def test_rtx_reject_inconsistent_capabilities_and_measurements(self):
+        with TemporaryDirectory() as temp:
+            path = self.rtx_capture(Path(temp) / "run")
+            metadata = path / "route-profile.txt"
+            original = metadata.read_text(encoding="utf-8")
+            for old, new, error in (
+                    ("nvidia_adapter=1", "nvidia_adapter=0", "NVIDIA"),
+                    ("dxr_tier=11", "dxr_tier=10", "DXR"),
+                    ("dlss_available=1", "dlss_available=0", "DLSS capability"),
+                    ("dlss_frames=24", "dlss_frames=0", "dlss_frames"),
+                    ("DLSS Quality", "native", "reconstruction"),
+                    ("dxr_shadow_frames=12", "dxr_shadow_frames=24", "dxr_shadow_frames")):
+                with self.subTest(field=old):
+                    metadata.write_text(original.replace(old, new), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, error):
+                        profiles.read_profile(path)
 
 
 if __name__ == "__main__":

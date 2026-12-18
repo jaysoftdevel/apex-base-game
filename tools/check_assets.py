@@ -21,8 +21,13 @@ FACADE_TEXTURES += tuple(f"facade-urban-{name}.png" for name in (
     "cedar-shingle", "painted-batten", "ivory-roughcast", "brick-arch", "seafoam-siding", "slate-hung",
     "ribbed-aluminum", "weathering-steel", "sawtooth-clerestory", "enamel-trim", "splitface-block", "insulated-panel",
 ))
+FACADE_TEXTURES += tuple(f"facade-core-{name}.png" for name in (
+    "glacier", "viridian", "pearl", "aurum", "loft", "gallery", "portico", "modular",
+    "depot", "larch", "heritage", "arcade",
+))
 STREET_MATERIALS = {
-    "regatta-canvas": 512, "channel-silt": 512, "fluted-zinc": 512,
+    "honed-concrete": 512, "plaza-terrazzo": 512, "silk-spandrel": 512, "champagne-alloy": 512,
+    "roundabout-setts": 512, "regatta-canvas": 512, "channel-silt": 512, "fluted-zinc": 512,
     "asphalt-inlay": 512, "viaduct-soffit": 1024, "coated-girder": 512, "tidal-granite": 512,
     "storefront-ceramic": 512, "civic-paving": 1024, "drainage-grating": 256,
 }

@@ -10,8 +10,9 @@ namespace relay::scene_detail {
 
 struct WetSurfaceFilm {
     float damp, asphalt, paving, pools, soil, impacts;
+    bool detailed;
 
-    WetSurfaceFilm(float wetness,float rain) {
+    WetSurfaceFilm(float wetness,float rain,bool useDetailedFilm=false) : detailed(useDetailedFilm) {
         const float moisture=rf::clamp(wetness);
         impacts=smooth(.015f,.88f,rain);
         damp=smooth(.012f,.63f,moisture);
@@ -32,12 +33,12 @@ struct WetSurfaceFilm {
         const auto band=unsigned(street);
         const float footprint=street>=StreetReflections::ScreenSpace?unresolvedFilm(distance):0.f;
         const float indirect=std::array{0.f,.064f,.13f,.145f}[band];
-        const float film=asphalt*std::array{0.f,.34f,.74f,.86f}[band];
+        const float film=asphalt*std::array{0.f,.55f,.74f,.86f}[band];
         material.indirectSpecular=rf::clamp(indirect+film*(1.f-.28f*footprint));
         material.surfaceWaterFilm=street!=StreetReflections::Off;
-        material.wetness*=damp*std::array{.26f,.59f,.85f,.95f}[band];
-        material.clearcoat=asphalt*std::array{0.f,.10f,.24f,.36f}[band];
-        const float smoothFilm=std::array{.47f,.39f,.269f,.225f}[band];
+        material.wetness*=damp*std::array{.26f,.77f,.85f,.95f}[band];
+        material.clearcoat=asphalt*std::array{0.f,.18f,.24f,.36f}[band];
+        const float smoothFilm=std::array{.47f,.31f,.269f,.225f}[band];
         // Keep ground coverage in the retention map. Broaden the specular lobe
         // at distance without losing the rougher finish of road repairs.
         material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
@@ -45,12 +46,24 @@ struct WetSurfaceFilm {
         // A damp road still darkens and collects direct highlights when
         // the selected preset omits the detailed reflection passes.
         if (street<=StreetReflections::Basic) {
-            material.albedo=colored(material.albedo,1.f-.19f*damp);
+            // Basic already absorbs light in the water layer on all backends.
+            material.albedo=colored(material.albedo,1.f-(street==StreetReflections::Off?.19f:.07f)*damp);
             material.roughness=rf::mix(material.roughness,std::max(.44f,material.roughness-.22f),asphalt);
         }
-        material.normalScale*=1.f-asphalt*(.42f+.18f*footprint);
-        material.detail.relief*=1.f-.66f*asphalt;
-        material.detail.roughness*=1.f-.64f*asphalt;
+        if (detailed && street!=StreetReflections::Off) {
+            // Preserve aggregate relief between puddles. The shader smooths only
+            // the water normal, so the stone under a pool still scatters light.
+            material.normalScale*=1.f-asphalt*(.17f+.28f*footprint);
+            material.detail.relief*=1.f-.29f*asphalt;
+            material.detail.roughness*=1.f-.34f*asphalt;
+            material.wetness=std::min(.99f,material.wetness*(.81f+.25f*asphalt));
+            material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
+                .192f+.059f*impacts+.094f*footprint,.68f*asphalt);
+        } else {
+            material.normalScale*=1.f-asphalt*(.42f+.18f*footprint);
+            material.detail.relief*=1.f-.66f*asphalt;
+            material.detail.roughness*=1.f-.64f*asphalt;
+        }
         material.parallaxDepthMetres*=parallaxFade*(1.f-.81f*asphalt);
     }
 
@@ -94,6 +107,11 @@ struct WetSurfaceFilm {
         material.clearcoat=std::array{0.f,.31f,.68f,.86f}[band]*pools;
         material.clearcoatRoughness=rf::mix(.24f,.085f+.078f*impacts+.12f*footprint,pools);
         material.normalScale*=1.f-.80f*footprint;
+        if (detailed && street==StreetReflections::Hybrid) {
+            material.indirectSpecular=pools*(1.f-.18f*footprint);
+            material.clearcoat=.96f*pools;
+            material.wetness=.97f*pools;
+        }
         material.albedo=blend({.15f,.158f,.169f,1},material.albedo,pools);
     }
 };

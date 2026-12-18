@@ -1,3 +1,4 @@
+#include "race/ring.hpp"
 #include <algorithm>
 #include <string>
 #include "app/temporal_scale_budget.hpp"
@@ -5,6 +6,7 @@
 #include "race/grid.hpp"
 #include "race_records.hpp"
 #include "road_rules.hpp"
+#include "highway_guidance.hpp"
 #include "traffic_spacing.hpp"
 #include "car_rating.hpp"
 #include "career_workshops.hpp"
@@ -74,22 +76,89 @@ void suburbanYardsAndTrafficLights() {
 }
 
 void temporalScaleUnderLoad() {
+    app::MinimalFrameBudget low;
+    const auto minimal=graphics(GraphicsPreset::Minimal);
+    require(minimal.renderer.gpuTargetHz==30 && low.reset(1080)==.75f,"Minimal lost its frame budget");
+    require(low.observe(1080,225.)==.75f,"An isolated loading stall resized the scene");
+    for (int i=0;i<15;++i) require(low.observe(1080,26.)==.75f,"Minimal did not tolerate a spike");
+    for (int i=0;i<16;++i) low.observe(1080,45.);
+    require(low.observe(1080,35.)==.675f,"Sustained slow frames did not reduce the viewport");
+    for (int i=0;i<100;++i) low.observe(1080,55.);
+    require(low.observe(1080,42.)==.60f,"Minimal went below its resolution floor");
+    for (int i=0;i<400;++i) low.observe(1080,15.);
+    require(low.observe(1080,16.)==.75f,"Minimal did not recover when load fell");
+    require(low.observe(2160,18.)==.375f && low.observe(720,18.)==1.f,"Minimal ignored display resizing");
+    auto settings=minimal.renderer;
+    settings.renderScale=.25f;
+    require(gfx::resolveSettings(settings,{}).effective.renderScale==.25f,"Engine clipped adaptive resolution");
+    settings.gpuTargetHz=0;
+    require(gfx::resolveSettings(settings,{}).effective.renderScale==.50f,"Manual scale floor changed");
+
     app::TemporalScaleBudget budget;
-    budget.reset(.95f);
-    require(budget.observe(10,8,110.)==.95f && budget.observe(11,8,110.)==.95f,
+    const auto native=graphics(GraphicsPreset::Max).renderer.renderScale;
+    require(native==1.f,"Max must start at native resolution");
+    budget.reset(native);
+    require(budget.observe(10,8,110.)==1.f && budget.observe(11,8,110.)==1.f,
         "Max must ignore repeated measurements and isolated spikes");
     for (std::uint64_t frame=9;frame<31;++frame)
-        require(budget.observe(frame+2,frame,34.)==.95f,"Max reduced resolution before GPU pressure persisted");
-    require(budget.observe(33,31,34.)==.90f && budget.observe(34,32,34.)==.90f,
+        require(budget.observe(frame+2,frame,34.)==1.f,"Max reduced resolution before GPU pressure persisted");
+    require(budget.observe(33,31,34.)==.95f && budget.observe(34,32,34.)==.95f,
         "Max must reduce resolution by one step and discard old frame timings");
     for (std::uint64_t frame=34;frame<213;++frame)
-        require(budget.observe(frame+2,frame,15.)==.90f,"Max restored resolution before the GPU had stable headroom");
-    require(budget.observe(215,213,15.)==.95f,"Max must recover up to the requested internal scale");
-    budget.reset(.95f);
-    float scale=.95f;
+        require(budget.observe(frame+2,frame,15.)==.95f,"Max restored resolution before the GPU had stable headroom");
+    require(budget.observe(215,213,15.)==1.f,"Max must recover up to the requested internal scale");
+    budget.reset(native);
+    float scale=native;
     for (std::uint64_t frame=1;frame<=200;++frame)
         scale=budget.observe(frame,frame,42.);
     require(scale==.70f,"The automatic quality budget must keep its minimum internal scale");
+
+    using app::MaxScaleMode;
+    gfx::Capabilities caps;
+    caps.nativeDirect3D12=caps.nvidiaAdapter=caps.hardwareRayTracing=caps.vendorUpscaling=true;
+    caps.rayTracingTier=11;
+    const auto maximum=graphics(GraphicsPreset::Max).renderer;
+    auto active=maximum;
+    const auto mode=app::configureMaxBudget(active,caps,GraphicsPreset::Max,true);
+    require(mode==MaxScaleMode::DlssQuality && active.gpuTargetHz==60 && active.gpuProfiling &&
+        active.renderScale==1.f,"NVIDIA DXR Max did not retain native resolution at startup");
+    budget.reset(active.renderScale,mode);
+    for (std::uint64_t frame=1;frame<24;++frame)
+        require(budget.observe(frame+2,frame,20.)==1.f,"A short GPU burst selected DLSS");
+    require(budget.observe(26,24,20.)==app::dlssQualityScale &&
+        budget.observe(27,25,4.)==app::dlssQualityScale,"DLSS Quality needs one fixed input size");
+    for (std::uint64_t frame=27;frame<227;++frame)
+        require(budget.observe(frame+2,frame,12.)==app::dlssQualityScale,"Insufficient native headroom resized DLSS");
+    for (std::uint64_t frame=227;frame<406;++frame)
+        require(budget.observe(frame+2,frame,5.)==app::dlssQualityScale,"DLSS exited before sustained headroom");
+    require(budget.observe(408,406,5.)==1.f,"Native Max did not return after GPU pressure ended");
+    auto custom=maximum;
+    custom.renderScale=.81f;
+    custom.gpuTargetHz=90;
+    const auto saved=custom;
+    require(app::configureMaxBudget(custom,caps,GraphicsPreset::Custom,true)==MaxScaleMode::Fixed &&
+        custom==saved,"Automatic RTX tuning changed custom settings");
+    active=maximum;
+    require(app::configureMaxBudget(active,caps,GraphicsPreset::Max,false)==MaxScaleMode::Fixed &&
+        active==maximum,"The interactive RTX budget leaked into a benchmark");
+    caps.vendorUpscaling=false;
+    const auto fallback=app::configureMaxBudget(active,caps,GraphicsPreset::Max,true);
+    require(fallback==MaxScaleMode::RtxTemporal && active.gpuTargetHz==60,"DXR without DLSS lost its timing budget");
+    budget.reset(1.f,fallback);
+    for (std::uint64_t frame=1;frame<=200;++frame) scale=budget.observe(frame,frame,21.);
+    require(scale==.70f,"An adapter without DLSS used the DLSS resolution floor");
+    caps.vendorUpscaling=true;
+    caps.rayTracingTier=10;
+    active=maximum;
+    require(app::configureMaxBudget(active,caps,GraphicsPreset::Max,true)==MaxScaleMode::Temporal &&
+        active.gpuTargetHz==maximum.gpuTargetHz,"DXR 1.0 triggered the RTX profile");
+    caps.rayTracingTier=11;
+    caps.nvidiaAdapter=false;
+    require(app::configureMaxBudget(active,caps,GraphicsPreset::Max,true)==MaxScaleMode::Temporal,
+        "A non-NVIDIA DXR adapter selected the NVIDIA upscaler");
+    caps.nativeDirect3D12=false;
+    caps.nvidiaAdapter=true;
+    require(!app::supportsRtxProfile(caps),"A non-Direct3D 12 adapter was accepted for RTX profiling");
 }
 void sceneryVisibility() {
     using rf::CullingFrustum;
@@ -185,6 +254,17 @@ void sceneryVisibility() {
         flooded.clearcoatRoughness<dryAsphalt.clearcoatRoughness && flooded.indirectSpecular>dryAsphalt.indirectSpecular &&
         flooded.indirectSpecular<=1.f,
         "Rain must keep a separate continuous water coat while dry pavement stays rough");
+    gfx::Material dryMax;
+    dryMax.wetness=.91f;
+    dryMax.detail={36.f,.13f,.24f,.27f};
+    auto wetMax=dryMax,wetHigh=dryMax;
+    scene_detail::WetSurfaceFilm(0.f,0.f,true).coatAsphalt(dryMax,StreetReflections::Hybrid,1.f,16.f);
+    scene_detail::WetSurfaceFilm(.93f,.84f,true).coatAsphalt(wetMax,StreetReflections::Hybrid,1.f,16.f);
+    scene_detail::WetSurfaceFilm(.93f,.84f).coatAsphalt(wetHigh,StreetReflections::Hybrid,1.f,16.f);
+    require(dryMax.wetness==0.f && dryMax.clearcoat==0.f && wetMax.wetness>.7f && wetMax.wetness<=1.f &&
+        wetMax.detail.relief>wetHigh.detail.relief && wetMax.detail.roughness>wetHigh.detail.roughness &&
+        wetMax.detail.relief<dryMax.detail.relief && wetMax.normalScale>wetHigh.normalScale,
+        "Max wet roads must retain aggregate relief under a bounded water film");
     constexpr float aspect=16.f/9.f;
     const gfx::Camera lampCamera{{0.f,1.3f,0.f},{0.f,0.f,1.f},60.f,.08f,std::nullopt};
     const scene_detail::ViewBounds guarded(lampCamera,aspect);
@@ -223,7 +303,15 @@ void geometry() {
     for (const auto venue:seriesVenues) {
         const auto& track=world.track(venue);
         const auto streets=city.route(venue);
-        require(track.length()>1900.f && track.length()<4000.f && track.gateCount()==int(streets.size()),
+        // The River series visits many new islands. Bound the course by its
+        // surveyed street length plus the circular distance reserved for each.
+        float routeBudget=0.f;
+        for (std::size_t k=0;k<streets.size();++k) {
+            const auto& junction=city.junctions()[streets[k]];
+            routeBudget+=city.streetBetween(streets[k],streets[(k+1)%streets.size()]).length;
+            if (junction.islandRadius>0.f) routeBudget+=junction.circulatingRadius()*rf::pi;
+        }
+        require(track.length()>1900.f && track.length()<routeBudget+.5f && track.gateCount()==int(streets.size()),
             "A race lost its route or a street checkpoint");
         for (std::size_t i=0;i<streets.size();++i) {
             const auto& street=city.streetBetween(streets[i],streets[(i+1)%streets.size()]);
@@ -329,6 +417,33 @@ void worldConnections() {
         require(world.nearbyEvent(event.position)==event.venue &&
             !world.nearbyEvent(event.position+V3{0,7.f,0}) &&
             !world.nearbyEvent(event.position+V3{0,0,27.f}),"The race has an invalid approach zone");
+        const auto entry=[&](unsigned rank,unsigned level,float speed=0.f) {
+            const auto prompt=raceRing(world,event.position,{speed,0,0},rank,level);
+            require(prompt && prompt->venue==event.venue,"Race ring lost its event panel");
+            return prompt->action;
+        };
+        const auto& info=trackInfo(event.venue);
+        const auto level=raceRequiredLevel(event.venue);
+        // Sample the painted edge with a typical vehicle-centre height as
+        // well as the ground-level spawn. The gate can be approached sideways.
+        for (unsigned side=0;side<8;++side) {
+            const float angle=float(side)*rf::pi*.25f;
+            const auto point=event.position+V3{5.26f*std::cos(angle),.8f,5.26f*std::sin(angle)};
+            const auto prompt=raceRing(world,point,{},info.minimumClass,level);
+            require(prompt && prompt->venue==event.venue && prompt->action==RingAction::Ready,
+                    "Event prompt disappeared inside the painted ring");
+        }
+        require(!raceRing(world,event.position+V3{0,7.f,0},{},info.minimumClass,level),
+                "Race ring leaked onto another road deck");
+        require(entry(info.minimumClass,level,OpenWorld::entrySpeed)==RingAction::Ready &&
+                entry(info.maximumClass,level,OpenWorld::entrySpeed+.01f)==RingAction::SlowDown,
+                "Race ring speed and eligibility disagree");
+        if (level>1u) require(entry(info.minimumClass,level-1u)==RingAction::LevelLocked,"Hidden driver restriction");
+        for (unsigned rank=1;rank<=maximumRaceClass;++rank) {
+            if (raceAllows(event.venue,rank)) continue;
+            require(entry(rank,level)==RingAction::ClassLocked,"Hidden car restriction");
+            if (level>1u) require(entry(rank,level-1u)==RingAction::BothLocked,"Hidden class and level restrictions");
+        }
         const auto& course=world.track(event.venue);
         const auto approach=course.at(-10.f);
         if (airportRace(event.venue)) {
@@ -1396,7 +1511,7 @@ void ambientTraffic() {
             const bool first=road.junctions[0]==index;
             const auto& mark=approachMarkings(city,street,first);
             ramp|=road.rampDirection!=0;
-            const bool arrives=!road.rampDirection || (first?road.rampDirection<0:road.rampDirection>0);
+            const bool arrives=!road.travelDirection() || (first?road.travelDirection()<0:road.travelDirection()>0);
             incoming+=arrives;
             if (!mark.signalled) continue;
             require(arrives && mark.stop>mark.signalStation && std::abs(mark.signalOffset)>road.halfWidth &&
@@ -1405,6 +1520,8 @@ void ambientTraffic() {
             flashing+=mark.overnightFlash;
             phases[mark.alternate]=true;
         }
+        if (node.streets.size()>3 && !node.motorwayFork)
+            require(incoming>0 && controlled==incoming,"A multi-arm crossing lacks a protected approach");
         require(controlled==0 || (controlled==incoming && phases[0] && phases[1]),
             "An intersection was left under partial signal control");
         require(!flashing || (flashing==controlled && !ramp),"Overnight flash split a junction or disabled an interchange signal");
@@ -1489,7 +1606,7 @@ void ambientTraffic() {
                 const auto& marks=approachMarkings(city,streetId,!towards);
                 const float distance=(towards?street.length-projection.along:projection.along)-marks.stop;
                 if (marks.stop>0.f && distance>1.8f && distance<4.f &&
-                    signalAspect(weather.seconds,street.junctions[towards],marks.alternate)==SignalAspect::Red) {
+                    signalAspect(weather.seconds,street.junctions[towards],marks.stage,marks.stageCount)==SignalAspect::Red) {
                     const float bumper=(vehicle.spec().length*.5f-vehicle.spec().massCenter())*std::abs(along);
                     require(distance+.06f>=bumper+.29f,"Stopped ambient traffic crossed the painted signal stop line");
                     ++stoppedAtRed;
@@ -3183,6 +3300,133 @@ void careerEconomyAndGrids() {
     std::cout<<"48 venue, class, and skill grids verified\n";
 }
 
+void junctionGuidance() {
+    const auto& city=cityLayout();
+    unsigned protectedNodes=0,roundabouts=0,dual=0,priority=0;
+    std::vector<V3> islands;
+    for (unsigned index=0;index<city.junctions().size();++index) {
+        const auto& node=city.junctions()[index];
+        if (node.motorwayFork || node.streets.size()<3u) continue;
+        protectedNodes+=node.streets.size()>3u;
+        roundabouts+=node.islandRadius>0.f;
+        if (node.ringDivider()>0.f) {
+            ++dual;
+            require(node.circulatingRadius(1)-node.circulatingRadius(-1)>=3.89f &&
+                node.circulatingRadius(1)<node.radius-1.90f && node.circulatingRadius(-1)>node.islandRadius+3.f,
+                "The circulating lanes do not fit within the marked ring");
+        }
+        const auto direction=[&](unsigned street) {
+            const auto& road=city.streets()[street];
+            const bool first=road.junctions[0]==index;
+            return road.heading(first?0.f:road.length,first);
+        };
+        bool skew=false,controlled=false;
+        unsigned arrivals=0;
+        for (auto i:node.streets) {
+            const auto& a=city.streets()[i];
+            const bool first=a.junctions[0]==index;
+            const bool enters=!a.travelDirection() || (a.travelDirection()<0)==first;
+            const auto& sign=city.roadMarkings(i,first);
+            arrivals+=enters;
+            controlled|=sign.signalled || sign.giveWay;
+            if (enters && node.streets.size()>=4u) require(sign.signalled,"Unprotected multi-arm arrival");
+            if (sign.signalled)
+                require(!sign.giveWay && sign.stage<sign.stageCount && sign.stop>0.f,
+                    "Signal conflicts with a yield line or has no phase");
+            for (auto j:node.streets) if (j>i) {
+                const auto& b=city.streets()[j];
+                const auto& other=city.roadMarkings(j,b.junctions[0]==index);
+                const auto x=direction(i),y=direction(j);
+                const float dot=rf::dot(x,y);
+                if (sign.signalled && other.signalled)
+                    require(sign.stageCount==other.stageCount && (sign.stage!=other.stage || dot<-.799f),
+                        "Intersecting signal movements share a green");
+                if (a.circleRadius>0.f || b.circleRadius>0.f) continue;
+                skew|=dot>.50002f;
+                if (node.islandRadius<=0.f) continue;
+                require(node.radius-node.islandRadius>=5.44f,"Circulating lane lacks manoeuvring space");
+                const auto path=node.circulation(node.position+x*node.radius,node.position+y*node.radius);
+                for (std::size_t k=1;k<path.size();++k) {
+                    const float radius=rf::flatDistance((path[k-1]+path[k])*.5f,node.position);
+                    require(radius>node.islandRadius+1.6f && radius<=node.radius+.05f,
+                        "A roundabout movement crosses the central kerb or outer verge");
+                }
+            }
+        }
+        if (node.islandRadius<=0.f) {
+            if (skew && arrivals>=3u) {
+                require(controlled,"An acute junction is missing priority controls");
+                ++priority;
+            }
+            continue;
+        }
+        require(node.streets.size()>=3 && node.streets.size()<=5 && !node.motorwayFork &&
+            node.radius>=11.2f,"Unsuitable circle site");
+        for (auto pos:islands) require(rf::flatDistance(pos,node.position)>=265.f,"Circles crowd one another");
+        islands.push_back(node.position);
+        unsigned pairs=0;
+        for (auto i:node.streets) {
+            const auto& r=city.streets()[i];
+            require(!r.rampDirection && !r.airportExpress && !r.airportAccess &&
+                r.kind!=StreetKind::Bridge && !r.travelDirection(),"Protected road turned into a circle");
+            for (auto j:node.streets) if (j>i) {
+                const auto dot=rf::dot(direction(i),direction(j));
+                require(dot<=.64001f,"Too little space between circulating entries");
+                pairs+=dot<-.94f;
+            }
+        }
+        require(node.streets.size()==5 || pairs+2u<node.streets.size(),"Through junction turned into a circle");
+        for (const auto& road:city.streets()) {
+            if (road.junctions[0]==index || road.junctions[1]==index) continue;
+            const auto [station,offset]=road.project(node.position);
+            require(station<0.f || station>road.length || std::abs(offset)>node.islandRadius+road.halfWidth+.11f,
+                "A neighbouring street cuts through a planted island");
+        }
+    }
+    const auto& highway=city.highway();
+    const auto& roads=highway.sections();
+    const auto warnings=motorwayWarnings(highway);
+    const auto boards=motorwayDistances(highway);
+    std::vector<unsigned> coverage(roads.size());
+    const auto distanceTo=[](const HighwaySection& road,float station,float end,float side) {
+        float ahead=(end-station)*Highway::travelSign(side);
+        if (road.ring() && ahead<0.f) ahead+=road.length();
+        return ahead;
+    };
+    for (const auto& sign:warnings) {
+        const auto& exit=roads.at(sign.exitRamp);
+        const auto& source=roads.at(sign.section);
+        float distance=distanceTo(source,sign.station,departureOpening(exit),sign.side);
+        if (sign.via!=~0u) {
+            const auto& link=roads.at(sign.via);
+            distance=(departureOpening(exit)-link.mergeDistance)*Highway::travelSign(link.mergeSide);
+            distance+=link.length()+(sign.section==sign.via?-sign.station:
+                distanceTo(source,sign.station,link.sourceMergeDistance,sign.side));
+        }
+        require(sign.station>=0.f && sign.station<=source.length() && std::abs(distance-float(sign.metres))<.05f,
+            "Advance board distance disagrees with the driven route");
+        coverage[sign.exitRamp]|=sign.metres==1000u?4u:sign.metres==500u?2u:sign.metres==200u?1u:0u;
+    }
+    for (unsigned i=0;i<roads.size();++i) {
+        const auto& road=roads[i];
+        if (road.mainline() || (road.entrance && !road.connector())) continue;
+        require(coverage[i]==7u,"Missing 1000, 500 or 200 metre exit warning");
+    }
+    for (const auto& board:boards) {
+        require(board.metres[0]>=950.f && board.metres[1]>board.metres[0]+480.f,
+            "Destination board lacks distinct medium and long distances");
+        for (unsigned i=0;i<2;++i) {
+            const auto& ramp=roads.at(board.ramps[i]);
+            const float distance=distanceTo(roads.at(board.section),board.station,departureOpening(ramp),board.side);
+            require(ramp.mergeHighway==board.section && ramp.mergeSide==board.side &&
+                std::abs(distance-board.metres[i])<.05f,"Distance board references the wrong carriageway");
+        }
+    }
+    require(protectedNodes && priority && roundabouts && dual && !boards.empty(),"Missing junction or motorway guidance");
+    std::cout<<protectedNodes<<" four-plus-arm junctions, "<<roundabouts<<" planted islands ("<<dual<<" two-lane), "
+        <<warnings.size()<<" advance warnings and "<<boards.size()<<" destination boards verified\n";
+}
+
 void highwayEntranceGuidance() {
     const auto& city=cityLayout();
     const auto& roads=city.streets();
@@ -4616,6 +4860,17 @@ void metroNetwork() {
             airport::vehicleAccess(station.approach,false) &&
             metro.reserves(station.entrance) && metro.reserves(station.center),
             "A metro station is outside its district or has no public entrance");
+        // The entrance was often a concrete step standing in grass. Check
+        // the tire contact on both sides of the new paved approach.
+        auto direction=station.approach-station.entrance;
+        direction.y=0.f;
+        const auto forward=rf::normalized(direction);
+        const auto across=rf::cross(V3{0,1,0},forward);
+        for (float side:{-3.5f,0.f,3.5f}) {
+            const auto point=station.entrance+forward*4.48f+across*side;
+            require(city.roadClearance(point)>.20f && city.ground(point.x,point.z).material.surface==Surface::Concrete,
+                "Station forecourt intrudes on a traffic lane or lacks a paved contact surface");
+        }
         const auto pin=std::ranges::find(world.waypoints(),station.name,&Waypoint::name);
         require(pin!=world.waypoints().end() && pin->destination==DestinationKind::RailStation,
             "A metro station has no map marker");
@@ -4875,6 +5130,7 @@ int main() {
         suburbanYardsAndTrafficLights();
         temporalScaleUnderLoad();
         sceneryVisibility();
+        junctionGuidance();
         geometry();
         scenery::test::bridgeSeams();
         scenery::test::workshopFloors();

@@ -71,6 +71,12 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     const float moisture=std::max(smooth(.085f,.86f,weather.rain),smooth(.21f,.90f,weather.fog));
     const bool volume=moisture>.001f && quality>=2u &&
         renderer.settings().effective.volumetricFog>=gfx::Quality::Medium;
+    const bool refined=quality>=3u && renderer.settings().requested.illuminationQuality==gfx::Quality::Ultra;
+    const float film=smooth(.10f,.92f,weather.wetness);
+    // Keep the emitted flux independent of dry versus wet pavement. The Max
+    // surface model handles absorption. Only the path through rain and fog
+    // reduces the illuminance at the street, even after the rain has stopped.
+    const float poolTransmission=refined?std::exp(-.025f*moisture):rf::mix(1.f,.88f,film);
     const float opticalExtinction=.00036f+.0030f*smooth(.16f,.92f,weather.fog)+.00125f*weather.rain;
     world.lampVisibility.query(inView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto id=world.streetLights[index];
@@ -84,7 +90,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
             const float pool=source.spotPattern==gfx::SpotPattern::Roadway?.59f:.63f;
-            light.intensity*=power*rangeFade*overlap*pool*rf::mix(1.f,.88f,smooth(.10f,.92f,weather.wetness));
+            light.intensity*=power*rangeFade*overlap*pool*poolTransmission;
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
             const float shadowFade=castShadows && source.castShadow && shadows.count<shadows.volumes.size()?
@@ -94,7 +100,10 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             if (light.castShadow)
                 shadows.volumes[shadows.count++]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,light.outerCone);
             light.contactShadowReach=quality>=2u?.91f*(1.f-smooth(18.f,35.f,distance)):0.f;
-            const float detail=quality<=1u?0.f:1.f-smooth(82.f,190.f,distance);
+            // Keep the strip geometry in wet highlights beyond the near
+            // pool so a receding reflection never snaps to a point source.
+            const float detail=refined?1.f-smooth(112.f+44.f*film,242.f+68.f*film,distance):
+                quality<=1u?0.f:1.f-smooth(82.f,190.f,distance);
             light.sourceSpan=light.sourceSpan*detail;
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
             light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
@@ -116,7 +125,8 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         const float facing=source.type==gfx::LightType::Spot?
             rf::dot(source.direction,sightLine)/std::max(.01f,sightLength):1.f;
         const float aperture=.43f+.57f*smooth(-.32f,.78f,facing);
-        const float throughAir=1.f/(1.f+sightLength*opticalExtinction);
+        const float opticalDepth=sightLength*opticalExtinction;
+        const float throughAir=refined?std::exp(-opticalDepth):1.f/(1.f+opticalDepth);
         auto color=colored(source.color,3.8f);
         color.a=power*(.07f+.93f*smooth(6.f,61.f,distance))*rf::mix(1.f,.75f,far)*opticScale*fade*aperture*throughAir;
         if (quality>=1u && moisture>.01f && distance<138.f && distance>3.f) {
@@ -124,6 +134,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             auto veil=colored(source.color,1.24f);
             veil.a=moisture*power*aperture*smooth(3.f,15.f,distance)*
                 (1.f-smooth(98.f,138.f,distance))*(volume?.068f:.112f);
+            if (refined) veil.a*=throughAir;
             if (veil.a>.002f) glows.push_back({source.position+source.direction*.43f,{},veil,
                 2.45f+moisture*1.35f,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
         }
@@ -143,6 +154,18 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         fog.noiseScale=.186f;
         fog.anisotropy=.34f;
         fog.velocity=weather.wind*.34f;
+        if (refined) {
+            // Centre the denser aerosol on the cone. The emitter spectrum
+            // supplies the faint scattered component beyond the renderer's
+            // nearest volumetric-light slots. Optical density already carries
+            // the distance fade, lamp power and water content.
+            const float reach=std::clamp(3.45f/std::max(.32f,-lamp.direction.y),3.45f,5.25f);
+            const float radius=std::clamp(reach*std::tan(std::min(.89f,lamp.innerCone))+.8f,2.4f,5.3f);
+            fog.position=lamp.position+lamp.direction*reach;
+            fog.halfExtent={radius,3.8f,radius};
+            fog.emission=colored(lamp.color,.055f*rf::clamp(lamp.intensity/1450.f));
+            fog.anisotropy=rf::mix(.34f,.48f,weather.fog);
+        }
         renderer.fogVolume(fog);
     }
     return shadows;

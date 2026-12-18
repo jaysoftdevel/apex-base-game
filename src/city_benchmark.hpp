@@ -110,7 +110,7 @@ struct BenchmarkLevel {
     }
 };
 inline constexpr std::array calibrationLevels{
-    BenchmarkLevel{GraphicsPreset::Minimal,.50f}, BenchmarkLevel{GraphicsPreset::Minimal,.60f},
+    BenchmarkLevel{GraphicsPreset::Minimal,.60f}, BenchmarkLevel{GraphicsPreset::Minimal},
     BenchmarkLevel{GraphicsPreset::Performance,.55f}, BenchmarkLevel{GraphicsPreset::Performance},
     BenchmarkLevel{GraphicsPreset::High,.75f}, BenchmarkLevel{GraphicsPreset::High,.90f},
     BenchmarkLevel{GraphicsPreset::High}, BenchmarkLevel{GraphicsPreset::Max}

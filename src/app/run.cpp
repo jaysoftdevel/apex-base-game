@@ -74,7 +74,11 @@ int runApexRelay(int argc,char** argv) {
             reportGraphicsDriver(platform,renderer);
             return 0;
         }
-        const bool routeProfile=mode=="--route-profile",nightReference=mode=="--night-reference" || mode=="--district-reference";
+        const bool rtxProfile=mode=="--rtx-profile",rasterProfile=mode=="--raster-profile";
+        const bool minimalProfile=mode=="--minimal-profile",maxProfile=mode=="--max-profile" || rtxProfile || rasterProfile;
+        const bool routeProfile=minimalProfile || maxProfile || mode=="--route-profile";
+        const bool nightReference=mode=="--night-reference" ||
+            mode=="--district-reference" || mode=="--road-reference" || mode=="--architecture-reference";
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
@@ -99,8 +103,9 @@ int runApexRelay(int argc,char** argv) {
         const bool captureSize=(capture || profile || routeProfile || nightReference || benchmark || benchmarkSuite || workshop || newCar ||
             verifyCityUpdate || captureFleet) &&
             (argc==5 || routeSizedWindow) && std::string_view(argv[3])=="--size";
-        int width=verifySession?480:benchmark || benchmarkSuite?1920:capture || verifyCityUpdate?1024:1280;
-        int height=verifySession?270:benchmark || benchmarkSuite?1080:capture || verifyCityUpdate?576:720;
+        const bool fullHd=minimalProfile || maxProfile || benchmark || benchmarkSuite;
+        int width=verifySession?480:fullHd?1920:capture || verifyCityUpdate?1024:1280;
+        int height=verifySession?270:fullHd?1080:capture || verifyCityUpdate?576:720;
         bool sizeValid=true;
         if (captureSize) {
             const std::string_view size=argv[4];
@@ -117,7 +122,13 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --benchmark DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --benchmark-suite DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --minimal-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --max-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --raster-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --rtx-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --route-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --architecture-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --road-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --district-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --night-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --capture-workshop DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
@@ -164,6 +175,9 @@ int runApexRelay(int argc,char** argv) {
                               title,{},rendering);
         const auto driver=platform.graphicsDriver();
         const bool software=driver.isSoftware();
+        if (rtxProfile && (software || driver.path!=rf::GraphicsPath::Direct3D12))
+            throw std::runtime_error("--rtx-profile requires native Direct3D 12 on NVIDIA hardware with DXR 1.1. "
+                                     "Use --max-profile to measure native Max on this renderer.");
         if (interactive || diagnosticWindow) {
             std::clog<<"Apex Relay GPU "<<driver.renderer<<'\n'<<driver.version<<'\n';
             reportGraphicsSelection(std::clog,platform,driver);
@@ -171,10 +185,17 @@ int runApexRelay(int argc,char** argv) {
         if (prefs.adaptivePerformance && software)
             prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,relay::PerformanceTier::Software);
         if (profile || routeProfile || verifyCityUpdate) {
-            if (!software) prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::High);
+            if (maxProfile) {
+                // Use the same quality ceiling and shader configuration from startup
+                // through measurement, even when the host only has a CPU renderer.
+                prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Max);
+                prefs.menu.graphics.renderer.renderScale=1.f;
+                prefs.menu.graphics.renderer.frameInterpolation=false;
+            } else if (minimalProfile) prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Minimal);
+            else if (!software) prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::High);
             prefs.adaptivePerformance=false;
             prefs.menu.graphics.renderer.gpuProfiling=profile || routeProfile;
-            prefs.menu.graphics.renderer.gpuTargetHz=0;
+            if (!minimalProfile) prefs.menu.graphics.renderer.gpuTargetHz=0;
             prefs.menu.vsync=false;
         }
 #ifdef _WIN32
@@ -197,15 +218,16 @@ int runApexRelay(int argc,char** argv) {
         }
         std::optional<LoadingScreen> loadingScreen;
         if (interactive) {
-            loadingScreen.emplace(platform);
+            loadingScreen.emplace(platform,data);
+            splash->capturePending(loadingScreen->screenshots());
             loadingScreen->loadBackdrop(assetRoot,splash->takeArtwork());
             loadingScreen->begin("Starting Apex Relay",true);
             splash.reset();
         }
-        const auto shaderProgress=[&](const rf::gfx::ShaderBuildProgress& step,float start,float width) {
+        const auto shaderProgress=[&](const rf::gfx::ShaderBuildProgress& step,float start,float progressSpan) {
             if (!loadingScreen) return;
             const float fraction=step.planned?float(step.completed)/float(step.planned):0.f;
-            loadingScreen->update(step.phase,start+width*std::clamp(fraction,0.f,1.f));
+            loadingScreen->update(step.phase,start+progressSpan*std::clamp(fraction,0.f,1.f));
         };
         if (loadingScreen) loadingScreen->update("Starting audio",.05f);
         relay::RacingAudio audio;
@@ -220,6 +242,12 @@ int runApexRelay(int argc,char** argv) {
                     <<" compiled, "<<progress.cached<<" restored)"<<std::endl;
         };
         rf::gfx::Renderer renderer(platform,prefs.menu.graphics.renderer,std::move(startup));
+        if (rtxProfile) {
+            reportGraphicsCapabilities(renderer.capabilities());
+            if (!supportsRtxProfile(renderer.capabilities()))
+                throw std::runtime_error("The selected adapter cannot run --rtx-profile. "
+                                         "Use --gpu-info to check NVIDIA DXR 1.1 support or --max-profile for native Max.");
+        }
         prefs.menu.graphicsTier=relay::performanceTier(renderer.capabilities(),software);
         if (prefs.adaptivePerformance) {
             prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,prefs.menu.graphicsTier);
@@ -282,11 +310,13 @@ int runApexRelay(int argc,char** argv) {
             return 0;
         }
         if (routeProfile) {
-            game.captureRouteProfile(jsd::utf8_path(argv[2]));
+            const auto route=rtxProfile?RouteProfile::Rtx:rasterProfile?RouteProfile::Raster:
+                maxProfile?RouteProfile::Max:minimalProfile?RouteProfile::Minimal:RouteProfile::Standard;
+            game.captureRouteProfile(jsd::utf8_path(argv[2]),route);
             return 0;
         }
         if (nightReference) {
-            game.captureNightReference(jsd::utf8_path(argv[2]),mode=="--district-reference");
+            game.captureNightReference(jsd::utf8_path(argv[2]),mode=="--district-reference",mode=="--road-reference",mode=="--architecture-reference");
             return 0;
         }
         if (capture) {
@@ -298,7 +328,6 @@ int runApexRelay(int argc,char** argv) {
         game.startInteractive(trace?&*trace:nullptr,*loadingScreen);
         loadingScreen->update("Opening main menu",1.f,true);
         Controls controls(platform);
-        using Clock=std::chrono::steady_clock;
         auto previous=Clock::now();
         for (;;) {
             const auto now=Clock::now();

@@ -242,6 +242,15 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             trace(streetColor(kind),width);
         }
     }
+    if (streetDetail) for (const auto& [hub,radius]:city.roundabouts()) {
+        for (unsigned i=0;i<12u;++i) {
+            const auto edge=[&](unsigned j) {
+                const float a=rf::pi*float(j)/12.f;
+                return hub+V3{radius*std::cos(a),0,radius*std::sin(a)};
+            };
+            fill({edge(i),edge(i+1u),edge(23u-i),edge(24u-i)},{.20f,.43f,.28f,1});
+        }
+    }
     if (streetDetail) for (const auto& street:city.streets()) {
         const unsigned lanes=street.lanesPerDirection();
         if (lanes<2 || !streetVisible(street)) continue;

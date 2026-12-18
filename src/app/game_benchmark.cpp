@@ -48,7 +48,7 @@ void Game::prepareBenchmarkLevel() {
     benchmarkEffects_.clear();
     scene_.cameraCut();
 }
-void Game::renderBenchmark(std::ostream* trace) {
+void Game::renderBenchmark(std::ostream* trace,bool screenshot) {
     if (benchmarkSize_!=DisplaySize{platform_.width,platform_.height}) {
         endBenchmark(true);
         menu_.status="Display size changed. Restart the benchmark.";
@@ -93,7 +93,7 @@ void Game::renderBenchmark(std::ostream* trace) {
     if (platform_.window) {
         const float fraction=float(benchmarkFrame_)/float(benchmarkFrames+benchmarkWarmup);
         const float progress=(float(benchmarkLight_)+fraction)/float(benchmarkLights.size());
-        presentBenchmark(progress,segment.readout(),benchmarkFrames);
+        presentBenchmark(progress,segment.readout(),benchmarkFrames,screenshot);
     }
     // Extremely slow hosts can finish after eight samples at the same route positions.
     if (segment.count()<benchmarkFrames && (segment.count()<8 || segment.seconds()<2.25)) return;
@@ -200,7 +200,7 @@ void Game::prepareBenchmarkPass() {
     benchmarkTitle_=std::to_string(benchmarkSuite_->completed()+1u)+"/"+std::to_string(benchmarkSuitePasses)+"  "+pass.label();
     std::clog<<"Apex Relay benchmark "<<benchmarkTitle_<<std::endl;
 }
-bool Game::renderBenchmarkPass() {
+bool Game::renderBenchmarkPass(bool screenshot) {
     if (benchmarkSize_!=DisplaySize{platform_.width,platform_.height}) {
         finishBenchmarkSuite("Display resized",false);
         menu_.status="Display size changed. Restart the benchmark.";
@@ -233,7 +233,7 @@ bool Game::renderBenchmarkPass() {
         if (platform_.window) {
             const float progress=(float(report.completed())+(last?0.f:
                 float(benchmarkFrame_)/float(totalFrames)))/float(benchmarkSuitePasses);
-            presentBenchmark(progress,readout,sampling.frames);
+            presentBenchmark(progress,readout,sampling.frames,screenshot);
         }
         if (last) {
             if (report.completed()==benchmarkSuitePasses) return finishBenchmarkSuite("Complete",true);
@@ -246,10 +246,11 @@ bool Game::renderBenchmarkPass() {
     }
     return false;
 }
-void Game::presentBenchmark(float progress,const BenchmarkReadout& readout,unsigned frames) {
+void Game::presentBenchmark(float progress,const BenchmarkReadout& readout,unsigned frames,bool screenshot) {
     ui_.graphicsTest(benchmarkTitle_,progress);
     ui_.benchmarkStats(readout,frames);
     renderer_.end();
+    if (screenshot) saveScreenshot();
     platform_.present();
 }
 bool Game::finishBenchmarkSuite(std::string_view outcome,bool complete) {

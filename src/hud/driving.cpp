@@ -1,3 +1,4 @@
+#include "race/ring.hpp"
 #include "map_symbols.hpp"
 #include "career_access.hpp"
 #include "career_workshops.hpp"
@@ -103,11 +104,16 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         garage=garageAccess(v,site);
         if (garage!=GarageAccess::Away) { facility=&site; break; }
     }
-    const auto nearbyVenue=open?open->nearbyEvent(v.state.position).value_or(Venue::Count):Venue::Count;
-    const bool availableEvent=raceUnlocked(nearbyVenue,carClass,driverLevel);
+    const auto ring=freeRoam?raceRing(*open,v.state.position,v.state.velocity,carClass,driverLevel):std::nullopt;
     const auto* fuelSite=race.freeDrive()?cityLayout().nearbyFuel(v.state.position):nullptr;
-    const bool prompt=facility || fuelSite || bool(availableEvent);
-    const float promptY=(guidance?101.f:27.f)+topInset;
+    // Match tick's service priority. A nearby shop or pump is not an interaction
+    // until the vehicle is parked. Keep the event card on screen in either case.
+    const bool pumpReady=fuelSite && fuelBayReady(v,*fuelSite);
+    const bool serviceReady=pumpReady || garage==GarageAccess::Ready;
+    const bool showService=!ring || serviceReady;
+    const bool prompt=facility || fuelSite || ring;
+    const float ringY=(guidance?101.f:27.f)+topInset;
+    const float promptY=ringY+(ring && serviceReady?84.f:0.f);
     const V3 carForward=rf::transformVector(v.pose(interpolation),{0,0,1});
     RivalIntervals rivals;
     if (guidance) {
@@ -143,15 +149,27 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         }
     }
     if (race.freeDrive()) {
-        if (availableEvent && !facility && !fuelSite) {
-            const auto& event=trackInfo(nearbyVenue);
-            const bool ready=rf::flatDistance({},v.state.velocity)<=OpenWorld::entrySpeed;
-            dashboard({463,promptY,352,78},event.accent);
+        if (ring) {
+            const auto& event=trackInfo(ring->venue);
+            const bool ready=ring->action==RingAction::Ready && !serviceReady;
+            dashboard({463,ringY,352,78},event.accent);
             const float size=std::min(21.f,21.f*322.f/std::max(1.f,measure(event.name,21.f,Display)));
-            label(event.name,476,promptY+6.f,size,white,Display);
-            label(eventEntryLabel(nearbyVenue,career!=nullptr),477,promptY+35.f,10,muted,Mono);
-            label(ready?(career?"ENTER / A  VIEW EVENT":"ENTER / A  START RACE"):
-                "SLOW DOWN TO ENTER",477,promptY+52.f,12,ready?event.accent:warning,Mono);
+            label(event.name,476,ringY+6.f,size,white,Display);
+            label(eventEntryLabel(ring->venue,career!=nullptr),477,ringY+35.f,10,muted,Mono);
+            std::string action;
+            switch (ring->action) {
+            case RingAction::Ready:
+                action=serviceReady?"LEAVE SERVICE BAY TO ENTER":
+                    career?"ENTER / A  VIEW EVENT":"ENTER / A  START RACE";
+                break;
+            case RingAction::SlowDown: action="SLOW DOWN TO ENTER"; break;
+            case RingAction::ClassLocked: action="LOCKED  /  YOUR CAR CLASS "+std::to_string(carClass); break;
+            case RingAction::LevelLocked: action="LOCKED  /  YOUR LEVEL "+std::to_string(driverLevel); break;
+            case RingAction::BothLocked:
+                action="LOCKED  /  YOUR LEVEL "+std::to_string(driverLevel)+"  /  CLASS "+std::to_string(carClass);
+                break;
+            }
+            label(action,477,ringY+52.f,12,ready?event.accent:warning,Mono);
         }
     } else {
         const auto entries=unsigned(race.racers.size());
@@ -223,7 +241,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         label(eventEntryLabel(race.venue(),career!=nullptr),1016,y+(progress.done()?130.f:151.f),9.3f,muted,Mono);
     }
     const bool electric=v.spec().electric;
-    if (fuelSite && !facility) {
+    if (showService && fuelSite && (!facility || pumpReady)) {
         dashboard({475,promptY,330,73},lime);
         label(fuelSite->name,488,promptY+7.f,21,white,Display);
         const float room=v.spec().tank-v.fuel;
@@ -231,7 +249,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         const auto price=electric?"$"+decimal(float(rate)*.01f,2)+" / kWh":
             "$"+decimal(units::fuelPrice(rate,units_),2)+units::fuelPriceSuffix(units_);
         std::string activity,detail=price;
-        if (fuelBayReady(v,*fuelSite)) {
+        if (pumpReady) {
             const auto offer=quoteFuel(room,rate,career?career->funds():std::numeric_limits<uint64_t>::max());
             if (room<=.025f) activity=electric?"BATTERY FULL":"TANK FULL";
             else if (offer.litres<=0.f) activity=electric?"NOT ENOUGH CASH TO CHARGE":"NOT ENOUGH CASH FOR FUEL";
@@ -243,7 +261,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         label(activity,490,promptY+33.f,12,lime,Mono);
         label(detail,490,promptY+53.f,11,muted,Mono);
     }
-    if (garage!=GarageAccess::Away) {
+    if (showService && !pumpReady && garage!=GarageAccess::Away) {
         dashboard({475,promptY,330,73},lime);
         const auto name=facility->label();
         const float size=std::min(21.f,21.f*300.f/std::max(1.f,measure(name,21.f,Display)));
@@ -459,6 +477,12 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
             for (float offset=-street->halfWidth+1.1f;offset<street->halfWidth-1.f;offset+=2.4f)
                 draw(plot(street->at(p-.84f,offset)),plot(street->at(p+.84f,offset)),{.65f,.75f,.74f,.83f},.97f);
         }
+    }
+    if (range<350.f) for (const auto& [hub,radius]:city.roundabouts()) {
+        if (rf::flatDistance(hub,center)>range+radius) continue;
+        const auto p=plot(hub);
+        const float width=std::max(2.f,2.f*radius*scale);
+        draw(p,plot(hub+V3{.20f,0,0}),{.20f,.43f,.28f,1},width);
     }
     const V3 extent{range,0.f,range};
     traceHighways(city.highway(),scale,center-extent,center+extent,

@@ -27,6 +27,29 @@ std::filesystem::path userData() {
 namespace {
 constexpr unsigned superchargerPrefsVersion=36u, partFinishPrefsVersion=37u;
 constexpr unsigned currentPrefsVersion=16u+carCount;
+
+// Reconstruct the old stock preset before applying the older migrations below.
+// Never infer Max from a handful of settings or modify a saved Custom profile.
+GraphicsOptions stockMax92() {
+    auto options=graphics(GraphicsPreset::Max);
+    auto& s=options.renderer;
+    s.renderScale=.95f;
+    s.temporalWeight=.86f;
+    s.sharpening=.12f;
+    s.motionBlurStrength=.24f;
+    s.aperture=.70f;
+    s.maximumBlur=6.f;
+    s.focusAdaptation=5.f;
+    s.exposureCompensation=-.12f;
+    s.exposureAdaptation=3.f;
+    s.maxExposureEV=1.05f;
+    s.localExposure=.11f;
+    s.contrast=1.057f;
+    s.saturation=1.f;
+    s.bloomThreshold=1.76f;
+    s.bloomStrength=.145f;
+    return options;
+}
 }
 
 Preferences loadPreferences(const std::filesystem::path& path) {
@@ -64,14 +87,14 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     const auto storedPreset=version=="AR_PREFS_2"?std::min(preset,2u)+1u:legacy?std::min(preset,4u):preset;
     const auto oldPreset=storedPreset<=unsigned(LegacyGraphicsPreset::Cinematic)?
         std::optional(LegacyGraphicsPreset(storedPreset)):std::nullopt;
-    const auto previous=[&](PresetRevision revision=PresetRevision::LastRelease) {
+    const auto legacyProfile=[&](PresetRevision revision=PresetRevision::LastRelease) {
         return oldPreset?legacyGraphics(*oldPreset,revision):graphics(GraphicsPreset::Performance);
     };
     if (version=="AR_PREFS_2") {
-        m.graphics=previous();
+        m.graphics=legacyProfile();
     } else if (version=="AR_PREFS_3" || version=="AR_PREFS_4" || version=="AR_PREFS_5" || version=="AR_PREFS_6" ||
         version=="AR_PREFS_7" || version=="AR_PREFS_8" || singleFile) {
-        m.graphics=previous(legacy?PresetRevision::Legacy:
+        m.graphics=legacyProfile(legacy?PresetRevision::Legacy:
             version=="AR_PREFS_4"?PresetRevision::Previous:PresetRevision::LastRelease);
         unsigned clouds=0;
         auto& g=m.graphics;
@@ -90,17 +113,17 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         std::string error;
         if (!singleFile) gfx::loadSettings(path/"graphics.ini",g.renderer,error);
         if (legacy) {
-            if (g==previous(PresetRevision::Legacy)) g=previous();
-            else g.streetReflections=previous().streetReflections;
+            if (g==legacyProfile(PresetRevision::Legacy)) g=legacyProfile();
+            else g.streetReflections=legacyProfile().streetReflections;
         } else {
             unsigned street=0,venue=0;
             if (!(in>>street>>venue)) return {};
             g.streetReflections=static_cast<StreetReflections>(std::min(street,3u));
             m.venue=static_cast<Venue>(std::min(venue,venueCount-1u));
             if (withCutsceneBag && (!(in>>savedCars) || savedCars==0 || savedCars>rosterSlots)) return {};
-            if (version=="AR_PREFS_4" && (g==previous(PresetRevision::BeforeLens) ||
-                                         g==previous(PresetRevision::Previous)))
-                g=previous();
+            if (version=="AR_PREFS_4" && (g==legacyProfile(PresetRevision::BeforeLens) ||
+                                         g==legacyProfile(PresetRevision::Previous)))
+                g=legacyProfile();
         }
     } else {
         return result;
@@ -198,13 +221,26 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
+        const auto lastStock=current==GraphicsPreset::Max?stockMax92():updated;
+        if (m.graphics==lastStock) m.graphics=updated;
+        if (current==GraphicsPreset::Minimal) {
+            auto original=updated;
+            original.renderer.renderScale=.50f;
+            original.renderer.upscaler=rf::gfx::Upscaler::Off;
+            original.renderer.anisotropy=1;
+            original.renderer.sharpening=0.f;
+            original.streetReflections=StreetReflections::Off;
+            if (m.graphics==original) m.graphics=updated;
+            original.renderer.gpuTargetHz=0;
+            if (m.graphics==original) m.graphics=updated;
+        }
         constexpr std::array tiers{PerformanceTier::Software,PerformanceTier::Compatible,PerformanceTier::Accelerated};
         const bool doubledRange=std::ranges::any_of(tiers,[&](PerformanceTier tier) {
-            auto old=graphics(current,tier);
+            auto old=current==GraphicsPreset::Max?lastStock:graphics(current,tier);
             old.renderer.viewDistance*=.5f;
             return m.graphics==old;
         });
-        auto priorRange=updated;
+        auto priorRange=lastStock;
         priorRange.renderer.viewDistance=current==GraphicsPreset::Max?1600.f:priorRange.renderer.viewDistance*.5f;
         auto priorScale=priorRange;
         if (current==GraphicsPreset::Max) priorScale.renderer.renderScale=2.f;
@@ -243,7 +279,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         if (doubledRange || m.graphics==priorRange || m.graphics==priorScale || m.graphics==priorColor || m.graphics==lastPreset ||
             m.graphics==previousUpscaling || m.graphics==previousDistance ||
             std::any_of(revisions.begin(),revisions.end(),
-                [&](PresetRevision revision){ return m.graphics==previous(revision); }))
+                [&](PresetRevision revision){ return m.graphics==legacyProfile(revision); }))
             m.graphics=updated;
     }
     m.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,m.graphics.renderer.viewDistance);

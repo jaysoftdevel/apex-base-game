@@ -3,7 +3,7 @@
 #include "load_progress.hpp"
 #include "performance_trace.hpp"
 
-#include <iomanip>
+#include "loading_screen.hpp"
 #include <iostream>
 #include <jsd/filesystem.hpp>
 #include <jsd/project.hpp>
@@ -12,36 +12,25 @@
 namespace relay::app {
 
 void Game::saveScreenshot() {
-    try {
-        if (persistence_.empty())
-            throw std::runtime_error("The game profile directory is unavailable");
-        using namespace std::chrono;
-        const auto now=floor<milliseconds>(system_clock::now());
-        const auto day=floor<days>(now);
-        const year_month_day date{day};
-        const hh_mm_ss time{now-day};
-        std::ostringstream name;
-        name.imbue(std::locale::classic());
-        name<<"ApexRelay-"<<std::setfill('0')<<std::setw(4)<<int(date.year())
-            <<std::setw(2)<<unsigned(date.month())<<std::setw(2)<<unsigned(date.day())<<'-'
-            <<std::setw(2)<<time.hours().count()<<std::setw(2)<<time.minutes().count()<<std::setw(2)
-            <<time.seconds().count()<<'-'<<std::setw(3)<<time.subseconds().count()<<'Z';
-        const auto stem=name.str();
-        const auto directory=persistence_/"screenshots";
-        auto file=directory/(stem+".png");
-        for (unsigned suffix=1;std::filesystem::exists(file);++suffix)
-            file=directory/(stem+"-"+std::to_string(suffix)+".png");
-        auto frame=renderer_.captureRgba();
-        for (std::size_t i=3;i<frame.rgba.size();i+=4)
-            frame.rgba[i]=255;
-        jsd::project::writePng({frame.width,frame.height,4,std::move(frame.rgba)},file);
-        screenshotToastTime_=2.4f;
-        std::clog<<"Apex Relay screenshot saved to "<<jsd::path_utf8(file)<<'\n';
-    } catch (const std::exception& error) {
-        std::cerr<<"Apex Relay screenshot failed: "<<error.what()<<'\n';
+    const auto capture=[this]{return renderer_.captureRgba();};
+    if (loadingScreen_) {
+        loadingScreen_->screenshots().submit(capture);
+    } else {
+        // Headless verification reads the PNG immediately after this call.
+        ScreenshotWriter writer(persistence_);
+        writer.submit(capture);
+        if (writer.finish()) screenshotToastTime_=2.4f;
     }
 }
 gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* timing,bool streamCity) {
+    const bool captureUi=input.screenshot && !input.lostFocus && !drivingView();
+    screenshotToastTime_=std::max(0.f,screenshotToastTime_-dt);
+    if (loadingScreen_ && loadingScreen_->screenshots().saved()) screenshotToastTime_=2.4f;
+    const auto confirmCapture=[&] {
+        // Never burn the previous confirmation into a new menu screenshot.
+        if (!captureUi && screenshotToastTime_>0.f)
+            ui_.screenshotToast(rf::clamp(screenshotToastTime_/.38f));
+    };
     const auto presentFrame=[&] {
         const auto began=timing?Clock::now():Clock::time_point{};
         platform_.present();
@@ -52,7 +41,9 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         renderer_.beginUi({.021f,.031f,.039f,1.f});
         const auto choice=screen_==Screen::CareerRoster?ui_.careerRoster(input.ui,focus_):
             ui_.careerProgress(career_,input.ui,focus_);
+        confirmCapture();
         renderer_.end();
+        if (captureUi) saveScreenshot();
         if (present) presentFrame();
         if (choice.row>=0) act(choice);
         return {};
@@ -61,7 +52,6 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         airTrafficTime_+=double(std::max(0.f,dt));
         race_->setAirTrafficClock(airTrafficTime_,airTrafficSeed_);
     }
-    screenshotToastTime_=std::max(0.f,screenshotToastTime_-dt);
     radioToastTime_=std::max(0.f,radioToastTime_-dt);
     if (screen_==Screen::Race && mapOpen_) {
         renderer_.beginUi({.014f,.024f,.045f,1.f});
@@ -81,7 +71,9 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
                 directions->select(cityLayout(),position,*target.waypoint);
         }
         if (menu_.showFps) ui_.fps(frameRate_.fps(),false);
+        confirmCapture();
         renderer_.end();
+        if (captureUi) saveScreenshot();
         if (present) presentFrame();
         if (target.fastTravel) fastTravelToEvent(*target.fastTravel);
         return {};
@@ -162,8 +154,6 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             fuelNoticeTime_>0.f?std::string_view(fuelNotice_):resetNotice_>0.f?
                 (waterReset_?"RETURNED TO STREET":race_->freeDrive()&&!menu_.careerMode?"CAR SERVICED":"CAR RESET"):
                 std::string_view{},directions,scene_.cityArt().mapBuildings,menu_.careerMode?&career_:nullptr,dt,eventBoard,step_.alpha());
-        if (screenshotToastTime_>0.f && drivingView())
-            ui_.screenshotToast(rf::clamp(screenshotToastTime_/.38f));
     }
     else if (screen_==Screen::Graphics) {
         renderer_.render();
@@ -209,6 +199,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             ui_.radioToast(radioToast_.station,radioToast_.track,rf::clamp(radioToastTime_/.38f),driving);
     }
     if (menu_.showFps) ui_.fps(frameRate_.fps(),screen_==Screen::Race);
+    confirmCapture();
     bool interpolated=false;
     if (present && screen_==Screen::Race && !input.lostFocus && platform_.window && menu_.vsync &&
         renderer_.settings().effective.frameInterpolation && dt<.050f) {
@@ -224,6 +215,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         }
     }
     if (!interpolated) renderer_.end();
+    if (captureUi) saveScreenshot();
     // Queue city uploads behind the finished image, before Present closes the command list.
     // Published scenery is only used by the next frame.
     if (streamCity && drivingView()) {
@@ -306,13 +298,18 @@ bool Game::frame(double seconds,const Input& input) try {
     updateMusic(input);
     platform_.dimensions();
     if (platform_.width>0 && platform_.height>0) {
-        if (benchmarkSuite_) renderBenchmarkPass();
-        else if (screen_==Screen::GraphicsTest) renderBenchmark();
+        const bool screenshot=input.screenshot && !input.lostFocus;
+        if (benchmarkSuite_) renderBenchmarkPass(screenshot);
+        else if (screen_==Screen::GraphicsTest) renderBenchmark(nullptr,screenshot);
         else {
             if (menu_.showFps) frameRate_.sample(seconds);
             const bool canStream=drivingView();
             const auto renderBegan=measure?Clock::now():Clock::time_point{};
-            render(dt,back || toggleMap || beforeTick!=screen_?Input{}:input,true,measure?&timing:nullptr,canStream);
+            if (back || toggleMap || beforeTick!=screen_) {
+                Input transition;
+                transition.screenshot=screenshot;
+                render(dt,transition,true,measure?&timing:nullptr,canStream);
+            } else render(dt,input,true,measure?&timing:nullptr,canStream);
             preloadMenuCity();
             if (canStream && drivingView()) {
                 if (measure) {
@@ -323,7 +320,7 @@ bool Game::frame(double seconds,const Input& input) try {
                     timing.renderMs=std::max(0.,Milliseconds(end-renderBegan).count()-timing.cityMs);
                     performanceTrace_->record(timing,renderer_.statistics(),race_->racers.front().vehicle.speed,menu_.vsync);
                 }
-                updateTemporalScale();
+                updateDrivingScale(seconds*1000.);
             }
         }
     } else {

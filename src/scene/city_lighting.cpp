@@ -2,10 +2,72 @@
 #include "geometry.hpp"
 #include "city_environment.hpp"
 #include "view_bounds.hpp"
+#include "street_lighting.hpp"
 
 namespace relay {
 
 using namespace scene_detail;
+
+namespace {
+
+// Estimate the low-frequency light returned by the surrounding street. Use
+// world position rather than the camera frustum so looking back cannot change
+// the tint. Individual sources and their specular lobes stay in the light grid.
+Color districtBounce(const WorldArt& world,const Race* race,V3 position,Color unlit,float power) {
+    constexpr float reach=94.f;
+    float total=0.f;
+    V3 energy{};
+    world.lampVisibility.query([&](const rf::VisibilityBounds& bounds) {
+        return lightBoundsDistanceSquared(position,bounds)<reach*reach;
+    },[&](unsigned index,const rf::VisibilityBounds&) {
+        const auto id=world.streetLights[index];
+        const auto& lamp=world.lights[id];
+        const float horizontal=lightDistanceSquared(position,lamp.position);
+        if (horizontal>=reach*reach) return;
+        const float height=lamp.position.y-position.y;
+        if (height<=0.f || height>=19.f) return;
+        if (race && id<world.roadsideLightOwners.size()) {
+            const auto* prop=race->roadsideProp(world.roadsideLightOwners[id]);
+            if (prop && prop->broken) return;
+        }
+        const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
+        const float attenuation=1.f-horizontal/(reach*reach);
+        const float level=smooth(0.f,3.8f,height)*(1.f-smooth(10.f,19.f,height));
+        const float weight=attenuation*attenuation*overlap*level*std::clamp(lamp.intensity/930.f,0.f,1.8f);
+        total+=weight;
+        energy+=V3{lamp.color.r,lamp.color.g,lamp.color.b}*weight;
+    });
+    if (total<=.0001f) return unlit;
+    // The photometric lamp colors have unit luminance. Saturate the gain in
+    // dense intersections rather than brightening each overlapping pool.
+    const V3 tint=energy*(.104f/total);
+    return blend(unlit,{tint.x,tint.y,tint.z,1.f},power*total/(total+3.4f));
+}
+
+// Pick up the penumbra at each side of the overhead span. A positive hit
+// underneath the deck must never count when the car is driving on top.
+float deckCover(const Highway& road,const HighwayContact& span,float receiverHeight) {
+    const auto& section=road.sections()[span.section];
+    const auto station=section.at(span.distance);
+    const float side=span.offset>=0.f?1.f:-1.f;
+    const float clearance=side*(section.edge(station,side)-span.offset);
+    const float gap=span.height-receiverHeight;
+    return smooth(1.7f,4.f,gap)*(1.f-smooth(13.f,34.f,gap))*smooth(0.f,2.4f,clearance);
+}
+
+// Project to the estimated deck plane, then correct for the elevation at
+// that crossing. A ramp or second flyover can occupy a different height.
+float solarCover(const Highway& road,V3 eye,V3 sunSlope,float gap) {
+    const auto point=eye+sunSlope*gap;
+    const auto blocker=road.contact({point.x,eye.y+34.f,point.z},0.f);
+    if (!blocker) return 0.f;
+    const auto projected=eye+sunSlope*(blocker->height-eye.y);
+    const auto hit=road.contact(projected+V3{0,1.75f,0},0.f);
+    if (!hit || hit->section!=blocker->section) return 0.f;
+    return deckCover(road,*hit,eye.y);
+}
+
+} // namespace
 
 float Scene::cityCameraSurface(V3 position) const {
     const auto& layout=cityLayout();
@@ -32,8 +94,11 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
         buildingViewDistance(std::max(cityMinimumViewDistance,graphics.viewDistance),options_.materialDetail>=3)});
     const ViewBounds view(camera,aspect_);
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
+    // Use the requested lighting tier, independent of backend feature
+    // reductions and of the player's cloud, post-processing and fog switches.
+    const bool refined=options_.renderer.illuminationQuality==gfx::Quality::Ultra && options_.materialDetail>=3u;
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
-        options_.clouds,options_.haze);
+        options_.clouds,options_.haze,refined);
     const auto& layout=cityLayout();
     const float urban=layout.urbanDensity(car);
     const V3 toCentre{680.f-camera.position.x,0.f,480.f-camera.position.z};
@@ -51,24 +116,48 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,urban)*
         rf::mix(1.f,.62f,weather.wetness);
     environment.groundColor=blend(environment.groundColor,{.110f,.077f,.057f,1.f},pavementBounce);
+    if (refined && light.streetLamps>0.f) {
+        const auto strength=light.streetLamps*rf::mix(.79f,.42f,weather.wetness);
+        environment.groundColor=districtBounce(world,race,car,environment.groundColor,strength);
+    }
     const float port=1.f-smooth(24.f,128.f,layout.waterDistance(car.x,car.z));
     environment.groundColor=blend(environment.groundColor,{.024f,.055f,.066f,1.f},night*port*.56f);
     environment.horizonGlow=blend(environment.horizonGlow,{.013f,.058f,.067f,1.f},port*night*.74f);
+    if (graphics.textureQuality==gfx::TextureQuality::Lowest &&
+        graphics.globalIllumination==gfx::GlobalIllumination::Off) {
+        // Indirect sky and pavement bounce without probes or a second pass.
+        // Leave the sky background, sunlight, lamp emission and UI unchanged.
+        environment.groundColor=blend(environment.groundColor,environment.skyColor,.21f);
+        environment.ambientIntensity*=rf::mix(1.12f,1.56f,night);
+    }
     // Average the aperture around the windscreen, including the direction of
     // travel. Only metering changes here. Geometry retains its local lighting.
     if (graphics.autoExposure) {
         const auto axis=V3{camera.direction.x,0.f,camera.direction.z};
         const auto right=V3{axis.z,0.f,-axis.x};
         float cover=0.f;
+        const float direct=refined?smooth(.14f,.38f,environment.sunDirection.y)*
+            smooth(.06f,1.6f,environment.sunIntensity):0.f;
+        const auto sunSlope=environment.sunDirection/std::max(.14f,environment.sunDirection.y);
         for (int j=-1;j<=1;++j) for (int i=-1;i<=1;++i) {
             const auto eye=car+axis*(3.25f+float(j)*6.f)+right*(float(i)*3.2f);
             const auto span=layout.highway().contact(eye+V3{0,34.f,0},0.f);
+            if (refined) {
+                // At a low solar angle only meter the stable sky aperture.
+                const auto& highway=layout.highway();
+                const float sky=span?deckCover(highway,*span,eye.y):0.f;
+                const float gap=span && span->height>eye.y+2.f?span->height-eye.y:8.f;
+                const float shaded=direct>0.f?solarCover(highway,eye,sunSlope,gap):0.f;
+                const float weight=(i==0?.50f:.25f)*(j==0?.50f:.25f);
+                cover+=weight*rf::mix(sky,shaded,.42f*direct);
+                continue;
+            }
             if (!span) continue;
             const float gap=span->height-eye.y;
             cover+=smooth(1.7f,4.f,gap)*(1.f-smooth(13.f,34.f,gap))*
                 (i==0?.50f:.25f)*(j==0?.50f:.25f);
         }
-        environment.exposureKey*=1.f+rf::mix(.13f,.069f,night)*cover;
+        environment.exposureKey*=1.f+(refined?rf::mix(.185f,.095f,night):rf::mix(.13f,.069f,night))*cover;
     }
     const auto& caps=renderer_.capabilities();
     const bool capturesReflectionViews=!caps.nativeDirect3D12 && !caps.nativeDirect3D11;

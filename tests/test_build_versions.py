@@ -35,7 +35,8 @@ class BuildVersions(unittest.TestCase):
                 output = Path(temp) / "Build"
                 options = SimpleNamespace(engine=ENGINE, configuration=mode, jobs=1, cmake=None,
                                           generator=None, toolset=None, check=True, sign=False, dxc=None,
-                                          agility_sdk=None, build_tests=True)
+                                          agility_sdk=None, build_tests=True, dlss_sdk=None,
+                                          dlss_project_id=None, no_dlss=False)
                 with patch.dict(os.environ, {"RACE_BUILD_DIR": str(output), "CMAKE": ""}), \
                      patch.object(windows, "detect_direct3d", return_value=12), \
                      patch.object(jsd, "select_toolchain", return_value=("cmake", jsd.GENERATORS[17], None)), \
@@ -154,6 +155,32 @@ class BuildVersions(unittest.TestCase):
                 windows.launch(root, ["--dx11", "--debug", "--gpu-info"], release)
                 execute.assert_called_with([str(fallback), "--gpu-info"])
                 probe.assert_called_once_with([str(fallback), "--version"], check=True, capture_output=True, text=True)
+
+    def test_windows_optional_dlss_sdk(self):
+        opts = SimpleNamespace(dlss_sdk=None, dlss_project_id=None, no_dlss=False)
+        with patch.dict(os.environ, {}, clear=True), tempfile.TemporaryDirectory(prefix="NGX SDK ") as temp:
+            self.assertEqual(windows.dlss_arguments(opts, False), [])
+            opts.dlss_sdk = Path(temp)
+            self.assertEqual(windows.build_api(opts), 12)
+            with self.assertRaises(RuntimeError):
+                windows.dlss_arguments(opts, False)
+            for bad in ("not-a-guid", "00000000-0000-0000-0000-000000000000"):
+                opts.dlss_project_id = bad
+                with self.assertRaises(RuntimeError):
+                    windows.dlss_arguments(opts, False)
+            import uuid
+            opts.dlss_project_id = str(uuid.uuid4())
+            expected = [f"-DJSD_DLSS_ROOT:PATH={Path(temp).resolve()}",
+                        f"-DJSD_DLSS_PROJECT_ID:STRING={opts.dlss_project_id}"]
+            self.assertEqual(windows.dlss_arguments(opts, False), expected)
+            with self.assertRaises(RuntimeError):
+                windows.dlss_arguments(opts, True)
+            os.environ.update(JSD_DLSS_ROOT=temp, JSD_DLSS_PROJECT_ID=opts.dlss_project_id)
+            opts.dlss_sdk = opts.dlss_project_id = None
+            self.assertEqual(windows.dlss_arguments(opts, False), expected)
+            opts.no_dlss = True
+            self.assertEqual(windows.dlss_arguments(opts, False),
+                             ["-DJSD_DLSS_ROOT:PATH=", "-DJSD_DLSS_PROJECT_ID:STRING="])
 
     def test_windows_build_selects_detected_renderer_and_allows_overrides(self):
         for detected in (11, 12, None):

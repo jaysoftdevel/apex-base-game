@@ -108,7 +108,8 @@ void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headl
     drive.setWeather(weather);
     drive.carLights=headlights;
     const auto update=[&](std::string_view phase,float completion) {
-        if (pollLoadEvents(platform_,bool(loadingScreen_))) throw LoadingAborted{};
+        // A visible loading screen handles F12 and cancellation in one event
+        // pass. Poll separately only while no progress overlay is displayed.
         if (loadingScreen_ && (visible || Clock::now()-started>=std::chrono::milliseconds(90))) {
             if (!visible) {
                 loadingScreen_->beginCancelable(phase);
@@ -116,7 +117,7 @@ void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headl
             }
             loadingScreen_->update(phase,.88f+.12f*completion);
             if (loadingScreen_->skipRequested()) throw LoadingAborted{};
-        }
+        } else if (pollLoadEvents(platform_,bool(loadingScreen_))) throw LoadingAborted{};
         scene_.setViewport(platform_.width,platform_.height);
     };
     if (character && drive.freeDrive()) {

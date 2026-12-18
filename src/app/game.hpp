@@ -22,6 +22,7 @@ class PerformanceTrace;
 class LoadingScreen;
 class CityPreload;
 struct FramePhases;
+enum class RouteProfile { Standard, Minimal, Max, Raster, Rtx };
 
 class Game {
 public:
@@ -41,13 +42,15 @@ public:
     void captureBenchmark(const std::filesystem::path& out);
     void captureBenchmarkSuite(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
-    void captureRouteProfile(const std::filesystem::path& out);
-    void captureNightReference(const std::filesystem::path& out,bool daylight);
+    void captureRouteProfile(const std::filesystem::path& out,RouteProfile mode);
+    void captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture);
     void captureWorkshop(const std::filesystem::path& out);
     void captureCar(const std::filesystem::path& out, CarClass model);
     void captureFleet(const std::filesystem::path& out);
     void captureCareer(const std::filesystem::path& out);
     void verifySession();
+    static const HighwayGuideSign* verifyMotorwaySigns(const CityLayout&,const WorldArt&);
+    static void verifyAdvanceSigns(const CityLayout&,const WorldArt&);
     void verifyCityUpdate(const std::filesystem::path&);
 private:
     void show(Screen next);
@@ -71,13 +74,13 @@ private:
     void beginBenchmark();
     void startBenchmark();
     void prepareBenchmarkLevel();
-    void renderBenchmark(std::ostream* trace=nullptr);
+    void renderBenchmark(std::ostream* trace=nullptr,bool screenshot=false);
     void endBenchmark(bool cancelled);
     void restoreBenchmark(Screen);
     void startBenchmarkSuite(const std::filesystem::path& out={});
     void prepareBenchmarkPass();
-    bool renderBenchmarkPass();
-    void presentBenchmark(float progress,const BenchmarkReadout&,unsigned frames);
+    bool renderBenchmarkPass(bool screenshot=false);
+    void presentBenchmark(float progress,const BenchmarkReadout&,unsigned frames,bool screenshot);
     bool finishBenchmarkSuite(std::string_view outcome,bool completed);
     void startRace(Venue,CarClass,Tune,bool tournament,bool freeDrive=false,bool worldEvent=false,
         std::optional<RaceRules> rules=std::nullopt);
@@ -121,7 +124,7 @@ private:
     void tickResults(float dt);
     void tick(float dt,const Input&);
     gfx::Camera render(float dt,const Input&,bool present=true,FramePhases* timing=nullptr,bool streamCity=false);
-    void updateTemporalScale();
+    void updateDrivingScale(double frameMs);
     void saveScreenshot();
     bool workshopRadio() const {
         return screen_==Screen::Garage || screen_==Screen::Tuning ||
@@ -154,8 +157,9 @@ private:
     bool loadingDistrictVisible_{};
     V3 preloadOrigin_{};
     bool preloadUnavailable_{};
+    MinimalFrameBudget minimalBudget_;
     TemporalScaleBudget temporalScale_;
-    bool interactiveTuning_{},adaptiveTemporalScale_{};
+    bool interactiveTuning_{},adaptiveTemporalScale_{},adaptiveMinimal_{};
     std::array<Tune,carCount> garageTuning_{};
     std::array<WorkshopProgress,carCount> workshop_{};
     std::array<BodyProgress,carCount> body_{};

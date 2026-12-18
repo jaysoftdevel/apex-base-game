@@ -193,7 +193,8 @@ def build_api(options):
     if getattr(options, "dx11", False):
         return 11
     if (getattr(options, "dx12", False) or getattr(options, "dxc", None)
-            or getattr(options, "agility_sdk", None)):
+            or getattr(options, "agility_sdk", None) or getattr(options, "dlss_sdk", None)
+            or getattr(options, "no_dlss", False) or getattr(options, "dlss_project_id", None)):
         return 12
     if detected := detect_direct3d():
         return detected
@@ -201,6 +202,26 @@ def build_api(options):
     # adapter. The launch path still requires a supported hardware device.
     print("No eligible Direct3D device detected. Building Direct3D 12 for deployment.", flush=True)
     return 12
+
+
+def dlss_arguments(options, dx11):
+    explicit = options.dlss_sdk or options.dlss_project_id or options.no_dlss
+    if dx11:
+        require(not explicit, "DLSS build options require --dx12.")
+        return []
+    if options.no_dlss:
+        require(not options.dlss_project_id, "Omit --dlss-project-id with --no-dlss.")
+        return ["-DJSD_DLSS_ROOT:PATH=", "-DJSD_DLSS_PROJECT_ID:STRING="]
+    sdk = options.dlss_sdk or os.environ.get("JSD_DLSS_ROOT")
+    guid = options.dlss_project_id or os.environ.get("JSD_DLSS_PROJECT_ID")
+    if not sdk and not guid:
+        return []  # Preserve an explicitly configured CMake cache.
+    require(sdk and guid, "Set both --dlss-sdk and --dlss-project-id, or use --no-dlss.")
+    sdk = Path(sdk).resolve()
+    require(sdk.is_dir(), f"Missing NVIDIA DLSS SDK directory at {sdk}")
+    require(re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", guid)
+            and guid.replace("-", "") != "0"*32, "Supply the application's NGX project GUID.")
+    return [f"-DJSD_DLSS_ROOT:PATH={sdk}", f"-DJSD_DLSS_PROJECT_ID:STRING={guid}"]
 
 
 def build(root, options, release):
@@ -252,6 +273,7 @@ def build(root, options, release):
         require(Path(instance).resolve() == Path(cached_instance).resolve(),
                 f"Build directory uses another Visual Studio installation: {directory}")
     graphics_options = [f"-DJSD_NATIVE_D3D11={'ON' if dx11 else 'OFF'}"]
+    graphics_options.extend(dlss_arguments(options, dx11))
     if options.build_tests:
         graphics_options.append("-DJSD_BUILD_TESTS=ON")
     if options.dxc:
@@ -466,6 +488,10 @@ def main(arguments):
         parser.add_argument("--toolset", help="select an installed Visual Studio toolset, such as version=14.51")
         parser.add_argument("--build-tests", action="store_true", help="also compile test executables")
         parser.add_argument("--dxc", type=Path, help="override the DirectX Shader Compiler executable")
+        dlss = parser.add_mutually_exclusive_group()
+        dlss.add_argument("--dlss-sdk", type=Path, help="path to the optional official NVIDIA DLSS SDK")
+        dlss.add_argument("--no-dlss", action="store_true", help="clear a cached NGX configuration")
+        parser.add_argument("--dlss-project-id", help="application-specific NVIDIA NGX project GUID")
         parser.add_argument("--agility-sdk", type=Path, help="path to the extracted Direct3D 12 Agility SDK package")
     if task == "test":
         parser.add_argument("--matrix", action="store_true", help="test Release and Debug, including the version and renderer")

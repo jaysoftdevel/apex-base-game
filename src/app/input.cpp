@@ -246,7 +246,7 @@ Input Controls::poll(bool allowOrbit,bool driving,bool mapOpen) {
                 else if (!command && !mapOpen) input.radioToggle=!input.radioToggle;
                 break;
             case sdl::keyF3: input.fps=true; break;
-            case vl::sdl::key::f12: input.screenshot=driving && !mapOpen; break;
+            case vl::sdl::key::f12: input.screenshot=true; break;
             case vl::sdl::key::r: input.recover=true; break;
             case vl::sdl::key::tab: input.ui.tab=shifted?-1:1; break;
             case vl::sdl::key::q: input.shift=-1; break;
