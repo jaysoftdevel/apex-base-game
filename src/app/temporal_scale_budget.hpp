@@ -55,7 +55,7 @@ private:
 };
 
 // Limit the 3D viewport only. The output chain and the HUD stay native.
-enum class FrameTarget { Default, P1440_60, P2160_60 };
+enum class FrameTarget { Default, P1440_60, P2160_60, Native };
 class SixtyHzBudget {
 public:
     float reset(int width,int height,FrameTarget target) noexcept {

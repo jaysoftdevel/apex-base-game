@@ -5,12 +5,21 @@
 
 namespace relay::scene_detail {
 
-// Ambient fallback for presets without ambient occlusion. Keep the tread
-// patch inside its physical footprint. Direct light uses the vehicle caster.
+// Screen AO cannot infer the underside behind an opaque car, and its
+// diffuse term cannot block a lamp reflected across that hidden area.
+// Shade the interior only. Directional shadows still use the closed caster.
+inline float underbodyOcclusion(bool ambient,bool casts,float night,float wetness) {
+    const float dry=casts?rf::mix(ambient?.28f:.41f,ambient?.61f:.75f,night):.78f;
+    return rf::mix(dry,.965f,smooth(.10f,.82f,wetness));
+}
+
 template<class Submit>
 void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,4>& wheels,
                      const Damage& damage,gfx::MeshId mesh,uint64_t serial,float visibility,
-                     float floorFallback,Submit&& submitPatch) {
+                     float floorOpacity,Submit&& submitPatch,float treadVisibility=1.f) {
+    // City paint sits 44 mm above the collision plane. Keep this receiver
+    // just above the paint so a crossing cannot cut a slit into the mask.
+    constexpr float surfaceLift=.048f;
     const auto patch=[&](unsigned slot,V3 origin,V3 x,V3 y,V3 z,float opacity) {
         if (visibility*opacity<.004f) return;
         gfx::Draw draw;
@@ -18,10 +27,11 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
         draw.objectId=serial+slot;
         draw.modelMatrix=Mat4{{x.x,x.y,x.z,0, y.x,y.y,y.z,0, z.x,z.y,z.z,0, origin.x,origin.y,origin.z,1}};
         draw.captureInReflections=draw.captureInProbes=false;
+        draw.contactOcclusion=true;
         auto& shade=draw.material;
         shade.albedo={0,0,0,visibility*opacity};
         shade.alphaMode=gfx::AlphaMode::Blend;
-        // Suppress both diffuse and dielectric highlights in direct light.
+        // Keep a black fallback for custom scene shaders.
         shade.metallic=shade.roughness=1.f;
         shade.indirectSpecular=0.f;
         shade.castShadow=shade.castLocalShadow=shade.receiveShadow=false;
@@ -61,13 +71,13 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
         // Half of the chord cut by a tyre compressed against the road.
         const float sag=std::clamp(w.deflection,0.f,radius*.15f);
         const float halfLength=std::sqrt(sag*(2.f*radius-sag))+.054f;
-        patch(j,contact+w.normal*.023f,side*(car.tread(j<2)*.50f+.022f),w.normal,
-            dir*halfLength,.44f*weight);
+        patch(j,contact+w.normal*surfaceLift,side*(car.tread(j<2)*.50f+.022f),w.normal,
+            dir*halfLength,.87f*weight*treadVisibility);
     }
 
     // One unloaded corner may not switch the whole floor on and off.
     // Always project the chassis center, even if the contact set changes.
-    if (floorFallback<=0.f || support<=2.f) return;
+    if (floorOpacity<=0.f || support<=2.f) return;
     const auto y=rf::normalized(normal);
     const auto side=rf::normalized(rf::cross(y,forward));
     if (rf::length(side)<.89f) return;
@@ -79,7 +89,7 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
     // Reject a plane that could bridge a kerb, or float below a jumping car.
     const float confidence=smooth(2.f,3.f,support)*(1.f-smooth(.018f,.064f,deviation))*
         (1.f-smooth(.050f,.17f,height-car.ride));
-    patch(4,center-y*(height-.020f),side*(car.width*.50f),y,dir*(car.length*.50f),.49f*confidence*floorFallback);
+    patch(4,center-y*(height-surfaceLift),side*(car.width*.50f),y,dir*(car.length*.50f),confidence*floorOpacity);
 }
 
 } // namespace relay::scene_detail

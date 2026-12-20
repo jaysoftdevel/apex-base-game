@@ -56,6 +56,7 @@ public:
     static unsigned occupantsFor(CarClass model,unsigned seed);
     static float cruiseFactor(unsigned driver);
     static void prepareNetwork();
+    void clear(jsd::PhysicsWorld&);
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt);
     void finishTick(jsd::PhysicsWorld&);
     std::span<const TrafficCar> cars() const { return cars_; }
@@ -68,6 +69,7 @@ private:
     bool recoverLane(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player);
     std::vector<TrafficCar> cars_;
     unsigned spawnSerial_{};
+    bool initialPopulation_=true;
     float spawnTime_{},planTime_{};
     float tailVisibilityReach_=309.f;
 };

@@ -728,6 +728,19 @@ bool AmbientTraffic::recoverLane(jsd::PhysicsWorld& world,TrafficCar& car,const 
     return false;
 }
 
+void AmbientTraffic::clear(jsd::PhysicsWorld& world) {
+    // Remove colliders before dropping their owners and queued horns. Retain
+    // capacity and the identity counter so resumed traffic cannot inherit
+    // previous motion vectors, tire trails or sound sources.
+    while (!cars_.empty()) {
+        world.remove(cars_.back().vehicle.body);
+        cars_.pop_back();
+    }
+    spawnTime_=planTime_=0.f;
+    initialPopulation_=true;
+    tailVisibilityReach_=309.f;
+}
+
 void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrain,const Vehicle& player,
                            const WeatherFrame& weather,float dt) {
     if (dt<=0.f) return;
@@ -736,8 +749,11 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
     const V3 observer=player.state.position;
     spawnTime_-=dt;
     if (spawnTime_<=0.f) {
-        const bool initial=spawnSerial_==0;
-        if (initial) cars_.reserve(maxCars);
+        const bool initial=initialPopulation_;
+        if (initial) {
+            cars_.reserve(maxCars);
+            initialPopulation_=false;
+        }
         const auto highway=city.highway().contact(observer,.35f);
         const bool onHighway=highway && observer.y-highway->height<2.1f;
         const float localReach=onHighway?320.f:257.f;

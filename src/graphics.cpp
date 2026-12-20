@@ -346,7 +346,10 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     s.subsurfaceScattering=max?Q::Ultra:Q::Medium;
     s.denoiser=max?gfx::Denoiser::ATrous:gfx::Denoiser::Basic;
     s.screenSpaceRefraction=true;
-    s.frameInterpolation=s.orderIndependentTransparency=s.visibilityBuffer=max;
+    s.frameInterpolation=s.orderIndependentTransparency=max;
+    // The driving view never reads object IDs. Leave the optional picking
+    // target available to tools and explicitly enabled Custom profiles.
+    s.visibilityBuffer=false;
     s.gpuDrivenRendering=s.meshletCulling=s.bindlessTextures=max;
     s.reservoirLighting=s.pagedShadows=s.worldRayShadows=s.worldRayReflections=max;
     s.multiBounceIllumination=s.worldIllumination=max;

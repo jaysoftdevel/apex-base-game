@@ -16,7 +16,9 @@ struct WetSurfaceFilm {
         const float moisture=rf::clamp(wetness);
         impacts=smooth(.015f,.88f,rain);
         damp=smooth(.012f,.63f,moisture);
-        const float sheet=moisture+.50f*moisture*(1.f-moisture)*impacts;
+        // Drop impacts roughen the reflection but cannot drain the water
+        // sheet. Let a thin film spread between the deeper puddles.
+        const float sheet=moisture+.25f*moisture*(1.f-moisture);
         asphalt=smooth(.09f,.86f,sheet);
         paving=smooth(.035f,.84f,sheet);
         pools=smooth(.14f,.74f,moisture);
@@ -53,12 +55,14 @@ struct WetSurfaceFilm {
         if (detailed && street!=StreetReflections::Off) {
             // Preserve aggregate relief between puddles. The shader smooths only
             // the water normal, so the stone under a pool still scatters light.
-            material.normalScale*=1.f-asphalt*(.04f+.40f*footprint);
-            material.detail.relief*=1.f-.12f*asphalt;
-            material.detail.roughness*=1.f-.18f*asphalt;
-            material.wetness=std::min(.99f,material.wetness*(.81f+.15f*asphalt));
+            material.normalScale*=1.f-asphalt*(.10f+.36f*footprint);
+            material.detail.relief*=1.f-.17f*asphalt;
+            material.detail.roughness*=1.f-.20f*asphalt;
+            // A slowly drying sheet still reflects the sky between the deeper
+            // ruts. Only drop impacts cease when precipitation stops.
+            material.wetness=std::min(.99f,material.wetness*(.86f+.10f*asphalt));
             material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
-                .156f+.076f*impacts+.137f*footprint,.72f*asphalt);
+                .145f+.058f*impacts+.109f*footprint,.79f*asphalt);
             // Calm water resolves long neon streaks. Raindrops and distance
             // widen the highlight while retaining its integrated energy.
             material.indirectSpecular=rf::mix(material.indirectSpecular,1.f,

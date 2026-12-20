@@ -72,7 +72,7 @@ Color districtBounce(const WorldArt& world,const Race* race,V3 position,Color un
     if (total<=.0001f || power<=0.f) return unlit;
     // The photometric lamp colors have unit luminance. Saturate the gain in
     // dense intersections rather than brightening each overlapping pool.
-    const V3 tint=energy*(.104f/total);
+    const V3 tint=energy*(.094f/total);
     return blend(unlit,{tint.x,tint.y,tint.z,1.f},power*total/(total+3.4f));
 }
 
@@ -137,10 +137,14 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     // existing hemisphere term. Wet pavement absorbs more diffuse fill.
     const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,urban)*
         rf::mix(1.f,.62f,weather.wetness);
-    environment.groundColor=blend(environment.groundColor,{.110f,.077f,.057f,1.f},pavementBounce);
+    // On wet asphalt the cool return from sky and windows remains
+    // discernible between the warm pools of direct roadway light.
+    const auto diffuseStreet=blend({.103f,.080f,.066f,1.f},{.048f,.072f,.096f,1.f},
+        night*weather.wetness);
+    environment.groundColor=blend(environment.groundColor,diffuseStreet,pavementBounce);
     float lampEnergy=0.f;
     if ((refined || night>0.f) && light.streetLamps>0.f) {
-        const auto strength=light.streetLamps*rf::mix(.79f,.42f,weather.wetness);
+        const auto strength=light.streetLamps*rf::mix(.79f,.52f,weather.wetness);
         environment.groundColor=districtBounce(world,race,car,environment.groundColor,refined?strength:0.f,lampEnergy);
     }
     const float port=1.f-smooth(24.f,128.f,layout.waterDistance(car.x,car.z));
@@ -207,7 +211,7 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     const float cameraExposure=rf::mix(1.f,.24f,smooth(0.f,.85f,inspect));
     const float boostExposure=1.f-.35f*rf::clamp(speedEffects.radialBlur);
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
-        speedExposure*cameraExposure*boostExposure:0.f;
+        speedExposure*cameraExposure*boostExposure*(1.f+.64f*speedEffects.travel):0.f;
     renderer_.begin(camera,environment);
     primeCityView(view);
     drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);

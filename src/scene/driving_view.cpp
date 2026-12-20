@@ -1,6 +1,7 @@
 #include "scene.hpp"
 #include "career_profile.hpp"
 #include "view_bounds.hpp"
+#include "driving_optics.hpp"
 #include "minimal_rain.hpp"
 #include "street_ink.hpp"
 #include "draw_helpers.hpp"
@@ -90,11 +91,15 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float speed=player.speed;
     followSpeed_=cut_?speed:rf::mix(followSpeed_,speed,rf::dampingWeight(6.f,dt));
     const float stretch=rf::clamp(followSpeed_/62.f);
-    // Retain the normal chase scale around 110 km/h. Only high speed and
-    // positive acceleration add distance. Obstruction testing runs after both.
+    // Blend out the extra chase pullback as the speed lens closes.
+    // Obstruction testing still runs on the resulting camera position.
     const float velocityPull=chase?smooth(34.f,74.f,followSpeed_)*(1.f-inspect):0.f;
     const float launch=chase?std::clamp((planarSpeed-followSpeed_)*.061f,0.f,.22f)*(1.f-inspect):0.f;
-    const float followDistance=(close?4.63f:far?9.35f:5.88f)+stretch*(far?1.62f:1.27f)+.67f*velocityPull+launch;
+    const auto& graphics=renderer_.settings().effective;
+    const bool speedBlur=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f;
+    const float travelBlur=shutterTravel(followSpeed_,graphics.motionBlurStrength,inspect,
+        !filmCamera && !frontView && !race.finished() && speedBlur && !preloadView && !cabinOrbit);
+    const float followDistance=(close?4.63f:far?9.35f:5.88f)+stretch*(far?1.62f:1.27f)+.67f*velocityPull*(1.f-travelBlur)+launch;
     const float followHeight=(close?1.27f:far?2.82f:1.62f)+stretch*.30f+.16f*velocityPull;
     const V3 bumperAnchor=car+up*(std::clamp(spec.height*.31f,.34f,.53f)-spec.ride);
     V3 desired=car+follow*(frontView?followDistance:-followDistance)+V3{0,followHeight,0};
@@ -163,7 +168,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float viewFov=bumper?8.f:hood?7.f:far?3.f:close?-2.f:0.f;
     const float lensFov=cockpit?std::clamp(options_.fieldOfView+2.f,53.f,68.f):
         options_.fieldOfView+rf::mix(viewFov+stretch*(hood || bumper?9.f:13.f),-5.f,inspect);
-    const float ordinaryFov=lensFov+(boostCamera?boostView_*(cockpit?3.4f:mountedView?6.6f:9.f):0.f);
+    const float ordinaryFov=travelFov(lensFov,travelBlur,mountedView)+(boostCamera?boostView_*(cockpit?3.4f:mountedView?6.6f:9.f):0.f);
     const float fov=ordinaryFov+(boostCamera?
         (mountedView || cabinView?6.6f:9.2f)*nitrousView_+1.85f*onset:0.f);
     const bool boostChase=boostCamera && !mountedView && !cabinView && nitrousView_>.001f;
@@ -207,7 +212,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     eye.y=std::max(eye.y,cityCameraSurface(eye)+(mountedView?.12f:.38f));
     const float nearPlane=cockpit?.034f:bumperOnly?.048f:hoodOnly?.065f:.12f;
     auto direction=rf::normalized(cameraTarget_-eye);
-    if (boostChase) {
+    if (boostChase || (chase && travelBlur>.001f)) {
         // The obstruction sweep can bring the camera close to the car. Reserve
         // a margin below both rear corners using the final lens position.
         const auto upCamera=rf::normalized(rf::cross(direction,rf::cross(V3{0,1,0},direction)));
@@ -263,12 +268,15 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float streaks=rf::clamp(nitrousView_*1.14f+nitrousLag_*.10f+.37f*onset);
     const float deformation=std::clamp((nitrousView_-nitrousLag_)*1.85f+.14f*nitrousView_,-1.f,1.f);
     gfx::SpeedEffects speedEffects;
-    const bool speedBlur=renderer_.settings().effective.motionBlur!=gfx::Quality::Off &&
-        renderer_.settings().effective.motionBlurStrength>0.f;
-    const float peripheral=speedBlur?.19f*velocityPull:0.f;
-    if ((boostCamera && (nitrousView_>.001f || streaks>.001f)) || peripheral>.001f) {
-        speedEffects={speedBlur?rf::clamp(peripheral+nitrousView_*.91f+.25f*onset):0.f,
-            speedBlur?streaks:0.f,deformation,nitrousPhase_,nitrousView_*.46f+.10f*velocityPull};
+    // Normal travel uses the existing vector shutter only. Reserve the
+    // second radial filter and animated streaks for actual nitrous boosts.
+    const bool boosting=boostCamera && (nitrousView_>.001f || streaks>.001f);
+    if (boosting || travelBlur>.001f) {
+        if (boosting) {
+            speedEffects={speedBlur?rf::clamp(nitrousView_*.91f+.25f*onset):0.f,
+                speedBlur?streaks:0.f,deformation,nitrousPhase_,nitrousView_*.46f+.10f*velocityPull};
+        }
+        speedEffects.travel=travelBlur;
         if (cockpit) speedEffects.subject={.50f,.045f,.64f,.34f};
         else if (hoodOnly) speedEffects.subject={.50f,.021f,.43f,.27f};
         else if (!bumperOnly) speedEffects.subject=vehicleScreenBounds(viewBounds,body,spec,camera.nearPlane);
@@ -406,7 +414,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
             smooth(.06f,.88f,vehicle.brake),npcHeadlights,visibility};
         addNpcRearGlow(rear,viewBounds,pixelsAtOneMetre,tailNight,weather.fog,reach);
-        if (lighting.rearRoadFilm<=0.f || distance>=reflectionReach) return;
+        if (distance>=reflectionReach) return;
+        if (lighting.rearRoadFilm<=0.f && (options_.geometry<3u || options_.localLights<3u ||
+            (rear.running<=0.f && rear.brake<=0.f))) return;
         const auto area=rf::transformPoint(pose,{0.f,-.62f,-6.5f});
         if (!viewBounds.sees(area,{5.5f,3.8f,12.f},reflectionReach+12.f)) return;
         auto farthest=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
@@ -422,14 +432,18 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         return rf::mix(vehicle.bodyWetness,1.f,beads);
     };
     const auto& shadowSettings=renderer_.settings().effective;
+    const float underbody=underbodyOcclusion(shadowSettings.ambientOcclusion!=gfx::Quality::Off,
+        shadowSettings.shadows!=gfx::Quality::Off,tailNight,weather.wetness);
     const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,const std::array<Wheel,4>& wheels,
                                  float distance,uint64_t serial) {
-        const float reach=options_.geometry>=2u?55.f:24.f;
-        if (distance>reach || preloadView || shadowSettings.ambientOcclusion!=gfx::Quality::Off) return;
+        const float reach=options_.geometry>=2u?38.f:24.f;
+        if (distance>=reach || preloadView) return;
         const float visibility=1.f-smooth(.62f*reach,reach,distance);
-        vehicleContacts(vehicle.spec(),pose,wheels,vehicle.damage,tyreShade_,serial,visibility,
-            shadowSettings.shadows==gfx::Quality::Off?1.f:tailNight,
-            [&](const gfx::Draw& draw) { renderer_.submit(draw); });
+        // Retire individual tread patches before their projected height
+        // falls under one pixel. The larger underbody can still read well.
+        const float tread=1.f-smooth(11.f,19.f,distance);
+        vehicleContacts(vehicle.spec(),pose,wheels,vehicle.damage,tyreShade_,serial,visibility,underbody,
+            [&](const gfx::Draw& draw) { renderer_.submit(draw); },tread);
     };
     const auto exhaustSample=vfx.takeExhaustSample();
     const auto visibleHeadlightSpill=[&](V3 center,const Mat4& pose,float distance) {

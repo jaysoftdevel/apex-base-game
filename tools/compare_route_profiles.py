@@ -12,6 +12,7 @@ import sys
 
 SCENARIOS = tuple(f"{route}-{weather}" for route in ("motorway", "city")
                   for weather in ("day-dry", "night-dry", "night-wet"))
+MAX30_SCENARIOS = SCENARIOS + ("beltway-day-wet",)
 METRICS = (
     ("Throughput", "frame_interval_ms", "fps", "FPS"),
     ("Frames over 33.33 ms", "frame_interval_ms", "late", "%"),
@@ -21,9 +22,12 @@ METRICS = (
     ("Frame median", "frame_interval_ms", "median", "ms"),
     ("Frame P95", "frame_interval_ms", 95, "ms"),
     ("Frame P99", "frame_interval_ms", 99, "ms"),
+    ("Worst frame", "frame_interval_ms", 100, "ms"),
     ("Simulation P95", "simulation_ms", 95, "ms"),
     ("Scene submission P95", "game_scene_setup_ms", 95, "ms"),
+    ("Scene submission peak", "game_scene_setup_ms", 100, "ms"),
     ("GPU frame P95", "gpu_ms", 95, "ms"),
+    ("GPU frame peak", "gpu_ms", 100, "ms"),
     ("GPU uploads median", "gpu_upload_ms", "median", "ms"),
     ("GPU opaque geometry median", "gpu_geometry_ms", "median", "ms"),
     ("GPU shadows median", "gpu_shadow_ms", "median", "ms"),
@@ -249,6 +253,11 @@ def check_rtx(folder, info, rows, render, output):
 def read_profile(path):
     folder = resolve_capture(path)
     info = read_info(folder)
+    expected = SCENARIOS
+    if "wet_beltway" in info:
+        if info["wet_beltway"] != "1" or info.get("profile_mode") != "max30":
+            raise ValueError(f"{folder} has an invalid wet beltway profile.")
+        expected = MAX30_SCENARIOS
     groups = {}
     presets = set()
     with (folder / "frames.csv").open(encoding="utf-8-sig", newline="") as stream:
@@ -258,7 +267,7 @@ def read_profile(path):
                 raise ValueError(f"{folder} has an invalid scenario label.")
             route, preset, weather = parts
             scenario = f"{route}-{weather}"
-            if scenario not in SCENARIOS or preset not in ("minimal", "high", "max") or not number(row.get("frame_interval_ms")):
+            if scenario not in expected or preset not in ("minimal", "high", "max") or not number(row.get("frame_interval_ms")):
                 raise ValueError(f"{folder} contains an invalid route or frame sample.")
             if "Direct3D 11" in info.get("backend", ""):
                 # The older trace exported zero for several counters the DX11 backend cannot measure.
@@ -266,8 +275,8 @@ def read_profile(path):
                     row[key] = ""
             groups.setdefault(scenario, []).append(row)
             presets.add(preset)
-    if set(groups) != set(SCENARIOS) or len(presets) != 1:
-        raise ValueError(f"{folder} requires all six city and motorway scenarios at one preset.")
+    if set(groups) != set(expected) or len(presets) != 1:
+        raise ValueError(f"{folder} requires all {len(expected)} route scenarios at one preset.")
     preset = presets.pop()
     if info.get("preset", preset).lower() != preset:
         raise ValueError(f"{folder} has conflicting preset labels.")
@@ -367,8 +376,12 @@ def report_rows(base, candidate):
     metrics += tuple(metric for metric in optional if metric[1] in fields)
     if any(has_acceleration_metrics(p) for p in (base, candidate)):
         metrics += RTX_METRICS
-    for scenario in SCENARIOS:
-        before, after = base.scenarios[scenario], candidate.scenarios[scenario]
+    # Earlier Max 30 captures lack the wet daytime beltway. Keep their six
+    # comparable rows and show no delta where only one side was measured.
+    for scenario in MAX30_SCENARIOS:
+        before, after = base.scenarios.get(scenario, []), candidate.scenarios.get(scenario, [])
+        if not before and not after:
+            continue
         for label, field, method, unit in metrics:
             a, count_a = aggregate(before, field, method)
             b, count_b = aggregate(after, field, method)

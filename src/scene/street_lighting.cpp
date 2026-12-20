@@ -98,7 +98,10 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             const float pool=source.spotPattern==gfx::SpotPattern::Roadway?.59f:streetPoolScale;
             // Reserve contrast between lamp pools at intersections. Isolated
             // luminaires keep their reach without stacking multiple hot spots.
-            const float separation=refined?rf::mix(.63f,.98f,smooth(.50f,1.f,overlap)):1.f;
+            // Maintain at least the checked wet-night lux floor on all
+            // approaches. The ordinary verge lights may overlap more.
+            const float separation=refined?rf::mix(scenery::junctionLamp(source)?.91f:.63f,
+                .98f,smooth(.50f,1.f,overlap)):1.f;
             light.intensity*=power*rangeFade*overlap*pool*poolTransmission*separation;
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
@@ -112,11 +115,11 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             // depth. Long rays here repeat the bumper at each sample. Fill
             // lights have no physical emitter and cannot cast a silhouette.
             light.contactShadowReach=quality>=2u && !scenery::junctionFill(source)?
-                .23f*(1.f-smooth(18.f,35.f,distance)):0.f;
+                .19f*(1.f-smooth(16.f,29.f,distance)):0.f;
             // Keep the strip geometry in wet highlights beyond the near
             // pool so a receding reflection never snaps to a point source.
-            const float detail=refined?1.f-smooth(112.f+44.f*film,242.f+68.f*film,distance):
-                quality<=1u?0.f:1.f-smooth(82.f,190.f,distance);
+            const float detail=refined?1.f-smooth(86.f+70.f*film,158.f+152.f*film,distance):
+                quality<=1u?0.f:1.f-smooth(63.f+19.f*film,124.f+66.f*film,distance);
             light.sourceSpan=light.sourceSpan*detail;
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
             light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
@@ -139,21 +142,34 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             rf::dot(source.direction,sightLine)/std::max(.01f,sightLength):1.f;
         const float aperture=.43f+.57f*smooth(-.32f,.78f,facing);
         const float opticalDepth=sightLength*opticalExtinction;
+        // Short wavelengths scatter more strongly along the path to the
+        // lamp. Raindrops add neutral attenuation and leave the colour
+        // temperature of nearby fixtures intact.
         const float throughAir=refined?std::exp(-opticalDepth):1.f/(1.f+opticalDepth);
-        auto color=colored(source.color,4.7f);
+        const float aerosol=refined?1.f-std::exp(-.00056f*sightLength):0.f;
+        const auto lampTint=refined?Color{source.color.r*(1.f+.077f*aerosol),source.color.g,
+            source.color.b*(1.f-.225f*aerosol),1.f}:source.color;
+        // The cover scatters white light in its core, whereas the soft
+        // aureole carries the hue of the lamp. Separate their intensities.
+        // A recessed roadway lamp has relatively little side leakage.
+        // Keep its hot core white at grazing angles without turning the
+        // broad aureole into a second white bulb.
+        const float lampGain=refined?rf::mix(4.38f,6.20f,smooth(-.21f,.54f,facing)):4.15f;
+        auto color=colored(blend(lampTint,{1,1,1,1},refined?.13f:.19f),lampGain);
         color.a=power*(.26f+.74f*smooth(6.f,61.f,distance))*rf::mix(1.f,.48f,far)*opticScale*fade*aperture*throughAir;
         if (lens>0.f && distance<260.f) {
-            auto spill=colored(source.color,.53f);
-            spill.a=lens*power*aperture*opticScale*throughAir*(.56f+.44f*moisture)*
+            auto spill=colored(lampTint,refined?.64f:.72f);
+            spill.a=lens*power*aperture*opticScale*throughAir*(.47f+.53f*moisture)*
                 smooth(3.f,15.f,distance)*(1.f-smooth(102.f,260.f,distance));
             if (spill.a>.003f) glows.push_back({source.position+V3{0,-.10f,0},{},spill,
-                .89f+.008f*distance,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
+                (refined?.84f:.74f)+.005f*distance+(refined?.71f:.42f)*moisture,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
         }
-        if (quality>=1u && moisture>.01f && distance<138.f && distance>3.f) {
-            // Lens veil remains available where the volumetric pass is disabled.
+        if (!volume && quality>=1u && moisture>.01f && distance<138.f && distance>3.f) {
+            // The broad additive impostor is a fallback. Avoid duplicating
+            // the aerosol pass, particularly when driving below a lamp.
             auto veil=colored(source.color,1.82f);
             veil.a=moisture*power*aperture*smooth(3.f,15.f,distance)*
-                (1.f-smooth(98.f,138.f,distance))*(volume?.068f:.112f);
+                (1.f-smooth(98.f,138.f,distance))*.112f;
             if (refined) {
                 // In-scatter grows along the line of sight then falls with
                 // extinction. Wet ground by itself never spawns a lens veil.
@@ -195,7 +211,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             fog.halfExtent.x+=extra*std::abs(across.x);
             fog.halfExtent.z+=extra*std::abs(across.z);
             fog.density*=radius/std::sqrt(fog.halfExtent.x*fog.halfExtent.z);
-            fog.emission=colored(lamp.color,.055f*rf::clamp(lamp.intensity/1450.f));
+            fog.emission=colored(lamp.color,.082f*rf::clamp(lamp.intensity/1450.f));
             fog.anisotropy=rf::mix(.34f,.48f,weather.fog);
         }
         renderer.fogVolume(fog);

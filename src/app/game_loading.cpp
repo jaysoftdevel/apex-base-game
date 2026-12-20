@@ -105,6 +105,7 @@ void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headl
     const auto started=Clock::now();
     bool visible=loadingDistrictVisible_;
     loadingDistrictVisible_=false;
+    drive.setTrafficEnabled(menu_.npcTraffic);
     drive.setWeather(weather);
     drive.carLights=headlights;
     const auto update=[&](std::string_view phase,float completion) {

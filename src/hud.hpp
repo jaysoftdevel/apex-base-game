@@ -34,8 +34,9 @@ enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, Garag
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
 constexpr int PauseDayNight=10;
+constexpr int PauseTraffic=PauseDayNight+1;
 #ifndef NDEBUG
-constexpr int PauseWorldConditions=PauseDayNight+1;
+constexpr int PauseWorldConditions=PauseTraffic+1;
 enum DebugWeatherRow { DebugTime, DebugWeatherCondition, DebugWeatherBack };
 #endif
 struct MenuState {
@@ -54,6 +55,7 @@ struct MenuState {
     UnitSystem units=UnitSystem::Metric;
     bool automaticTransmission=true;
     bool compactDrivingHud{};
+    bool npcTraffic=true;
     uint64_t shopSpend{};
     GraphicsPreset preset=GraphicsPreset::Performance;
     PerformanceTier graphicsTier=PerformanceTier::Compatible;
@@ -167,7 +169,11 @@ private:
         std::string last;
         TextRun transient;
     };
-    struct Button { std::string name,value; bool adjust{}, enabled=true; };
+    struct Button {
+        std::string name,value;
+        bool adjust{},enabled=true;
+        std::optional<bool> toggle{};
+    };
     struct Rect { float x,y,w,h; };
     struct HubAction {
         int row;

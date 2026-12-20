@@ -208,6 +208,9 @@ public:
     const RoadsideSign* roadsideProp(unsigned appearance) const;
     jsd::BodyState roadsideState(const RoadsideSign&,float alpha) const;
     std::span<const TrafficCar> traffic() const { return traffic_.cars(); }
+    // Apply between simulation steps, including when a paused game has no ticks.
+    void setTrafficEnabled(bool enabled);
+    bool trafficEnabled() const { return trafficEnabled_; }
     float trafficTailVisibilityReach() const { return traffic_.tailVisibilityReach(); }
     std::vector<TrafficHorn> takeTrafficHorns() { return traffic_.takeHorns(); }
 
@@ -245,6 +248,7 @@ private:
     jsd::PhysicsWorld world_;
     jsd::Body motorwayStructure_{};
     AmbientTraffic traffic_;
+    bool trafficEnabled_=true;
     ParkedTraffic parking_;
     struct AirportGate {
         jsd::Body body{},blocker{};

@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.146 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.149 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -14,7 +14,7 @@ On Windows with an NVIDIA DXR 1.1 adapter and a Release build, run this from the
 py -3 tools\profile_rtx.py D:\Profiles --pipeline --windowed --size 1920x1080
 ```
 
-The tool creates a new directory and runs the same six Max 30 route scenarios twice. The direct reference turns off bundles, indirect draws and asynchronous compute. The candidate restores automatic selection. Both use the current build, early depth, worker preparation, adaptive resolution and the render graph. This test isolates DX12 scheduling. The interactive simulation overlap requires a driving trace. Check the per-run missed frames, internal resolution, feature counts and `direct-vs-pipeline.csv` together. The 30 FPS test fails on any measured interval longer than 1000/30 ms.
+The tool creates a new directory and runs the same seven Max 30 route scenarios twice. The direct reference turns off bundles, indirect draws and asynchronous compute. The candidate restores automatic selection. Both use the current build, early depth, worker preparation, adaptive resolution and the render graph. This test isolates DX12 scheduling. The interactive simulation overlap requires a driving trace. Check the per-run missed frames, internal resolution, feature counts and `direct-vs-pipeline.csv` together. The 30 FPS test fails on any measured interval longer than 1000/30 ms.
 
 ## Play the compiled release
 
@@ -176,11 +176,20 @@ For optional FSR 2.2, set `JSD_FSR2_ROOT` before building to a directory contain
 
 High targets 60 Hz with adaptive internal resolution. For High or Max, set `APEX_FRAME_TARGET=2160p60` or `1440p60` to select an internal resolution ceiling and 60 Hz budget. The display and HUD remain at the selected window resolution. Max retains its existing default frame budget unless overridden.
 
-### RTX on native### RTX on native Direct3D 12
+For the highest image quality, select **Max** and launch with `APEX_FRAME_TARGET=native`. This asks the renderer for 100% internal resolution, disables automatic resolution changes and frame interpolation, and removes the adaptive GPU time budget for Max. The driver and the game's display limits still apply. The mode trades frame rate for detail. Clear the variable to restore adaptive scaling.
+
+- Windows Command Prompt uses `set APEX_FRAME_TARGET=native` then `run.bat --dx12 --release`
+- Linux uses `APEX_FRAME_TARGET=native ./run.sh`
+
+### RTX on native Direct3D 12
 
 Select **Max** to use hardware city shadows and reflections with DXR 1.1. The engine traces simplified static building and light geometry. Motion, fine shadow detail and visible reflections still use the raster scene. Interactive Max on eligible NVIDIA adapters targets 30 FPS. Its internal resolution responds to sustained GPU pressure, with a 50% minimum per axis and a native-resolution HUD. At 5.76 megapixels or above on cards with up to 12 GiB it starts at two-thirds scale. Lower resolutions start at native. The two-thirds step can use DLSS Quality when the runtime is present. Other steps use the engine's temporal reconstruction. Custom settings retain their selected scale.
 
-The Max lighting pass uses a baked sky aperture beneath elevated decks and a layered wet-road highlight. Street covers and cracks are fixed to the city terrain. Use `--max30-profile` for the adaptive driving test. Its six conditions each discard 24 warm-up frames and measure 120 successive intervals between returns from Present. `routes.txt` reports P95, P99, worst frame time and deadline misses. `route-profile.txt` records the aggregate verdict, measured frame counts, GPU features and actual reconstruction paths. PASS requires every measured interval to meet 1000/30 ms. The command disables VSync and frame interpolation. The timer measures the application and presentation path, not physical scan-out.
+The Max lighting pass uses a baked sky aperture beneath elevated decks and a layered wet-road highlight. Street covers and cracks are fixed to the city terrain. Use `--max30-profile` for the adaptive driving test. Each of the seven conditions discards 24 warm-up frames and measures 120 successive intervals between returns from Present. The final run, `beltway-max-day-wet`, follows the middle lane of the Glassport Beltway for roughly 328 m at 295 km/h in daylight with 83% surface wetness after rain.
+
+`routes.txt` reports P95, P99, worst frame time and deadline misses. `route-profile.txt` records the aggregate verdict, measured frame counts, GPU features and actual reconstruction paths. PASS requires every measured interval to meet 1000/30 ms. The command disables VSync and frame interpolation. The timer measures the application and presentation path. Physical scan-out is outside its scope.
+
+Check `slowest-frames.csv` for the five slowest frames and road positions in each condition. Older Max 30 captures cover the first six conditions. The comparison tool leaves their beltway measurements blank. Compare the shared conditions individually because the overall verdict includes every condition in the run.
 
 The default build includes DXR. To add DLSS Super Resolution, supply the NVIDIA SDK and the application's own NGX GUID with `build.bat game-engine --dx12 --dlss-sdk "D:\SDKs\DLSS" --dlss-project-id "%JSD_DLSS_PROJECT_ID%"`. Use `--no-dlss` to clear the cached SDK. Set `JSD_D3D12_ADAPTER_LUID` to an adapter LUID from the diagnostic output to override adapter selection. `JSD_D3D12_FRAME_LATENCY` accepts 1 (default), 2 or 0 to disable the waitable presentation path.
 
@@ -414,6 +423,8 @@ Rivals use different models and fitted upgrades within the player's numbered cla
 Each workshop has its own building and working floor. **Independent shops** stock entry-level kits and admit drivers from level 1. **Performance shops** admit drivers from level 5 and stock the middle tier. **Specialists** admit drivers from level 12 and stock race-grade equipment. Each kit still has an individual level, price, and fitment requirements. Workshop map markers and entry prompts appear when the driver reaches the required level. Choose Vine Farm or Beacon Hill for early performance work and Fen Cross or Slate End for early bodywork.
 
 ## Time and weather
+
+Choose **Pause → NPC traffic** and press **Enter**, use left or right, press controller **A** or click the row. The switch starts on. Switching it off clears moving civilian vehicles and their collisions in the open world. You can also change the preference during a race for when you return to the open world. Switching it back on lets traffic return gradually after you resume. The game remembers this preference across drives and restarts. Race opponents, parked cars, aircraft and traffic lights keep working.
 
 In the pause menu, select **Day / night +12 h** to advance the local clock exactly twelve hours. Press **Enter**, click the row or use controller **A**. Repeat to return to the original time. It works in Release and Debug. This session-only preview leaves race progress, timers and weather unchanged.
 

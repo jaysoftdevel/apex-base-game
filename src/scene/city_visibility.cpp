@@ -537,8 +537,10 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
             std::clamp(34.f+speed*.22f,36.f,53.f);
         const auto capacity=extended?forecast.meshes.size():48u;
         const float lead=std::min(speed*.4f+14.f,48.f);
+        const ForecastBounds envelope(forecast.points,corridor);
         const auto visit=[&](auto&& self,unsigned index)->void {
             const auto& node=city_->visibility[index];
+            if (!envelope.overlaps(node.center,node.halfExtent)) return;
             const auto arrival=forecastArrival(path,node.center,node.halfExtent,corridor,lead);
             if (!arrival || (forecast.meshCount==capacity && forecast.surfaceCount==forecast.roadSurfaces.size() &&
                 *arrival>std::max(forecast.meshes[capacity-1u].rank,forecast.roadSurfaces.back().rank))) return;
@@ -608,12 +610,14 @@ Scene::CityResidency Scene::cityResidency(V3 center,float radius) const {
     std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
     const auto path=roadReadAhead_.speed>0.f?forecastSegments(roadReadAhead_.points,segments):
         std::span<const ForecastSegment>{};
+    const ForecastBounds envelope(roadReadAhead_.points,160.f);
     const float squaredRadius=radius*radius;
     for (const auto& batch:city_->batches) {
         if (batch.terrainFallbackTile && city_->fineTerrainTiles[batch.terrainFallbackTile-1u]) continue;
         const rf::VisibilityBounds bounds{batch.center,batch.halfExtent};
         const bool nearby=buildingStreetDistanceSquared(center,bounds)<=squaredRadius;
-        const bool ahead=forecastArrival(path,batch.center,batch.halfExtent,160.f,0.f).has_value();
+        const bool ahead=!path.empty() && envelope.overlaps(batch.center,batch.halfExtent) &&
+            forecastArrival(path,batch.center,batch.halfExtent,160.f,0.f).has_value();
         const unsigned scope=1u|(nearby?2u:0u)|(ahead?4u:0u);
         for (const auto mesh:{batch.mesh,batch.coarse}) if (mesh.value) meshes[mesh.value]|=scope;
         const auto& m=batch.material;
@@ -756,6 +760,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
         const auto route=updateArrivals || (maximum && speed>0.f && !outdoor->preloadView)?
             forecastSegments(roadReadAhead_.points,segments):std::span<const ForecastSegment>{};
+        const ForecastBounds envelope(updateArrivals?std::span<const V3>(roadReadAhead_.points):
+            std::span<const V3>{},routeCorridor);
         std::size_t firstArrival=world.buildingLods.size();
         if (updateArrivals) {
             // City clusters append their tiles. Reuse earlier intersections
@@ -787,7 +793,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const auto classifyTile=[&](std::size_t n) {
             auto& tile=world.buildingLods[n];
             if (n>=firstArrival)
-                arrivalByTile[n]=forecastArrival(route,tile.center,tile.halfExtent,routeCorridor,0.f).value_or(unreachable);
+                arrivalByTile[n]=envelope.overlaps(tile.center,tile.halfExtent)?
+                    forecastArrival(route,tile.center,tile.halfExtent,routeCorridor,0.f).value_or(unreachable):unreachable;
             const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
             const float distanceSquared=bounds.distanceSquared(eye);
             const float reach=detailDistance*(tile.detailed?buildingExitScale:1.f);
@@ -1296,7 +1303,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const auto* tile=outdoor && batch.buildingLod!=~0u?&world.buildingLods[batch.buildingLod]:nullptr;
         if (tile && skyline==tile->detailed) return;
         if (!displaced && broken(batch.roadsideSign)) return;
-        bool furniture=false;
+        bool furniture=outdoor && !displaced && smallStreetPart(world,batch);
         if (outdoor && batch.roadsideSign!=~0u) {
             const auto& prop=world.roadsideSigns[batch.roadsideSign];
             if (prop.lod!=RoadsideLod::None) {
@@ -1488,9 +1495,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (skylineWindowLight>0.f)
                 requestTexture(material.emissiveTexture,atlasEdge,textureDistance+3.f);
             const float contrast=rf::mix(.79f,.70f,smooth(170.f,1400.f,distance));
-            material.emissive=colored(material.emissive,skylineWindowLight*windowLight()*windowContrast(contrast));
-            material.filterDistantEmission=true;
-            if (skylineWindowLight<=0.f) material.emissiveTexture={};
+            resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast));
             submit(material);
             return;
         }
@@ -1543,15 +1548,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         else if (outdoor && batch.fixture) {
             const auto e=material.emissive;
             const float chroma=std::max({e.r,e.g,e.b})-std::min({e.r,e.g,e.b});
-            const float gain=batch.lampDiffuser?1.92f:1.f+.96f*smooth(.28f,1.13f,chroma);
+            // Lamp cores already have a depth-tested glow. Reserve energy
+            // for coloured signage without bleaching neutral diffusers.
+            const float gain=batch.lampDiffuser?1.48f:1.f+1.09f*smooth(.28f,1.13f,chroma);
             material.emissive=colored(e,(batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures)*
                 rf::mix(1.f,gain,signPower));
         }
         if (outdoor && batch.windowEmission) {
             const float contrast=rf::mix(.89f,.65f,smooth(73.f,342.f,finishDistance));
-            material.emissive=colored(material.emissive,windowLight()*windowContrast(contrast));
-            material.filterDistantEmission=true;
-            if (skylineWindowLight<=0.f) material.emissiveTexture={};
+            resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast));
         }
         if (batch.reflection==ReflectiveSurface::Asphalt && outdoor) {
             wet.coatAsphalt(material,street,options_.materialDetail<3?0.f:
@@ -1843,17 +1848,22 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             light.intensity*=signPower*(1.f-smooth(signRange*.75f,signRange,std::sqrt(distanceSquared)));
             renderer_.light(light);
         }
-        constexpr std::array<Color,3> signals{{{1.f,.015f,.005f,1},{1.f,.42f,.018f,1},{.026f,.98f,.29f,1}}};
+        constexpr std::array<Color,3> signals{{{1.f,.007f,.003f,1},{1.f,.36f,.009f,1},{.012f,.99f,.21f,1}}};
         const float range=std::min(limit,142.f);
+        const float inactiveRange=std::min(range,compact?36.f:maximum?74.f:54.f);
+        const float aerosol=std::max(outdoor->weather.rain,.86f*outdoor->weather.fog);
+        const float roadFilm=smooth(.12f,.88f,outdoor->weather.wetness);
         const float scatter=settings.bloom==gfx::Quality::Off?0.f:
-            rf::clamp(settings.bloomStrength*8.f)*signPower*(1.f+.48f*outdoor->weather.rain);
+            rf::clamp(settings.bloomStrength*8.f)*rf::mix(.07f+.12f*aerosol,1.f,signPower)*(1.f+.55f*aerosol);
         // A signal's direct spill must survive when the lens leaves the top
         // of the frame. Use the same state and position as the visible lens.
         struct SignalSpill { V3 origin,face; unsigned aspect; float distance; };
         std::array<SignalSpill,9> spills{};
         unsigned spillCount=0;
         const unsigned slots=options_.localLights>=3u?8u:options_.localLights==2u?4u:0u;
-        const float spillPower=slots?signPower*smooth(.12f,.88f,outdoor->weather.wetness):0.f;
+        // The beam illuminates dry surfaces too. Keep daylight contribution
+        // only on a wet film and ramp it with the same solar altitude as the lens.
+        const float spillPower=slots?rf::mix(.105f*roadFilm,.23f+.77f*roadFilm,signPower):0.f;
         world.signalVisibility.query([&](const rf::VisibilityBounds& bounds) {
             return (spillPower>0.f && bounds.distanceSquared(reflectionAnchor)<42.f*42.f) ||
                 (bounds.distanceSquared(eye)<lightVisibility*lightVisibility && view.frustum.intersects(bounds));
@@ -1876,20 +1886,26 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (aspect!=SignalAspect::Dark) {
                 const float facing=smooth(.04f,.78f,rf::dot(toEye,face)/std::max(distance,.1f));
                 const auto color=signals[bright];
-                addGlow(source,colored(color,4.7f),std::max(.18f,.0018f*distance),
-                    facing*(.40f*scatter+smooth(24.f,92.f,distance)),distance);
+                addGlow(source,colored(color,5.25f),std::max(.18f,.0018f*distance),
+                    facing*(.36f*scatter+smooth(24.f,92.f,distance)),distance);
                 if (scatter>0.f && distance<148.f) {
                     const float halo=facing*scatter*smooth(1.f,7.f,distance)*(1.f-smooth(52.f,148.f,distance));
-                    addGlow(source,colored(color,1.2f),.58f+.005f*distance,halo,distance);
-                    addGlow(source,colored(color,.17f),1.72f+.009f*distance,halo,distance);
+                    addGlow(source,colored(color,1.46f),.56f+.006f*distance,halo,distance);
+                    // Broad veiling belongs to mist. Clear air uses the
+                    // optical bloom pass alone for this low-frequency lobe.
+                    const float veil=halo*smooth(.065f,.53f,aerosol);
+                    if (veil>.008f) addGlow(source,colored(color,.22f),1.58f+.008f*distance,veil,distance);
                 }
             }
             if (distance>range) return;
             for (unsigned i=0;i<signals.size();++i) {
+                // The permanent dark housing already covers the unlit
+                // apertures at distance. Keep every live lens and its ID.
+                if (i!=bright && distance>=inactiveRange) continue;
                 const float height=.29f-.29f*float(i);
                 const auto bulb=signals[i];
                 gfx::Material lens{colored(bulb,i==bright?.81f:.082f)};
-                lens.emissive=colored(bulb,i==bright?rf::mix(1.82f,9.5f,signPower):0.f);
+                lens.emissive=colored(bulb,i==bright?rf::mix(2.45f,8.25f,signPower):0.f);
                 lens.roughness=.46f;
                 lens.castShadow=false;
                 const auto pose=objectBasis(head.position+V3{0,height,0},head.yaw)*
@@ -1903,8 +1919,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         for (const auto& lamp:std::span(spills).first(std::min(slots,spillCount))) {
             const float fade=smooth(0.f,4.f,edge-lamp.distance)*(1.f-smooth(30.f,42.f,lamp.distance));
             if (fade<=.001f) continue;
-            auto light=gfx::spotLightLumens(lamp.origin,rf::normalized(lamp.face+V3{0,-.52f,0}),
-                (lamp.aspect==unsigned(SignalAspect::Red)?37.f:84.f)*fade*spillPower,22.f,.26f,.91f,signals[lamp.aspect]);
+            auto light=gfx::spotLightLumens(lamp.origin,rf::normalized(lamp.face+V3{0,-.47f,0}),
+                (lamp.aspect==unsigned(SignalAspect::Red)?69.f:125.f)*fade*spillPower,24.f,.24f,.78f,signals[lamp.aspect]);
             light.sourceRadiusMetres=.115f;
             light.stableDirectLighting=true;
             light.contactShadowReach=light.fogScattering=0.f;

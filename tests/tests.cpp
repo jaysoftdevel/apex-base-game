@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <string>
 #include "app/temporal_scale_budget.hpp"
+#include "scene/driving_optics.hpp"
 #include "race.hpp"
 #include "race/grid.hpp"
 #include "race_records.hpp"
@@ -30,6 +31,7 @@
 #include "scenery/road_surface.hpp"
 #include "scenery/paving_material.hpp"
 #include "scenery/highway_concrete.hpp"
+#include "scenery/highway_groves.hpp"
 #include "../apex-world/tests/bridge_seams.hpp"
 #include "../apex-world/tests/workshop_floors.hpp"
 #include "scene/wet_reflections.hpp"
@@ -45,6 +47,9 @@
 #include "workshop.hpp"
 #include "tire_smoke_tests.hpp"
 #include "clock_toggle_tests.hpp"
+#include "wet_persistence.hpp"
+#include "foliage_tests.hpp"
+#include "registration_tests.hpp"
 #include "vehicle_shadow_tests.hpp"
 
 #include <chrono>
@@ -90,6 +95,17 @@ void suburbanYardsAndTrafficLights() {
 }
 
 void temporalScaleUnderLoad() {
+    using scene_detail::shutterTravel;
+    using scene_detail::travelFov;
+    const float highSpeed=shutterTravel(78.f,.20f,0.f,true);
+    require(highSpeed==1.f && shutterTravel(26.f,.20f,0.f,true)==0.f &&
+            shutterTravel(50.f,.20f,0.f,true)==.5f && shutterTravel(78.f,0.f,0.f,true)==0.f &&
+            shutterTravel(78.f,.20f,1.f,true)==0.f && shutterTravel(78.f,.20f,0.f,false)==0.f,
+            "Speed optics must respect inspection, camera type and disabled blur");
+    require(travelFov(59.f,0.f,false)==59.f &&
+            travelFov(59.f,highSpeed,false)<travelFov(55.f,.24f,false) &&
+            travelFov(59.f,highSpeed,true)>travelFov(59.f,highSpeed,false),
+            "High-speed lens should zoom in smoothly and protect cockpit visibility");
     {
         app::SixtyHzBudget target;
         gfx::Statistics sample{};
@@ -155,6 +171,7 @@ void temporalScaleUnderLoad() {
     caps.nativeDirect3D12=caps.nvidiaAdapter=caps.hardwareRayTracing=caps.vendorUpscaling=true;
     caps.rayTracingTier=11;
     const auto maximum=graphics(GraphicsPreset::Max).renderer;
+    require(!maximum.visibilityBuffer,"Max unexpectedly allocates an unused object picking buffer");
     auto active=maximum;
     const auto mode=app::configureMaxBudget(active,caps,GraphicsPreset::Max,true);
     require(mode==MaxScaleMode::DlssQuality && active.gpuTargetHz==30 && active.gpuProfiling &&
@@ -318,6 +335,26 @@ void sceneryVisibility() {
         roadsideDetailRange(RoadsideLod::Bin,0)<roadsideDetailRange(RoadsideLod::Bench,0) &&
         roadsideDetailRange(RoadsideLod::Mast,3)==215.f,
         "Roadside and facade detail distances must retain their preset and object ordering");
+    {
+        const std::array path{V3{0,2,0},V3{560,8,90},V3{110,2,120}};
+        const scene_detail::ForecastBounds corridor(path,38.f);
+        require(corridor.overlaps({616,50,100},{18,1,1}) && !corridor.overlaps({660,0,20},{4,8,12}) &&
+            corridor.overlaps({20,0,-42},{1,1,4}),"Forecast broad phase dropped a bend or a wide tile");
+        WorldArt art;
+        art.roadsideSigns.emplace_back();
+        StaticBatch part{};
+        part.roadsideSign=0u;
+        require(!scene_detail::distantCityBatch(art,part) &&
+            scene_detail::streetFurnitureRange(68.f,2160)>scene_detail::streetFurnitureRange(68.f,1080),
+            "Subpixel street props must respect output resolution");
+        art.roadsideSigns[0].supportsHighwayPanel=true;
+        require(scene_detail::distantCityBatch(art,part),"Motorway panel support was culled before its panel");
+        part.roadsideSign=~0u;
+        part.roadMarking=true;
+        require(!scene_detail::distantCityBatch(art,part),"Unresolved city paint survived distant filtering");
+        part.motorwayPaint=true;
+        require(scene_detail::distantCityBatch(art,part),"Motorway lane paint must preserve long approaches");
+    }
     gfx::Material dryPaving{{.64f,.60f,.53f,1.f}};
     dryPaving.wetness=.70f;
     auto wetPaving=dryPaving;
@@ -1368,6 +1405,33 @@ void motorwayLightingAndFinish() {
     // Look up an actual elevated mainline, with a small crop of the sky
     // aperture mask centred on one station and a cell clear of the verge.
     const auto& road=cityLayout().highway();
+    {
+        const auto& city=cityLayout();
+        unsigned cityTrees=0,fieldTrees=0;
+        std::optional<V3> reservation;
+        scenery::planHighwayGroves(city,{},[&](scenery::GroveTree tree) {
+            const auto p=tree.foot;
+            const float reach=.60f*tree.height;
+            require(!road.reserves(p,reach) && city.sidewalkClearance(p)>reach &&
+                city.roadClearance(p)>reach && city.waterDistance(p.x,p.z)>reach &&
+                !city.railway().reserves(p,reach) && !airport::contains(p,reach),
+                "A highway grove intruded on a transport route or the water");
+            if (city.landUse(p)==LandUse::City) ++cityTrees;
+            else ++fieldTrees;
+            if (!reservation) reservation=p;
+            return true;
+        });
+        require(cityTrees>300 && fieldTrees>300 && cityTrees+fieldTrees<8000,
+            "Highway planting lost its coverage or exceeded its scene budget");
+        scenery::Parcels occupied;
+        occupied.insert({*reservation,{0,0,1},{1,0,0},55.f,70.f});
+        scenery::planHighwayGroves(city,occupied,[&](scenery::GroveTree tree) {
+            const auto delta=tree.foot-*reservation;
+            require(std::abs(delta.x)>27.5f || std::abs(delta.z)>35.f,
+                "A highway tree was rooted in an occupied parcel");
+            return true;
+        });
+    }
     const auto ring=std::ranges::find_if(road.sections(),[](const auto& s){return s.ring();});
     require(ring!=road.sections().end(),"Missing beltway for sky mask check");
     constexpr int side=41;
@@ -1397,6 +1461,12 @@ void motorwayLightingAndFinish() {
             std::abs(std::remainder(last.v-first.v,1.f))<.001f,"Concrete texture jumps at the beltway joint");
     const auto finish=scenery::highwayCastFinish({});
     require(finish.projection==gfx::TextureProjection::WeatheredUV,"Beltway material lost its curved, weathered UVs");
+    MeshBuilder casting,white,amber;
+    const auto tangent=rf::normalized(V3{.33f,.061f,.9f});
+    scenery::barrierReflector(casting,white,amber,{12,5,80},tangent);
+    require(casting.vertices.size()<=48u && white.vertices.size()==6u && amber.vertices.size()==6u &&
+        rf::dot(white.vertices.front().n,tangent)>.8f && rf::dot(amber.vertices.front().n,tangent)<-.8f,
+        "Beltway reflector lenses must be visible from opposite directions on a graded span");
 }
 
 void pavementMaterials() {
@@ -1483,6 +1553,18 @@ void weatherAndSignals() {
         require(warm>60 && cool>60 && unlit>360 && groups>100,
             "Skyline lost its lit suites, warm or cool rooms, or dark bays");
         using scene_detail::windowLightFalloff;
+        gfx::Material pane;
+        pane.emissive={1.6f,1.f,.8f,1};
+        pane.emissiveTexture={7};
+        auto dayPane=pane;
+        scene_detail::resolveWindowLight(dayPane,0.f,.85f);
+        require(!dayPane.emissiveTexture.value && dayPane.emissive.r==0.f &&
+            dayPane.emissive.g==0.f && dayPane.emissive.b==0.f && !dayPane.filterDistantEmission,
+            "Disabling daylight room masks must not turn a facade into a uniform emitter");
+        scene_detail::resolveWindowLight(pane,.5f,.5f);
+        require(pane.emissiveTexture.value==7 && pane.emissive.r==.4f &&
+            pane.emissive.g==.25f && pane.emissive.b==.20f && pane.filterDistantEmission,
+            "Twilight must fade masked room light continuously while retaining its hue");
         require(windowLightFalloff(0.f)==1.f && windowLightFalloff(2000.f*2000.f)>.7f &&
             windowLightFalloff(7100.f*7100.f)<.35f,"Distant lights faded early or failed to roll off at the skyline");
     }
@@ -1667,6 +1749,10 @@ void weatherAndSignals() {
     require(clearMax.daylightGrade.strength==1.f && moonlit.daylightGrade.strength==0.f &&
         clearNight.daylightGrade.strength==0.f && rainNight.daylightGrade.strength==0.f,
         "Daylight grade bled into the night resolve");
+    require(clearMax.daylightGrade.finish==1.f && moonlit.daylightGrade.finish==1.f &&
+        rainNight.daylightGrade.finish>0.f && clearDay.daylightGrade.finish<clearMax.daylightGrade.finish &&
+        wetDay.daylightGrade.valid() && rainNight.daylightGrade.valid(),
+        "The scene finish must stay active through weather and light changes");
     require(wetDay.daylightGrade.wetness>.95f && clearDay.daylightGrade.wetness==0.f &&
         wetDay.rainIntensity==0.f && rainyDay.daylightGrade.lowSun==0.f &&
         lowSun.daylightGrade.lowSun>.5f && clearDay.daylightGrade.lowSun==0.f,
@@ -1801,6 +1887,7 @@ void weatherAndSignals() {
         const auto p=layout.track(venue).lane(0.f,0.f);
         require(outdoor.ground(p.x,p.z).material.surface==Surface::Wet,"Rain did not reach a city race grid");
     }
+    verifyWetPersistence(require,outdoor);
 }
 void ambientTrafficFleet() {
     using trafficSpacing::followingSpeed;
@@ -1894,6 +1981,40 @@ void minimapDistrictLabel() {
     require(district.update(rf::mix(west,exchange,.49f))=="WESTBANK","A new drive reused a stale district label");
 }
 
+void trafficSwitch(Race& race) {
+    WorldArt art;
+    for (unsigned i=0;i<16u;++i)
+        art.parkingBays.push_back({{float(i)*8.f,3.8f,0.f},{0,0,1},2.4f,6.f,i});
+    race.addCityScenery(art);
+    const auto parked=race.parkedTraffic().cars.size();
+    const auto flights=race.airTraffic();
+    const auto player=race.racers.front().vehicle.body;
+    const auto bodies=race.world().statistics().bodies;
+    const auto moving=race.traffic().size();
+    require(race.trafficEnabled() && moving && parked && flights.count,
+        "Traffic must start enabled alongside parked cars and airport operations");
+    race.setTrafficEnabled(false);
+    require(!race.trafficEnabled() && race.traffic().empty() && race.takeTrafficHorns().empty() &&
+        race.world().statistics().bodies+moving==bodies,
+        "Disabling traffic did not immediately clear civilian cars, horns and collision bodies");
+    // Cover multiple spawn intervals with the switch off.
+    constexpr float step=1.f/60.f;
+    for (unsigned i=0;i<60u;++i) {
+        race.tick(step,{.brake=1.f});
+        require(race.traffic().empty(),"Civilian traffic respawned while disabled");
+    }
+    require(race.racers.size()==1u && race.racers.front().vehicle.body==player &&
+        race.world().state(player).motion==jsd::MotionType::Dynamic &&
+        race.parkedTraffic().cars.size()==parked &&
+        std::ranges::equal(flights.planes(),race.airTraffic().planes(),{},
+            &airport::Aircraft::id,&airport::Aircraft::id),
+        "Disabling road traffic changed the player, parked scenery or air traffic");
+    race.setTrafficEnabled(true);
+    for (unsigned i=0;i<60u && race.traffic().empty();++i) race.tick(step,{.brake=1.f});
+    require(race.trafficEnabled() && !race.traffic().empty() &&
+        race.world().state(race.traffic().front().vehicle.body).motion==jsd::MotionType::Dynamic,
+        "Re-enabling traffic failed to repopulate the road with physical cars");
+}
 void ambientTraffic() {
     const OpenWorld map;
     const auto& city=cityLayout();
@@ -2042,6 +2163,7 @@ void ambientTraffic() {
         require(!expressway || (motorwayTraffic[0]>15u && motorwayTraffic[1]>15u),
             "A motorway carriageway does not carry traffic");
         require(expressway || stoppedAtRed>10,"Ambient traffic did not stop at signal-controlled street approaches");
+        if (!expressway) trafficSwitch(race);
     };
     check(city.junctions()[foundryWestJunction].position,{0,0,1},false);
     constexpr std::array stationFractions{.45f,.28f,.67f};
@@ -2062,6 +2184,10 @@ void boundaryAndRivals() {
         require(free.resetPlayer() && !car.disabled() && !free.finished(),"Free Drive service failed to recover the car");
     }
     Race race(Venue::River,CarClass::Boss302,{2,1,1},2,initialGrid());
+    const auto gridBodies=race.world().statistics().bodies;
+    race.setTrafficEnabled(false);
+    require(race.racers.size()==fieldSize && race.world().statistics().bodies==gridBodies,
+        "Disabling civilian traffic removed entrants from the race grid");
     race.racers[0].indicator={.remaining=.7f,.side=1};
     race.racers[1].indicator={.remaining=.7f,.side=1};
     require(race.litIndicators(0)==0u && race.litIndicators(1)==2u,
@@ -5762,6 +5888,8 @@ int main() {
         }
         streetDetails();
         motorwayLightingAndFinish();
+        relay::verifyFoliage(require);
+        relay::verifyRegistration(require);
         relay::testTireSmoke();
         relay::verifyClockToggle(require);
         relay::verifyVehicleShadowContacts(require);

@@ -51,18 +51,23 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
     // A damp surface has scattered response. The legible red streak builds
     // as the water film becomes continuous and the brake optic grows brighter.
     const float reflection=roadFilm*(.34f+.66f*roadFilm);
-    const float flux=(2.6f*rear.running+10.7f*rear.brake)*reflection*rear.visibility*capacityFade;
+    // A brake lamp also lights the dry aggregate and nearby bodywork. Let
+    // roughness determine the highlight width rather than adding a decal.
+    const bool refined=options_.geometry>=3u && options_.localLights>=3u;
+    const float dry=refined?.126f*(1.f-reflection):0.f;
+    const float flux=(2.6f*rear.running+10.7f*rear.brake)*(dry+reflection)*rear.visibility*capacityFade;
     if (flux<.15f) return;
     const auto& art=*rear.art;
     const auto& damage=*rear.damage;
     const float detail=player?1.f:1.f-smooth(24.f,86.f,rear.distance);
-    const bool refined=options_.geometry>=3u && options_.localLights>=3u;
     // Hybrid reflections carry the lamp image. Add only its downward spill,
     // tapering the gain as the film becomes continuous. The resulting flux
     // remains monotone. Keep the full signal on the Basic fallback path.
     const bool hybrid=refined && options_.streetReflections==StreetReflections::Hybrid &&
         renderer_.settings().effective.reflections==gfx::Quality::Ultra;
-    const float coupling=hybrid?.037f/(.12f+.88f*reflection):1.f;
+    // Keep the dry component below the denominator's constant term.
+    // This preserves increasing output as a road transitions into rain.
+    const float coupling=hybrid?.236f/(.36f+.64f*reflection):1.f;
     const Color emission=hybrid?Color{1.f,.018f,.007f,1.f}:rearRed;
     for (unsigned side=0;side<2;++side) {
         const float output=art.lampOutput(damage,side,false,rear.lod);

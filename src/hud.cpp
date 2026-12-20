@@ -89,7 +89,13 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
             renderer_.roundedRect(rect.x,y,rect.w,rect.h,5.f,{ink.r,ink.g,ink.b,.84f});
         }
         label(row.name,rect.x+15,y+rect.h*.5f-12.f,19.f,row.enabled?(selected?white:muted):faint);
-        if (row.adjust) {
+        if (row.toggle.has_value()) {
+            const bool on=*row.toggle;
+            const float edge=rect.x+rect.w-14.f,center=y+rect.h*.5f;
+            right(on?"ON":"OFF",edge-52.f,center-9.5f,14.f,on?lime:muted,Mono);
+            renderer_.roundedRect(edge-40.f,center-9.f,40.f,18.f,9.f,on?lime:Color{.22f,.29f,.33f,1.f});
+            renderer_.roundedRect(edge-(on?16.f:38.f),center-7.f,14.f,14.f,7.f,on?ink:white);
+        } else if (row.adjust) {
             constexpr float arrowWidth=27.f;
             const float end=rect.x+rect.w-7.f,start=end-std::min(290.f,rect.w*.58f);
             const float middle=(start+end)*.5f;
@@ -106,7 +112,8 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
         }
     }
     if (clicked.row>=0) return clicked;
-    if (rows[unsigned(focus)].enabled && input.adjust && rows[unsigned(focus)].adjust)
+    const auto& focused=rows[unsigned(focus)];
+    if (focused.enabled && input.adjust && (focused.adjust || focused.toggle.has_value()))
         return {focus,input.adjust};
     if (input.accept && rows[unsigned(focus)].enabled)
         return {focus,1};

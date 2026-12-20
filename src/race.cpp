@@ -336,6 +336,15 @@ void Race::rescue(Racer& racer,bool automatic) {
     racer.caution=3.f+float(racer.consecutiveRescues)*.55f;
     ++racer.consecutiveRescues;
 }
+void Race::setTrafficEnabled(bool enabled) {
+    if (trafficEnabled_==enabled) return;
+    if (!enabled) {
+        traffic_.clear(world_);
+        std::erase_if(impacts_,[](const RaceImpact& event) { return event.racer==fieldSize; });
+    }
+    trafficEnabled_=enabled;
+}
+
 void Race::tick(float dt,const Control& input,bool demo) {
     if (finished_ && racers.front().progress.finish<=0.f)
         return;
@@ -346,13 +355,13 @@ void Race::tick(float dt,const Control& input,bool demo) {
         auto& player=racers.front();
         player.input=input;
         player.impactCooldown=std::max(0.f,player.impactCooldown-dt);
-        traffic_.apply(world_,terrain(),player.vehicle,weather(),dt);
+        if (trafficEnabled_) traffic_.apply(world_,terrain(),player.vehicle,weather(),dt);
         updateAirportGates(dt);
         player.vehicle.apply(world_,terrain(),input,dt,weather().wind);
         releaseRoadsideSigns(dt);
         world_.step(dt);
         player.vehicle.finishTick(world_);
-        traffic_.finishTick(world_);
+        if (trafficEnabled_) traffic_.finishTick(world_);
         if (!airport::vehicleAccess(player.vehicle.state.position,true)) {
             auto prior=player.vehicle.previous;
             if (!airport::vehicleAccess(prior.position,true)) resetPlayer();

@@ -14,14 +14,26 @@ using namespace scene_detail;
 namespace {
 Mesh makeTyreShade() {
     MeshBuilder m;
-    const auto at=[](int i,float radius) {
+    // One feathered, rounded footprint for the undertray and tread. The
+    // interior blocks light nearly uniformly. The outer ring dissolves
+    // inside the physical footprint with no second silhouette.
+    constexpr std::array<std::pair<float,float>,4> rings{{{.55f,1.f},{.76f,.89f},{.90f,.44f},{1.f,0.f}}};
+    using Ring=std::array<gfx::Vertex,16>;
+    std::array<Ring,rings.size()> contours{};
+    for (unsigned i=0;i<16;++i) {
         const float a=2.f*rf::pi*float(i)/16.f;
-        const float alpha=(1.f-radius*radius)*(1.f-radius*radius);
-        return gfx::Vertex{{radius*std::cos(a),0,radius*std::sin(a)},{0,1,0},{1,1,1,alpha},0,0};
-    };
-    for (int i=0;i<16;++i) for (int r=0;r<3;++r) {
-        const float lo=float(r)/3.f,hi=float(r+1)/3.f;
-        m.smoothQuad(at(i,lo),at(i,hi),at(i+1,hi),at(i+1,lo));
+        const float x=std::cos(a),z=std::sin(a);
+        const float norm=std::sqrt(std::sqrt(x*x*x*x+z*z*z*z));
+        for (unsigned r=0;r<rings.size();++r) {
+            const auto [radius,alpha]=rings[r];
+            contours[r][i]={{x*radius/norm,0,z*radius/norm},{0,1,0},{1,1,1,alpha},0,0};
+        }
+    }
+    for (unsigned i=0;i<16;++i) {
+        const unsigned j=(i+1)%16;
+        m.triangle({},contours[0][j].p,contours[0][i].p,{1,1,1,1},{0,1,0});
+        for (unsigned r=1;r<rings.size();++r)
+            m.smoothQuad(contours[r-1][i],contours[r-1][j],contours[r][j],contours[r][i]);
     }
     return std::move(m.vertices);
 }

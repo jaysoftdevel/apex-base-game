@@ -11,6 +11,7 @@
 #include <iostream>
 #include <jsd/engine.hpp>
 #include <locale>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -81,6 +82,18 @@ Route motorwayRoute(const CityLayout& city) {
     Route route{"motorway","M2 East-West Motorway, westbound through the Exchange",{}};
     for (unsigned i=0;i<=120;++i)
         route.add(motorway.at(entry.distance-2.f*float(i)).at(Highway::laneCenter(1)));
+    return route;
+}
+
+Route wetBeltwayRoute(const CityLayout& city) {
+    // A long view over the city from a busy stretch of the elevated ring.
+    // Increasing station numbers use the negative carriageway.
+    const auto& ring=city.highway().sections().front();
+    if (!ring.ring()) throw std::runtime_error("The Max 30 route needs the Glassport Beltway");
+    Route route{"beltway","Glassport Beltway, wet daytime high-speed run",{}};
+    const float start=ring.length()*(15.f/48.f);
+    for (unsigned i=0;i<=164;++i)
+        route.add(ring.atRouteDistance(start+2.f*float(i)).at(-Highway::laneCenter(1)));
     return route;
 }
 
@@ -554,7 +567,13 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     renderer_.setSettings(options.renderer);
     scene_.setViewport(platform_.width,platform_.height);
     const auto& city=cityLayout();
-    const std::array routes{motorwayRoute(city),cityRoute(city)};
+    std::vector<Route> routes{motorwayRoute(city),cityRoute(city)};
+    // Keep the first six conditions in their original order with their
+    // original warm-up history. Only adaptive Max adds the stress run.
+    if (adaptive) routes.push_back(wetBeltwayRoute(city));
+    const std::array passes{BenchmarkPass{preset,false,BenchmarkSurface::Dry},
+        BenchmarkPass{preset,true,BenchmarkSurface::Dry},BenchmarkPass{preset,true,BenchmarkSurface::Wet},
+        BenchmarkPass{preset,false,BenchmarkSurface::Wet}};
     LoadingProgress pump;
     if ((minimal || maximum) && platform_.window) pump=[this](std::string_view,float) {
         if (pollLoadEvents(platform_,true)) throw jsd::shell::StartupCancelled{};
@@ -566,7 +585,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
         std::ofstream metadata(trace.directory()/"route-profile.txt");
         metadata.exceptions(std::ios::failbit|std::ios::badbit);
         metadata.imbue(std::locale::classic());
-        metadata<<(adaptive?"route_recipe=5\nframe_budget_hz=30\n":accelerated?"route_recipe=4\nreference_hz=60\n":
+        metadata<<(adaptive?"route_recipe=5\nframe_budget_hz=30\nwet_beltway=1\n":accelerated?"route_recipe=4\nreference_hz=60\n":
             minimal?"route_recipe=3\nframe_budget_hz=30\n":"route_recipe=2\n")
             <<"game_version=" APEX_RELAY_VERSION "\n"
             <<"engine_version="<<jsd_game_engine_version()<<'\n'
@@ -667,7 +686,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     std::uint64_t measured{},dxrReflections{},dxrShadows{},dlssFrames{},fsr2Frames{},dxrPeakBytes{},localPeakBytes{};
     unsigned dxrPeakInstances{},waveDepthFrames{},nativeFrames{},taaUpscaledFrames{};
     Max30Timing overall;
-    if (adaptive) overall.intervals.reserve(routes.size()*3u*measuredFrames);
+    if (adaptive) overall.intervals.reserve(7u*measuredFrames);
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
         <<platform_.width<<" x "<<platform_.height
         <<(minimal || adaptive?" adaptive internal scale, 30 fps target, VSync off.\n":
@@ -693,11 +712,11 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     else if (driver.isDirect3D12() || driver.path==rf::GraphicsPath::Direct3D11)
         details<<"Direct lighting is included in the opaque geometry GPU pass.\n";
     for (const auto& route:routes) {
-        details<<route.name<<" | "<<route.roads<<" | "<<route.length()<<" m\n";
+        const float speed=route.length()/(float(measuredFrames)*frameSeconds);
+        details<<route.name<<" | "<<route.roads<<" | "<<route.length()<<" m | "<<speed*3.6f<<" km/h\n";
         scene_.warmCity(route.at(0.f),145.f,pump);
-        for (const auto& conditions:{BenchmarkPass{preset,false,BenchmarkSurface::Dry},
-                                    BenchmarkPass{preset,true,BenchmarkSurface::Dry},
-                                    BenchmarkPass{preset,true,BenchmarkSurface::Wet}}) {
+        const auto all=std::span<const BenchmarkPass>(passes);
+        for (const auto& conditions:route.name=="beltway"?all.last(1):all.first(3)) {
             if (minimal) {
                 options.renderer.renderScale=budget.reset(platform_.height);
                 renderer_.setSettings(options.renderer);
@@ -721,7 +740,6 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
             scene_.cameraCut();
             benchmarkEffects_.clear();
             benchmarkEffects_.configure(options.particles,options.decals);
-            const float speed=route.length()/(float(measuredFrames)*frameSeconds);
             // A short rendering tail lets timestamp queries from the last measured frames retire.
             for (unsigned i=0;i<warmupFrames+measuredFrames+6u;++i) {
                 if (pump) pump({},0.f);

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
 
 namespace relay::scene_detail {
 
@@ -74,6 +75,33 @@ inline constexpr float cityTextureReach=1450.f;
 inline constexpr float buildingTextureReach=2200.f;
 inline constexpr std::array cityTextureBands{200.f,530.f,cityTextureReach,buildingTextureReach};
 
+// A quick exclusion test for the exact route-segment clipping in a forecast
+// refresh. Bound every bend, including approaches that double back. A little
+// padding covers floating point error in the segment endpoint reconstruction.
+struct ForecastBounds {
+    float west{},east{},south{},north{};
+    explicit ForecastBounds(std::span<const V3> points,float corridor) {
+        if (points.empty()) return;
+        west=east=points.front().x;
+        south=north=points.front().z;
+        for (auto point:points) {
+            west=std::min(west,point.x);
+            east=std::max(east,point.x);
+            south=std::min(south,point.z);
+            north=std::max(north,point.z);
+        }
+        const float pad=corridor+.1f;
+        west-=pad;
+        east+=pad;
+        south-=pad;
+        north+=pad;
+    }
+    bool overlaps(V3 center,V3 half) const {
+        return center.x+half.x>=west && center.x-half.x<=east &&
+            center.z+half.z>=south && center.z-half.z<=north;
+    }
+};
+
 inline float buildingStreetDistanceSquared(V3 eye,const rf::VisibilityBounds& bounds) {
     // A driver close to a tower needs its continuous facade treatment from the base to the roof.
     eye.y=bounds.center.y;
@@ -124,11 +152,22 @@ inline float streetFurnitureRange(float verticalFov,int outputHeight) {
     return std::max(cityNearRange,focalPixels);
 }
 
+// Traffic signal housings, sign poles and ordinary paint become subpixel
+// before the road or buildings do. Keep motorway panels and their separate
+// support batches together, even when the support is a breakable prop.
+inline bool smallStreetPart(const WorldArt& world,const StaticBatch& batch) {
+    if (batch.highwayPanel || batch.motorwayPaint || batch.ledDisplay ||
+        batch.layer!=SceneryLayer::Main) return false;
+    if (batch.roadsideSign!=~0u) return !world.roadsideSigns[batch.roadsideSign].supportsHighwayPanel;
+    return batch.roadMarking;
+}
+
 // This broad phase can reject only batches whose ordinary camera test
 // must fail outside the near range. Shadow and reflection passes bypass it.
 inline bool distantCityBatch(const WorldArt& world,const StaticBatch& batch) {
     if (batch.detailRange>0.f && batch.detailRange*fineLayerExitScale<=cityNearRange) return false;
     if (batch.layer==SceneryLayer::ArchitectureDetail || batch.layer==SceneryLayer::CloseDetail) return false;
+    if (smallStreetPart(world,batch)) return false;
     if (batch.roadsideSign!=~0u &&
         world.roadsideSigns[batch.roadsideSign].lod!=RoadsideLod::None) return false;
     if (batch.buildingLod!=~0u && batch.layer!=SceneryLayer::Skyline) {

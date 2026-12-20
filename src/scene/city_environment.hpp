@@ -131,7 +131,8 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     // image only while there is directional light left to scatter.
     const float gradeDay=smooth(-.035f,.09f,altitude);
     const float lowSun=solarVisibility*(1.f-smooth(.11f,.46f,altitude))*cloudTransmission*mistTransmission;
-    environment.daylightGrade={gradeDay*(refinedLighting?1.f:.82f),wetGround,lowSun};
+    environment.daylightGrade={gradeDay*(refinedLighting?1.f:.82f),wetGround,lowSun,
+                               refinedLighting?1.f:.68f};
     environment.exposureBiasEV=-brightSky*(.19f+.095f*wetGround+.045f*overcast);
     environment.bloomScale*=1.f-brightSky*(.21f+.16f*wetGround);
     // Keep the shadows under overcast skies, without a uniform white veil.
@@ -176,7 +177,18 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         environment.groundColor=blend(environment.groundColor,{.177f,.138f,.107f,1.f},
             .52f*directional*(1.f-wetGround));
         environment.exposureBiasEV-=.068f*brightSky+.045f*brightSky*wetGround;
-        environment.bloomScale*=1.f+.21f*lowSun;
+        // The beam and the diffuse hemisphere respond independently to a
+        // local passing cloud. Return some intercepted light to the sky so
+        // open shade retains colour even between bands of bright sunlight.
+        const float potential=2.64f*solarVisibility*clear*(1.f+.29f*directional+.21f*lowSun);
+        const float scattered=rf::clamp((potential-environment.sunIntensity)/3.4f);
+        environment.ambientIntensity+=.118f*scattered;
+        environment.skyColor=blend(environment.skyColor,{.46f,.565f,.70f,1.f},.38f*scattered);
+        environment.bloomScale*=1.f+.32f*lowSun+.081f*directional;
+        // A low sun also brightens the lower hemisphere under a warm,
+        // hazy horizon. Fade with direct transmission and the solar disc.
+        environment.imageLightingWeight*=1.f-.46f*scattered;
+        environment.skyColor=blend(environment.skyColor,{.405f,.344f,.316f,1.f},.32f*lowSun);
         environment.groundColor=blend(environment.groundColor,{.31f,.176f,.104f,1.f},
             .34f*lowSun*(1.f-.69f*wetGround));
         if (graphics.shadows==gfx::Quality::Ultra)
@@ -200,17 +212,21 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         environment.ambientIntensity*=1.f-.085f*night-.075f*dampNight;
         environment.diffuseIrradiance.strength*=1.f-.10f*night-.115f*dampNight;
         environment.exposureKey*=1.f-.115f*night-.035f*dampNight;
-        environment.exposureBiasEV-=.46f*night+.11f*dampNight;
-        environment.bloomScale*=1.f+.10f*dampNight;
+        environment.exposureBiasEV-=.395f*night+.085f*dampNight;
+        // Keep the pools local. The camera gets a little more colored
+        // scatter in humid air, while skylight lifts unlit bodywork.
+        environment.bloomScale*=1.f+.16f*night+.16f*dampNight;
+        environment.skyColor=blend(environment.skyColor,{.013f,.029f,.052f,1.f},.38f*night);
         environment.skyColor=blend(environment.skyColor,{.009f,.020f,.030f,1.f},.29f*dampNight);
         // A thin layer of clear-air aerosols near the road separates distant
         // rooflines without flattening nearby asphalt. Leave fog-off at zero.
         if (scattering) {
-            const float aerosol=rf::mix(.00031f,.000072f,day)*clear;
+            const float aerosol=rf::mix(.00036f,.000085f,day)*clear+.00032f*lowSun+
+                .00016f*night*overcast*(1.f-seaMist);
             environment.aerial.extinctionPerMetre=std::min(.25f,
                 environment.aerial.extinctionPerMetre+fogScale*aerosol);
             environment.aerial.scaleHeightMetres*=1.f-.24f*clear;
-            environment.aerial.albedo=blend(environment.aerial.albedo,{.433f,.634f,.654f,1.f},.48f*brightSky);
+            environment.aerial.albedo=blend(environment.aerial.albedo,{.431f,.585f,.692f,1.f},.45f*brightSky);
             environment.aerial.albedo=blend(environment.aerial.albedo,{.98f,.54f,.29f,1.f},.63f*lowSun);
             environment.aerial.albedo=blend(environment.aerial.albedo,{.21f,.54f,.66f,1.f},.52f*night);
         }

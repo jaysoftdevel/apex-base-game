@@ -653,6 +653,14 @@ void Game::verifySession() {
     goBack();
     require(screen_==Screen::Pause,"Returning from debug world conditions did not stay paused");
 #endif
+    require(menu_.npcTraffic && race_->trafficEnabled(),"New profile started without civilian traffic");
+    focus_=PauseTraffic;
+    Input toggleTraffic;
+    toggleTraffic.ui.accept=true;
+    render(1.f/60.f,toggleTraffic,false);
+    require(screen_==Screen::Pause && focus_==PauseTraffic && !race_->trafficEnabled() &&
+        race_->traffic().empty() && !loadPreferences(persistence_).menu.npcTraffic &&
+        weather_.sample().seconds==weatherTime,"Pausing and disabling traffic failed");
     act({7});
     require(menu_.hasManualSave,"Save Game did not create its slot");
     act({9});
@@ -682,6 +690,8 @@ void Game::verifySession() {
         race_->weather().secondsUntilChange>=0.f,"Debug overrides leaked into the saved forecast");
 #endif
 
+    require(!race_->trafficEnabled() && race_->traffic().empty(),
+        "Continue did not preserve the traffic switch");
     const int liveMinute=race_->weather().minuteOfDay();
     const int shiftedMinute=(liveMinute+720)%1440;
     show(Screen::Pause);
@@ -709,6 +719,14 @@ void Game::verifySession() {
         "Entering an event lost the open-world day/night preview");
     const auto gridCountdown=race_->countdown();
     show(Screen::Pause);
+    require(!race_->trafficEnabled(),"Traffic preference was lost on event entry");
+    focus_=PauseTraffic;
+    toggleTraffic.ui.accept=false;
+    toggleTraffic.ui.adjust=1;
+    render(1.f/60.f,toggleTraffic,false);
+    require(screen_==Screen::Pause && race_->trafficEnabled() && race_->racers.size()==fieldSize &&
+        loadPreferences(persistence_).menu.npcTraffic && race_->countdown()==gridCountdown,
+        "Restoring traffic changed the race grid, countdown or saved preference");
     act({PauseDayNight});
     require(screen_==Screen::Pause && race_->weather().minuteOfDay()==liveMinute &&
         race_->weather().seconds==weatherTime && race_->countdown()==gridCountdown,

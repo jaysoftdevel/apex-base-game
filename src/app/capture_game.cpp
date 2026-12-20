@@ -43,6 +43,14 @@ void Game::capture(const std::filesystem::path& out) {
         std::ifstream savedMax(path,std::ios::binary);
         std::string priorProfile{std::istreambuf_iterator<char>(savedMax),{}};
         savedMax.close();
+        constexpr std::string_view picking="\nvisibility_buffer=0\n";
+        const auto pickingField=priorProfile.find(picking);
+        if (pickingField==std::string::npos) throw std::runtime_error("Max requested the picking target");
+        priorProfile.replace(pickingField,picking.size(),"\nvisibility_buffer=1\n");
+        jsd::project::atomicWrite(path,priorProfile);
+        const auto upgradedMax=loadPreferences(profile);
+        if (upgradedMax.menu.preset!=GraphicsPreset::Max || upgradedMax.menu.graphics!=priorMax.graphics)
+            throw std::runtime_error("A saved Max preset retained the old picking target");
         constexpr std::string_view maxRange="\nview_distance=6400\n";
         const auto rangeField=priorProfile.find(maxRange);
         if (rangeField==std::string::npos) throw std::runtime_error("The Max draw distance was not saved");
@@ -54,6 +62,7 @@ void Game::capture(const std::filesystem::path& out) {
         auto custom=fresh.menu;
         custom.preset=GraphicsPreset::Custom;
         custom.graphics=graphics(GraphicsPreset::Max);
+        custom.graphics.renderer.visibilityBuffer=true;
         custom.graphics.renderer.viewDistance=1600.f;
         custom.graphics.fieldOfView=67.125f;
         custom.graphics.renderer.motionBlurStrength=.41627f;

@@ -19,6 +19,7 @@ FrameTarget requestedTarget() {
     if (!value) return FrameTarget::Default;
 #endif
     const std::string_view target(value);
+    if (target=="native") return FrameTarget::Native;
     if (target=="2160p60") return FrameTarget::P2160_60;
     if (target=="1440p60") return FrameTarget::P1440_60;
     return FrameTarget::Default;
@@ -86,14 +87,20 @@ void Game::setGraphics() {
     menu_.preset=matchGraphicsPreset(menu_.graphics,menu_.graphicsTier);
     auto settings=menu_.graphics.renderer;
     const auto& caps=renderer_.capabilities();
-    const auto scaleMode=configureMaxBudget(settings,caps,menu_.preset,interactiveTuning_);
+    const auto target=requestedTarget();
+    const bool nativeMax=target==FrameTarget::Native && menu_.preset==GraphicsPreset::Max;
+    const auto scaleMode=configureMaxBudget(settings,caps,menu_.preset,interactiveTuning_ && !nativeMax);
+    if (nativeMax) {
+        settings.renderScale=1.f;
+        settings.gpuTargetHz=0;
+        settings.frameInterpolation=false;
+    }
     adaptiveTemporalScale_=scaleMode!=MaxScaleMode::Fixed;
     adaptiveMinimal_=interactiveTuning_ && menu_.preset==GraphicsPreset::Minimal;
     if (adaptiveMinimal_) settings.renderScale=minimalBudget_.reset(platform_.height);
     settings.renderScale=temporalScale_.reset(settings.renderScale,scaleMode,
         unsigned(std::max(0,platform_.width)),unsigned(std::max(0,platform_.height)),caps.dedicatedVideoMemoryBytes);
-    const auto target=requestedTarget();
-    adaptiveSixty_=interactiveTuning_ && (menu_.preset==GraphicsPreset::High ||
+    adaptiveSixty_=interactiveTuning_ && !nativeMax && (menu_.preset==GraphicsPreset::High ||
         (menu_.preset==GraphicsPreset::Max && target!=FrameTarget::Default));
     if (adaptiveSixty_) {
         settings.gpuProfiling=true;

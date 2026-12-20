@@ -365,6 +365,12 @@ void Game::act(Choice choice) {
             setMap(false);
             show(Screen::Title);
         }
+        if (row==PauseTraffic && race_) {
+            menu_.npcTraffic=!race_->trafficEnabled();
+            race_->setTrafficEnabled(menu_.npcTraffic);
+            renderer_.resetHistory();
+            savePrefs();
+        }
         if (row==PauseDayNight && race_) {
             weather_.toggleDayNight();
             race_->setWeather(weather_.sample());

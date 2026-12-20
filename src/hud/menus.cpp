@@ -286,11 +286,12 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         char clock[24];
         std::snprintf(clock,sizeof(clock),"DEBUG   %02d:%02d",minutes/60,minutes%60);
         rows.push_back({"Day / night  +12 h",clock});
-        list={62,223,420,31}; step=34;
+        rows.push_back({"NPC traffic","",false,true,race->trafficEnabled()});
+        list={62,219,420,29}; step=32;
 #ifndef NDEBUG
         rows.push_back({"World conditions","DEBUG"});
-        list.h=28;
-        step=31;
+        list.h=27;
+        step=29.5f;
 #endif
         if (!m.status.empty()) label(m.status,62,609,14,warning);
         footer("ESC  RESUME      UP / DOWN  SELECT      ENTER  CONFIRM");

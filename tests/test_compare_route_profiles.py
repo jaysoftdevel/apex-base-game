@@ -268,6 +268,39 @@ class CompareProfiles(unittest.TestCase):
             metadata.write_text(clean, encoding="utf-8")
             self.assertEqual(profiles.read_profile(path).info["budget_result"], "PASS")
 
+    def test_max30_wet_beltway_and_legacy_comparison(self):
+        with TemporaryDirectory() as temp:
+            path = self.rtx_capture(Path(temp) / "max30", quality=False, active=False)
+            metadata, frames = path / "route-profile.txt", path / "frames.csv"
+            recipe = metadata.read_text(encoding="utf-8").replace("recipe=4", "recipe=5").replace("mode=rtx", "mode=max30")
+            recipe += ("frame_budget_hz=30\neffective_gpu_target_hz=30\neffective_frame_interpolation=0\n"
+                       "measured_frames=24\nnative_frames=24\ntaa_upscaled_frames=0\nmissed_frames=6\n"
+                       "longest_missed_streak=1\nframe_p95_ms=72\nframe_p99_ms=72\nworst_frame_ms=72\nbudget_result=FAIL\n")
+            metadata.write_text(recipe, encoding="utf-8")
+            old = profiles.read_profile(path)
+            extended = (recipe.replace("=24\n", "=28\n").replace("dxr_shadow_frames=12", "dxr_shadow_frames=14")
+                        .replace("missed_frames=6", "missed_frames=7").replace("frame_p99_ms=72", "frame_p99_ms=100")
+                        .replace("worst_frame_ms=72", "worst_frame_ms=100")) + "wet_beltway=1\n"
+            metadata.write_text(extended, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "7 route scenarios"):
+                profiles.read_profile(path)
+            original = frames.read_text(encoding="utf-8")
+            extra = "".join(line.replace("motorway-max-day-dry", "beltway-max-day-wet").replace(",72,", ",100,")
+                            for line in original.splitlines(keepends=True) if line.startswith("motorway-max-day-dry,"))
+            frames.write_text(original + extra, encoding="utf-8")
+            new = profiles.read_profile(path)
+            self.assertEqual(len(new.scenarios), 7)
+            self.assertEqual(profiles.differences(old, new), [])
+            def worst(a, b):
+                return {r[0]: r[3:10] for r in profiles.report_rows(a, b) if r[1] == "Worst frame"}
+            self.assertEqual(worst(old, new)["motorway-day-dry"], (72, 4, 4, 72, 4, 4, 0))
+            self.assertEqual(worst(old, new)["beltway-day-wet"], (None, 0, 0, 100, 4, 4, None))
+            self.assertEqual(worst(new, old)["beltway-day-wet"], (100, 4, 4, None, 0, 0, None))
+            self.assertEqual(worst(new, new)["beltway-day-wet"], (100, 4, 4, 100, 4, 4, 0))
+            metadata.write_text(recipe, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "invalid route"):
+                profiles.read_profile(path)
+
     def test_raster_reference_and_wave_depth(self):
         with TemporaryDirectory() as temp:
             path = self.capture(Path(temp) / "baseline")

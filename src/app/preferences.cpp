@@ -33,6 +33,7 @@ constexpr unsigned currentPrefsVersion=16u+carCount;
 GraphicsOptions stockMax92() {
     auto options=graphics(GraphicsPreset::Max);
     auto& s=options.renderer;
+    s.visibilityBuffer=true;
     s.renderScale=.95f;
     s.temporalWeight=.86f;
     s.sharpening=.12f;
@@ -182,12 +183,13 @@ Preferences loadPreferences(const std::filesystem::path& path) {
             }
             in>>std::ws;
             // Put units first so older releases can still read them and skip the audio comment.
-            for (unsigned optionIndex=0;optionIndex<4u && in.peek()=='#';++optionIndex) {
+            for (unsigned optionIndex=0;optionIndex<5u && in.peek()=='#';++optionIndex) {
                 std::string option;
                 std::getline(in,option);
                 if (!option.empty() && option.back()=='\r') option.pop_back();
                 if (option=="# apex_relay_units=imperial") m.units=UnitSystem::Imperial;
                 if (option=="# apex_relay_hud=compact") m.compactDrivingHud=true;
+                if (option=="# apex_relay_npc_traffic=off") m.npcTraffic=false;
                 constexpr std::string_view audioTag="# apex_relay_audio=";
                 if (option.starts_with(audioTag)) {
                     unsigned game{},radio{};
@@ -221,6 +223,15 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
+        if (current==GraphicsPreset::Max) {
+            // 0.1.2 and earlier stock profiles requested the picking pass.
+            // Match the entire stored preset so custom preferences survive.
+            auto previous=updated;
+            previous.renderer.visibilityBuffer=true;
+            if (m.graphics==previous) m.graphics=updated;
+            previous.renderer.viewDistance*=.5f;
+            if (m.graphics==previous) m.graphics=updated;
+        }
         const auto lastStock=current==GraphicsPreset::Max?stockMax92():updated;
         if (m.graphics==lastStock) m.graphics=updated;
         if (current==GraphicsPreset::Minimal) {
@@ -329,6 +340,7 @@ void writePreferences(const std::filesystem::path& file,const MenuState& m,
             out<<unsigned(i<body.size()?body[i].installed.paint:0u)<<' ';
         out<<'\n';
         if (m.compactDrivingHud) out<<"# apex_relay_hud=compact\n";
+        if (!m.npcTraffic) out<<"# apex_relay_npc_traffic=off\n";
     }
     gfx::writeSettings(out,g.renderer);
     if (std::filesystem::exists(file)) {
