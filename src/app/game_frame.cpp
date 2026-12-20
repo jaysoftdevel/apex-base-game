@@ -4,12 +4,19 @@
 #include "performance_trace.hpp"
 
 #include "loading_screen.hpp"
+#include <frontier/jobs.hpp>
 #include <iostream>
 #include <jsd/filesystem.hpp>
 #include <jsd/project.hpp>
 #include <sstream>
 
 namespace relay::app {
+
+namespace {
+float frameDelta(double seconds) {
+    return float(std::clamp(seconds,.0001,.125));
+}
+}
 
 void Game::saveScreenshot() {
     const auto capture=[this]{return renderer_.captureRgba();};
@@ -22,7 +29,8 @@ void Game::saveScreenshot() {
         if (writer.finish()) screenshotToastTime_=2.4f;
     }
 }
-gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* timing,bool streamCity) {
+gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* timing,bool streamCity,
+                         DrivingFrames* frames) {
     const bool captureUi=input.screenshot && !input.lostFocus && !drivingView();
     screenshotToastTime_=std::max(0.f,screenshotToastTime_-dt);
     if (loadingScreen_ && loadingScreen_->screenshots().saved()) screenshotToastTime_=2.4f;
@@ -200,21 +208,37 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     }
     if (menu_.showFps) ui_.fps(frameRate_.fps(),screen_==Screen::Race);
     confirmCapture();
-    bool interpolated=false;
-    if (present && screen_==Screen::Race && !input.lostFocus && platform_.window && menu_.vsync &&
-        renderer_.settings().effective.frameInterpolation && dt<.050f) {
-        SDL_DisplayMode mode{};
-        const int display=SDL_GetWindowDisplayIndex(platform_.window);
-        if (display>=0 && SDL_GetCurrentDisplayMode(display,&mode)==0 && mode.refresh_rate>=90) {
-            renderer_.render();
-            interpolated=renderer_.presentInterpolated(.5f);
-            if (interpolated) {
-                presentFrame();
-                renderer_.presentLatest();
+    const auto submitFrame=[&] {
+        if (present && screen_==Screen::Race && !input.lostFocus && platform_.window && menu_.vsync &&
+            renderer_.settings().effective.frameInterpolation && dt<.050f) {
+            SDL_DisplayMode mode{};
+            const int display=SDL_GetWindowDisplayIndex(platform_.window);
+            if (display>=0 && SDL_GetCurrentDisplayMode(display,&mode)==0 && mode.refresh_rate>=90) {
+                renderer_.render();
+                if (renderer_.presentInterpolated(.5f)) {
+                    presentFrame();
+                    renderer_.presentLatest();
+                    return;
+                }
             }
         }
-    }
-    if (!interpolated) renderer_.end();
+        renderer_.end();
+    };
+    // At this point the renderer owns the camera, scene and HUD commands.
+    // No code in submitFrame reads gameplay data. Join before streaming can
+    // publish new city data or any menu action can replace the active race.
+    if (frames && driving && present && !input.screenshot && !input.lostFocus && action.row<0) {
+        const auto next=frames->submit(renderer_.preparationJobs(),[this](double seconds,const Input& commands) {
+            weather_.advance(seconds);
+            race_->setWeather(weather_.sample());
+            return advanceDriving(frameDelta(seconds),commands);
+        },submitFrame);
+        if (timing) {
+            timing->nextSimulationMs=next.simulationMs;
+            timing->simulationOverlapMs=next.overlapMs;
+            timing->simulationJoinMs=next.joinMs;
+        }
+    } else submitFrame();
     if (captureUi) saveScreenshot();
     // Queue city uploads behind the finished image, before Present closes the command list.
     // Published scenery is only used by the next frame.
@@ -261,7 +285,7 @@ void Game::updateMusic(const Input& input) {
     const float musicGain=audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game);
     audio_.setMusic(program,musicGain,program==MusicProgram::Radio && menu_.radioMuted);
 }
-bool Game::frame(double seconds,const Input& input) try {
+bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
     if (input.quit || quit_) {
         if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
         saveSession(false);
@@ -276,7 +300,7 @@ bool Game::frame(double seconds,const Input& input) try {
     const auto began=measure?Clock::now():Clock::time_point{};
     std::optional<FrameMeasurement> measurement;
     if (measure) measurement.emplace(timing);
-    const float dt=float(std::clamp(seconds,.0001,.125));
+    const float dt=frameDelta(seconds);
     const bool focusPause=input.lostFocus && screen_==Screen::Race;
     const bool back=input.ui.back || focusPause || (input.lostFocus && screen_==Screen::GraphicsTest);
     const bool toggleMap=!back && input.map && screen_==Screen::Race && race_;
@@ -290,10 +314,13 @@ bool Game::frame(double seconds,const Input& input) try {
     const auto beforeTick=screen_;
     const bool resultsDrive=screen_==Screen::Results && race_ && race_->racers.front().progress.finish>0.f;
     if (!back && !toggleMap && !mapOpen_ && race_ && (screen_==Screen::Race || resultsDrive)) {
-        weather_.advance(seconds);
-        race_->setWeather(weather_.sample());
+        const auto* prepared=frames?frames->prepared():nullptr;
+        if (!prepared) {
+            weather_.advance(seconds);
+            race_->setWeather(weather_.sample());
+        }
         if (resultsDrive) tickResults(dt);
-        else tick(dt,input);
+        else tick(dt,input,prepared);
     }
     updateMusic(input);
     platform_.dimensions();
@@ -304,12 +331,13 @@ bool Game::frame(double seconds,const Input& input) try {
         else {
             if (menu_.showFps) frameRate_.sample(seconds);
             const bool canStream=drivingView();
+            const float speed=measure && canStream?race_->racers.front().vehicle.speed:0.f;
             const auto renderBegan=measure?Clock::now():Clock::time_point{};
             if (back || toggleMap || beforeTick!=screen_) {
                 Input transition;
                 transition.screenshot=screenshot;
                 render(dt,transition,true,measure?&timing:nullptr,canStream);
-            } else render(dt,input,true,measure?&timing:nullptr,canStream);
+            } else render(dt,input,true,measure?&timing:nullptr,canStream,frames);
             preloadMenuCity();
             if (canStream && drivingView()) {
                 if (measure) {
@@ -318,7 +346,7 @@ bool Game::frame(double seconds,const Input& input) try {
                     timing.frameMs=Milliseconds(end-began).count();
                     timing.simulationMs=Milliseconds(renderBegan-began).count();
                     timing.renderMs=std::max(0.,Milliseconds(end-renderBegan).count()-timing.cityMs);
-                    performanceTrace_->record(timing,renderer_.statistics(),race_->racers.front().vehicle.speed,menu_.vsync);
+                    performanceTrace_->record(timing,renderer_.statistics(),speed,menu_.vsync);
                 }
                 updateDrivingScale(seconds*1000.);
             }

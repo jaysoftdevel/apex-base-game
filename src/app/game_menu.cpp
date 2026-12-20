@@ -365,6 +365,12 @@ void Game::act(Choice choice) {
             setMap(false);
             show(Screen::Title);
         }
+        if (row==PauseDayNight && race_) {
+            weather_.toggleDayNight();
+            race_->setWeather(weather_.sample());
+            // Re-evaluate the sky, exposure and reflections in the same paused view.
+            renderer_.resetHistory();
+        }
 #ifndef NDEBUG
         if (row==PauseWorldConditions && race_) show(Screen::DebugWeather);
 #endif

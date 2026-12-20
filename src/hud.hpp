@@ -33,8 +33,9 @@ enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTrans
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
+constexpr int PauseDayNight=10;
 #ifndef NDEBUG
-constexpr int PauseWorldConditions=10;
+constexpr int PauseWorldConditions=PauseDayNight+1;
 enum DebugWeatherRow { DebugTime, DebugWeatherCondition, DebugWeatherBack };
 #endif
 struct MenuState {

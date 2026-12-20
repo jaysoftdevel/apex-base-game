@@ -682,6 +682,17 @@ void Game::verifySession() {
         race_->weather().secondsUntilChange>=0.f,"Debug overrides leaked into the saved forecast");
 #endif
 
+    const int liveMinute=race_->weather().minuteOfDay();
+    const int shiftedMinute=(liveMinute+720)%1440;
+    show(Screen::Pause);
+    focus_=PauseDayNight;
+    Input toggleClock;
+    toggleClock.ui.accept=true;
+    render(1.f/60.f,toggleClock,false);
+    require(screen_==Screen::Pause && focus_==PauseDayNight &&
+        race_->weather().minuteOfDay()==shiftedMinute && race_->weather().seconds==weatherTime,
+        "The pause menu did not shift the live clock by exactly twelve hours");
+    goBack();
     Input enter;
     enter.ui.accept=true;
     const auto& restricted=layout_.event(Venue::MeridianCircuit);
@@ -694,6 +705,15 @@ void Game::verifySession() {
     tick(1.f/60.f,enter);
     require(!race_->openWorld() && race_->racers.size()==fieldSize && menu_.worldReturn,
         "An Open World race did not enter with seven opponents");
+    require(race_->weather().minuteOfDay()==shiftedMinute,
+        "Entering an event lost the open-world day/night preview");
+    const auto gridCountdown=race_->countdown();
+    show(Screen::Pause);
+    act({PauseDayNight});
+    require(screen_==Screen::Pause && race_->weather().minuteOfDay()==liveMinute &&
+        race_->weather().seconds==weatherTime && race_->countdown()==gridCountdown,
+        "Toggling back from the race grid changed the countdown or the simulation clock");
+    goBack();
     const auto& lateBraker=race_->opponent(1);
     const auto& developingRival=race_->opponent(fieldSize-1u);
     require(lateBraker.pace>developingRival.pace+.10f && lateBraker.reaction>developingRival.reaction+1.f,

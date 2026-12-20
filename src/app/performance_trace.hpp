@@ -15,6 +15,7 @@ struct FramePhases {
     double frameMs{},simulationMs{},renderMs{},presentMs{},cityMs{},sceneMs{};
     std::optional<double> mainCpuMs;
     jsd::AssetReadStatistics assets;
+    double nextSimulationMs{},simulationOverlapMs{},simulationJoinMs{};
 };
 
 // Enabled only for a diagnostic run. Observes the calling thread, including waits inside asset reads.

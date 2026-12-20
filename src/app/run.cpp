@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
+#include <frontier/jobs.hpp>
 #include <iostream>
 #include <jsd/asset_package.hpp>
 #include <jsd/assets.hpp>
@@ -20,6 +22,19 @@ namespace relay::app {
 namespace {
 constexpr char title[]="Apex Relay";
 constexpr auto optionalShaderBudget=std::chrono::milliseconds(2500);
+
+bool pipelineEnabled() {
+    if (rf::availableHardwareThreads()<2) return false;
+#ifdef _MSC_VER
+    char value[24]{};
+    std::size_t length{};
+    if (getenv_s(&length,value,sizeof(value),"APEX_FRAME_PIPELINE")) return true;
+#else
+    const auto* value=std::getenv("APEX_FRAME_PIPELINE");
+    if (!value) return true;
+#endif
+    return std::string_view(value)!="0";
+}
 }
 
 int runApexRelay(int argc,char** argv) {
@@ -331,13 +346,16 @@ int runApexRelay(int argc,char** argv) {
         game.startInteractive(trace?&*trace:nullptr,*loadingScreen);
         loadingScreen->update("Opening main menu",1.f,true);
         Controls controls(platform);
+        DrivingFrames frames(controls);
+        const bool overlap=pipelineEnabled();
         auto previous=Clock::now();
         for (;;) {
             const auto now=Clock::now();
             const double seconds=std::chrono::duration<double>(now-previous).count();
             previous=now;
             if (trace) trace->observeInterval(seconds);
-            if (!game.frame(seconds,controls.poll(game.canOrbit(),game.drivingView(),game.mapOpen()))) return 0;
+            const auto& slot=frames.acquire(game.canOrbit(),game.drivingView(),game.mapOpen());
+            if (!game.frame(slot.seconds,slot.input,overlap?&frames:nullptr)) return 0;
             if (platform.width<=0 || platform.height<=0) SDL_Delay(16);
             else if (!game.drivingView()) SDL_Delay(1);
         }

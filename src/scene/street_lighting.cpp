@@ -76,6 +76,8 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     const bool volume=moisture>.001f && quality>=2u &&
         renderer.settings().effective.volumetricFog>=gfx::Quality::Medium;
     const bool refined=quality>=3u && renderer.settings().requested.illuminationQuality==gfx::Quality::Ultra;
+    const auto& optics=renderer.settings().effective;
+    const float lens=optics.bloom!=gfx::Quality::Off && quality>=2u?rf::clamp(optics.bloomStrength*8.f):0.f;
     const float film=smooth(.10f,.92f,weather.wetness);
     // Keep the emitted flux independent of dry versus wet pavement. The Max
     // surface model handles absorption. Only the path through rain and fog
@@ -96,7 +98,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             const float pool=source.spotPattern==gfx::SpotPattern::Roadway?.59f:streetPoolScale;
             // Reserve contrast between lamp pools at intersections. Isolated
             // luminaires keep their reach without stacking multiple hot spots.
-            const float separation=refined?rf::mix(.87f,1.10f,smooth(.50f,1.f,overlap)):1.f;
+            const float separation=refined?rf::mix(.63f,.98f,smooth(.50f,1.f,overlap)):1.f;
             light.intensity*=power*rangeFade*overlap*pool*poolTransmission*separation;
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
@@ -106,7 +108,11 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             light.shadowStrength=light.castShadow?shadowFade:0.f;
             if (light.castShadow)
                 shadows.volumes[shadows.count++]=gfx::detail::spotInfluence(light.position,light.direction,light.radius,light.outerCone);
-            light.contactShadowReach=quality>=2u?.91f*(1.f-smooth(18.f,35.f,distance)):0.f;
+            // Only resolve the last few centimetres of contact in camera
+            // depth. Long rays here repeat the bumper at each sample. Fill
+            // lights have no physical emitter and cannot cast a silhouette.
+            light.contactShadowReach=quality>=2u && !scenery::junctionFill(source)?
+                .23f*(1.f-smooth(18.f,35.f,distance)):0.f;
             // Keep the strip geometry in wet highlights beyond the near
             // pool so a receding reflection never snaps to a point source.
             const float detail=refined?1.f-smooth(112.f+44.f*film,242.f+68.f*film,distance):
@@ -125,7 +131,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         if (scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
         const float opticScale=std::clamp(source.sourceRadiusMetres/.11f,.50f,1.f);
         const float far=smooth(465.f,streetLampVisibility,distance);
-        const float size=rf::mix(.24f,.61f,far)*opticScale;
+        const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale;
         const float fade=1.f-smooth(1662.f,streetLampVisibility,distance);
         const auto sightLine=view.origin-source.position;
         const float sightLength=std::sqrt(distanceSquared+sightLine.y*sightLine.y);
@@ -134,11 +140,18 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         const float aperture=.43f+.57f*smooth(-.32f,.78f,facing);
         const float opticalDepth=sightLength*opticalExtinction;
         const float throughAir=refined?std::exp(-opticalDepth):1.f/(1.f+opticalDepth);
-        auto color=colored(source.color,3.8f);
-        color.a=power*(.07f+.93f*smooth(6.f,61.f,distance))*rf::mix(1.f,.75f,far)*opticScale*fade*aperture*throughAir;
+        auto color=colored(source.color,4.7f);
+        color.a=power*(.26f+.74f*smooth(6.f,61.f,distance))*rf::mix(1.f,.48f,far)*opticScale*fade*aperture*throughAir;
+        if (lens>0.f && distance<260.f) {
+            auto spill=colored(source.color,.53f);
+            spill.a=lens*power*aperture*opticScale*throughAir*(.56f+.44f*moisture)*
+                smooth(3.f,15.f,distance)*(1.f-smooth(102.f,260.f,distance));
+            if (spill.a>.003f) glows.push_back({source.position+V3{0,-.10f,0},{},spill,
+                .89f+.008f*distance,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
+        }
         if (quality>=1u && moisture>.01f && distance<138.f && distance>3.f) {
             // Lens veil remains available where the volumetric pass is disabled.
-            auto veil=colored(source.color,1.24f);
+            auto veil=colored(source.color,1.82f);
             veil.a=moisture*power*aperture*smooth(3.f,15.f,distance)*
                 (1.f-smooth(98.f,138.f,distance))*(volume?.068f:.112f);
             if (refined) {

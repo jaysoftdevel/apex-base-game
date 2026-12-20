@@ -421,13 +421,14 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const float beads=.66f*smooth(.0f,.88f,weather.rain)*rainExposure(center);
         return rf::mix(vehicle.bodyWetness,1.f,beads);
     };
+    const auto& shadowSettings=renderer_.settings().effective;
     const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,const std::array<Wheel,4>& wheels,
                                  float distance,uint64_t serial) {
         const float reach=options_.geometry>=2u?55.f:24.f;
-        if (distance>reach || preloadView) return;
+        if (distance>reach || preloadView || shadowSettings.ambientOcclusion!=gfx::Quality::Off) return;
         const float visibility=1.f-smooth(.62f*reach,reach,distance);
-        vehicleContacts(vehicle.spec(),pose,wheels,tyreShade_,serial,visibility,tailNight,refinedVehicles,
-            renderer_.settings().effective.shadows==gfx::Quality::Off,
+        vehicleContacts(vehicle.spec(),pose,wheels,vehicle.damage,tyreShade_,serial,visibility,
+            shadowSettings.shadows==gfx::Quality::Off?1.f:tailNight,
             [&](const gfx::Draw& draw) { renderer_.submit(draw); });
     };
     const auto exhaustSample=vfx.takeExhaustSample();
@@ -468,7 +469,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment,i!=0u || !bumperOnly || filmCamera};
         const auto id=(1ull<<46)+i*256u;
-        look.stableShadow=refinedVehicles;
+        look.stableShadow=shadowSettings.shadows!=gfx::Quality::Off;
         look.indicators=distance<108.f?race.litIndicators(i):0u;
         if (i) {
             look.headlampGain=trafficHeadlampGain;
@@ -479,7 +480,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             // Keep the running optic distinct from braking under night exposure.
             // A disabled circuit remains completely dark.
             const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,1.f);
-            look.tailLampGain=rf::mix(1.f,2.34f,tailNight)*cover.transmission;
+            look.tailLampGain=rf::mix(1.f,8.35f,tailNight)*cover.transmission;
         }
         if (look.drawInCamera) contactShades(vehicle,pose,wheels,distance,(1ull<<52)+uint64_t(i)*8u);
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
@@ -495,7 +496,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (i==0) {
             drawPlayerLights(art,lod,pose,look,lighting,wheels);
             if (!preloadView && !cockpit && look.drawInCamera)
-                drawStreetInk(sceneSprites_,vehicle,pose,wheels,weather.seconds,nitrousView_,options_.particles);
+                drawStreetInk(sceneSprites_,vehicle,pose,weather.seconds,nitrousView_,options_.particles);
             // Follow actual outlet geometry. A single short-lived pool lights the road
             // under the tail while separate hot cores stay fixed to the exhaust banks.
             if (nitrousView_>.022f && !spec.electric && !vehicle.disabled() && !preloadView) {
@@ -567,7 +568,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.rearLampFill=npcTailFill*lightFade;
         look.frontLampFill=npcFrontLights-npcHeadlights;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
-        look.stableShadow=refinedVehicles;
+        look.stableShadow=shadowSettings.shadows!=gfx::Quality::Off;
         look.indicators=traffic.litIndicators();
         const auto wheels=vehicle.interpolatedWheels(alpha);
         contactShades(vehicle,pose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);

@@ -53,6 +53,7 @@ private:
     void roadsideParticles(const RoadsideImpact&,std::optional<float> floor);
     void ageParticles(float dt);
     bool emitInterval(float dt);
+    void tireSmoke(const Wheel&,V3 forward,float outward,float tread,const WeatherFrame&,float emission);
     struct WheelSpray { float droplets{}, mist{}; };
     void spray(const Wheel&,WheelSpray&,V3 motion,V3 outward,float tread,const WeatherFrame&,
                const jsd::PhysicsWorld*,float emission=1.f);

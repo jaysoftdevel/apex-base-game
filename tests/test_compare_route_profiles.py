@@ -1,4 +1,6 @@
 import csv
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -49,6 +51,31 @@ class CompareProfiles(unittest.TestCase):
             self.assertEqual(measurements["city-night-wet", "GPU frame P95"][3:6], (15, 2, 4))
             self.assertEqual(measurements["city-night-wet", "Route structures retained median"][3:6], (43, 1, 4))
             self.assertEqual(measurements["city-night-wet", "Missing visible structures peak"][3:6], (1, 1, 4))
+
+    def test_optional_pipeline_counters(self):
+        with TemporaryDirectory() as temp:
+            before = self.capture(Path(temp) / "before")
+            after = self.capture(Path(temp) / "after")
+            old = profiles.read_profile(before)
+            self.assertFalse(any(row[1] == "Indirect commands median" for row in profiles.report_rows(old, old)))
+            frames = after / "frames.csv"
+            lines = frames.read_text(encoding="utf-8").splitlines()
+            lines[0] += ",graph_reused_bytes,command_recording_lanes,opaque_depth_prepass,indirect_commands,async_occlusion,async_shadow_tiles"
+            for i in range(1, len(lines)):
+                lines[i] += f",{i % 4 * 1048576},4,1,640,{i % 2},{i % 2 * 16384}"
+            frames.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            (after / "streaming.csv").write_text(
+                "scenario,frame,tile_workers,visibility_workers\ncity-high-night-wet,3,7,5\n", encoding="utf-8")
+            new = profiles.read_profile(after)
+            rows = {r[1]: r for r in profiles.report_rows(old, new) if r[0] == "city-night-wet"}
+            self.assertEqual(rows["Graph storage reused peak"][3:10], (None, 0, 4, 3, 4, 4, None))
+            self.assertEqual(rows["Visibility lanes peak"][6:9], (5, 1, 4))
+            self.assertEqual(rows["Tile preparation lanes peak"][6:9], (7, 1, 4))
+            self.assertEqual(rows["Command recording lanes peak"][6], 4)
+            self.assertEqual(rows["Indirect commands median"][6], 640)
+            self.assertEqual(rows["Async AO coverage"][6], 50)
+            self.assertEqual(rows["Async shadow tiles peak"][6], 16384)
+            self.assertEqual(rows["Early depth coverage"][6], 100)
 
     def test_legacy_dx11_zeros_are_unavailable(self):
         with TemporaryDirectory() as temp:
@@ -173,6 +200,43 @@ class CompareProfiles(unittest.TestCase):
             lines[i] += f",1,{i % 2},{int(active)},80,8388608"
         frames.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
+
+    def test_pipeline_pair_uses_isolated_processes_and_checks_counters(self):
+        def simulate(args, **kwargs):
+            if "--gpu-info" in args:
+                return
+            self.assertEqual(args[4:7], ["--dx12", "--release", "--max30-profile"])
+            self.assertEqual(args[-3:], ["--size", "1920x1080", "--windowed"])
+            target = Path(args[7])
+            direct = target.name == "direct"
+            for key in profile_rtx.PIPELINE_SWITCHES:
+                self.assertEqual(kwargs["env"].get(key), "0" if direct else None)
+            path = self.rtx_capture(target / "ApexRelay-FPS-1", quality=False, active=False)
+            metadata = path / "route-profile.txt"
+            recipe = metadata.read_text(encoding="utf-8").replace("recipe=4", "recipe=5").replace("mode=rtx", "mode=max30")
+            recipe += ("frame_budget_hz=30\neffective_gpu_target_hz=30\neffective_frame_interpolation=0\n"
+                       "measured_frames=24\nnative_frames=24\ntaa_upscaled_frames=0\nmissed_frames=6\n"
+                       "longest_missed_streak=1\nframe_p95_ms=72\nframe_p99_ms=72\nworst_frame_ms=72\nbudget_result=FAIL\n")
+            metadata.write_text(recipe, encoding="utf-8")
+            frames = path / "frames.csv"
+            lines = frames.read_text(encoding="utf-8").splitlines()
+            lines[0] += ",indirect_commands,worker_command_lists,async_compute_dispatches"
+            for i in range(1, len(lines)):
+                lines[i] += ",0,0,0" if direct else ",430,4,2"
+            frames.write_text("\n".join(lines)+"\n", encoding="utf-8")
+
+        with TemporaryDirectory() as temp, patch.object(profile_rtx.subprocess, "run", side_effect=simulate), \
+                patch.dict(profile_rtx.os.environ, {"JSD_D3D12_INDIRECT": "1"}):
+            folder = Path(temp)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                profile_rtx.capture(folder, "1920x1080", True, pipeline=True)
+            self.assertIn("pipeline 30 FPS budget FAIL, missed 6 / 24", output.getvalue())
+            self.assertIn("async_compute_dispatches active in 24 / 24 frames", output.getvalue())
+            self.assertEqual(profile_rtx.os.environ["JSD_D3D12_INDIRECT"], "1")
+            text = (folder / "direct-vs-pipeline.csv").read_text(encoding="utf-8")
+            self.assertIn("Indirect commands median", text)
+            self.assertIn("Async compute dispatches median", text)
 
     def test_adaptive_max30_verdict_and_resolution(self):
         with TemporaryDirectory() as temp:

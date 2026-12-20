@@ -62,7 +62,7 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
     // remains monotone. Keep the full signal on the Basic fallback path.
     const bool hybrid=refined && options_.streetReflections==StreetReflections::Hybrid &&
         renderer_.settings().effective.reflections==gfx::Quality::Ultra;
-    const float coupling=hybrid?.006f/(.08f+.92f*reflection):1.f;
+    const float coupling=hybrid?.037f/(.12f+.88f*reflection):1.f;
     const Color emission=hybrid?Color{1.f,.018f,.007f,1.f}:rearRed;
     for (unsigned side=0;side<2;++side) {
         const float output=art.lampOutput(damage,side,false,rear.lod);

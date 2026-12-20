@@ -235,7 +235,11 @@ bool RaceEffects::emitInterval(float dt) {
 void RaceEffects::spray(const Wheel& wheel,WheelSpray& flow,V3 motion,V3 outward,float tread,
                        const WeatherFrame& weather,const jsd::PhysicsWorld* world,float emission) {
     constexpr float interval=1.f/24.f;
-    const float speed=std::hypot(wheel.groundSpeed,wheel.lateralSpeed);
+    const float pathSpeed=std::hypot(wheel.groundSpeed,wheel.lateralSpeed);
+    // A spinning tire can lift standing water even if the body barely moves.
+    // Water pickup depends on tread speed, but only actual travel sweeps the source.
+    const float pickup=.44f*std::abs(wheel.longitudinalSlipSpeed)*(1.f-smooth(1.f,6.f,pathSpeed));
+    const float speed=std::max(pathSpeed,pickup);
     const float depth=std::clamp(wheel.surface.waterDepth,0.f,.036f);
     const auto normal=wheel.normal;
     const auto travel=rf::normalized(motion-normal*rf::dot(motion,normal));
@@ -256,8 +260,8 @@ void RaceEffects::spray(const Wheel& wheel,WheelSpray& flow,V3 motion,V3 outward
     const auto origin=wheel.contact-travel*.11f+side*(tread*.37f)+normal*.067f;
     // Fill the swept contact interval at motorway speed. Restrict the
     // extrapolation on sharply banked or uneven surfaces.
-    const float sweep=density_==3u?std::min(speed*interval,rf::mix(.75f,2.4f,smooth(.88f,.99f,normal.y))):
-        std::min(.65f,speed*interval);
+    const float sweep=density_==3u?std::min(pathSpeed*interval,rf::mix(.75f,2.4f,smooth(.88f,.99f,normal.y))):
+        std::min(.65f,pathSpeed*interval);
     const V3 jet=travel*(speed*(.14f+.065f*puddle))+side*spread+normal*height;
     // One static ray per nearby wheel clamps the whole jet against a curb, wall or barrier.
     float room=1.f;
@@ -356,6 +360,50 @@ void RaceEffects::sprayTraffic(const Race& race,V3 eye) {
         }
     }
 }
+void RaceEffects::tireSmoke(const Wheel& wheel,V3 forward,float outward,float tread,
+                            const WeatherFrame& weather,float emission) {
+    // At 24 emission samples/s, use stochastic rounding so small slip events
+    // are not forced to produce at least one puff per sample. No new batch.
+    const float amount=wheel.rubberSmoke;
+    const auto rnd=[&]() { return random01(++sequence_); };
+    const float rate=std::array{0.f,22.f,40.f,61.f}[density_]*emission;
+    const unsigned count=unsigned(amount*rate/24.f+rnd());
+    if (!count) return;
+    const auto normal=wheel.normal;
+    const auto rolling=wheelHeading(forward,wheel);
+    const auto across=rf::normalized(rf::cross(normal,rolling));
+    const auto motion=rolling*wheel.groundSpeed+across*wheel.lateralSpeed;
+    const auto treadSlip=across*wheel.lateralSpeed-rolling*wheel.longitudinalSlipSpeed;
+    // The smoke leaves with a small fraction of local tread speed. It is
+    // entrained in the wake, rises and relaxes toward the surrounding wind.
+    const float slipSpeed=rf::length(treadSlip);
+    const auto jet=treadSlip*(1.55f/(12.f+slipSpeed));
+    const auto wind=weather.wind*.76f;
+    const float life=.75f+.78f*amount;
+    const auto sweep=motion*(1.f/std::max(24.f,rf::length(motion)*.64f));
+    const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
+    for (unsigned j=0;j<count && particles_.size()<limit;++j) {
+        const float phase=(float(j)+rnd())/float(count);
+        const float eddy=rnd(),local=rnd()-.5f;
+        gfx::ParticleSprite sprite;
+        sprite.position=wheel.contact-sweep*phase+across*(tread*(.27f*outward+.78f*local))+
+                        normal*(.08f+.065f*eddy);
+        const float carry=.052f+.055f*rnd();
+        const float spread=.27f+.51f*rnd();
+        sprite.velocity=motion*carry+jet*(.42f+.72f*eddy)+
+                        across*(outward*spread+.72f*local)+
+                        normal*(.32f+.68f*eddy)+wind*.14f;
+        sprite.style=gfx::ParticleStyle::Smoke;
+        const float grey=.48f+.12f*rnd();
+        sprite.color={grey,grey,grey*.987f,(.058f+.112f*amount)*(.78f+.36f*rnd())};
+        sprite.size=(.135f+.175f*amount)*(.80f+.53f*rnd());
+        sprite.rotation=rnd()*rf::pi*2.f;
+        sprite.softness=.25f+.18f*eddy;
+        sprite.flight=gfx::ParticleFlight{wind,normal,0.f,.85f+.64f*amount,1.56f+.61f*rnd(),
+                                            rf::dot(wheel.contact,normal)};
+        particles_.push_back({sprite,life*(.75f+.43f*rnd()),0.f,0.f,0.f});
+    }
+}
 void RaceEffects::surfaceParticles(const Vehicle& car,V3 forward,const WeatherFrame& weather,
                                    std::span<WheelSpray> flows,const jsd::PhysicsWorld* world) {
     const auto velocity=car.state.velocity;
@@ -369,27 +417,18 @@ void RaceEffects::surfaceParticles(const Vehicle& car,V3 forward,const WeatherFr
             if (wheel.grounded && ground.loose<=.38f && ground.waterDepth>=.00014f) {
                 // In a slide, the rear contact velocity can be several m/s
                 // sideways relative to the chassis centre.
-                const auto motion=density_==3u?
+                auto motion=density_==3u?
                     velocity+rf::cross(car.state.angularVelocity,wheel.contact-car.state.position):velocity;
+                if (speed<6.f && std::abs(wheel.longitudinalSlipSpeed)>3.f)
+                    motion=motion-wheelHeading(forward,wheel)*(.44f*wheel.longitudinalSlipSpeed*
+                        (1.f-smooth(1.f,6.f,speed)));
                 spray(wheel,flows[j],motion,right*side,car.spec().tread(j<2),weather,world);
             } else flows[j]={};
         }
         if (!wheel.grounded) continue;
-        if (speed<14.f && ground.waterDepth<.00024f) {
-            const float burnout=poweredSlip(car,j)*smooth(.30f,.95f,std::abs(wheel.longitudinalSlipSpeed))*
-                (1.f-smooth(5.5f,14.f,speed))*(1.f-smooth(.10f,.55f,weather.rain));
-            if (burnout>.055f) {
-                const auto away=wheelHeading(forward,wheel)*(car.gear<0?1.f:-1.f);
-                const auto p=wheel.contact+wheel.normal*.11f+right*(car.spec().tread(j<2)*.24f*side);
-                const auto drift=away*(.37f+.85f*burnout)+right*(.37f*side)+weather.wind*.22f;
-                const unsigned billows=1u+unsigned(burnout*float(density_)*1.8f);
-                emit(billows,p,velocity*.11f+drift+wheel.normal*.66f,gfx::ParticleStyle::Smoke,
-                    {.58f,.61f,.65f,.16f+.15f*burnout},.15f+.18f*burnout,.93f+.45f*burnout,
-                    .58f,.39f,.94f,0.f);
-                continue;
-            }
-        }
-        if (flows.empty()) continue; // Ambient cars only need the powered-wheel effect here.
+        if (wheel.rubberSmoke>0.f && ground.waterDepth<.00014f)
+            tireSmoke(wheel,forward,side,car.spec().tread(j<2),weather,flows.empty()?.42f:1.f);
+        if (flows.empty()) continue; // Traffic has its own water budget.
         if (speed<5.f || (j<2 && wheel.skid<.45f && wheel.hydroplaning<.19f)) continue;
         const V3 p=wheel.contact+wheel.normal*.065f;
         if (ground.loose>.55f) {
@@ -401,22 +440,6 @@ void RaceEffects::surfaceParticles(const Vehicle& car,V3 forward,const WeatherFr
                  .19f+.27f*dust,1.14f,2.5f,.15f,1.03f,.42f);
             if (density_>=2 && wheel.skid>.41f && ground.compaction<.67f)
                 emit(1,p,velocity*.36f+wheel.normal*.96f,gfx::ParticleStyle::Sand,{.49f,.31f,.16f,.62f},.048f,.49f,2.7f,-10.f,.38f,.45f);
-        } else if (ground.waterDepth<.00014f && wheel.skid>.30f && speed>10.f) {
-            const float rubberSlip=smooth(.3f,.9f,wheel.skid);
-            const unsigned billows=1u+unsigned(rubberSlip*std::array{0.f,2.f,4.f,6.f}[density_]);
-            // Spread smoke across the contact path, taper it with slip, and let
-            // the plume drift outward without continuing at the car's speed.
-            const float plume=rf::clamp((.36f+.64f*rubberSlip)*(1.f-.68f*weather.rain));
-            const float eddy=random01(sequence_+j*671u+19u);
-            const float lift=.23f+(.33f+.45f*eddy)*plume;
-            const auto drift=right*(side*(.29f+.53f*plume))+weather.wind*.26f;
-            const auto plumeRoot=p+right*((eddy-.5f)*.19f)+wheel.normal*(eddy*.062f);
-            emit(billows,plumeRoot,velocity*(.068f+eddy*.068f)+drift+wheel.normal*lift,gfx::ParticleStyle::Smoke,
-                 {.46f,.49f,.54f,(.045f+.125f*plume)*(.66f+.48f*eddy)},.13f+.17f*plume,.54f+.54f*plume,
-                 1.05f+.64f*plume,.32f,1.21f,0.f,.27f,wheel.contact.y);
-            if (density_>=2u && plume>.58f && eddy>.51f)
-                emit(1u,plumeRoot,drift*1.41f+wheel.normal*(.49f+eddy),gfx::ParticleStyle::Smoke,
-                     {.49f,.53f,.57f,.043f*plume},.34f,.91f,1.26f,.13f,.91f,0.f,.27f,wheel.contact.y);
         }
     }
 }
@@ -431,7 +454,10 @@ void RaceEffects::exhaust(const Vehicle& car,const Mat4& pose,const VehicleFitme
     const auto& spec=car.spec();
     const float reach=std::array{0.f,22.f,47.f,72.f}[density_];
     if (distance>=reach || spec.electric || car.disabled() || car.rpm<spec.idle*.50f) return;
-    const float visible=(1.f-smooth(reach*.70f,reach,distance))*(1.f-smooth(14.f,34.f,car.speed));
+    // A healthy engine does not continuously produce visible soot. Humidity
+    // is approximated from local fog and rain for short condensation wisps.
+    const float condensation=std::max(smooth(.09f,.48f,weather.fog),.56f*smooth(.05f,.85f,weather.rain));
+    const float visible=condensation*(1.f-smooth(reach*.70f,reach,distance))*(1.f-smooth(8.f,21.f,car.speed));
     if (visible<=.02f) return;
     const float flow=smooth(spec.idle*.72f,spec.redline*.69f,car.rpm);
     const auto rear=rf::transformVector(pose,{0,0,-1});
@@ -439,9 +465,9 @@ void RaceEffects::exhaust(const Vehicle& car,const Mat4& pose,const VehicleFitme
     const auto velocity=car.state.velocity*.23f+rear*(.67f+flow*1.22f)+up*.14f+weather.wind*.29f;
     const auto puff=[&](V3 outlet) {
         outlet.z-=spec.massCenter()+.069f;
-        emit(1,rf::transformPoint(pose,outlet),velocity,gfx::ParticleStyle::Smoke,
-            {.68f,.71f,.73f,visible*(.13f+.033f*flow+.019f*weather.wetness)},
-            .058f+.032f*flow,.56f+.26f*flow,.12f,.29f,1.64f,.08f,.042f);
+        emit(1,rf::transformPoint(pose,outlet),velocity,gfx::ParticleStyle::Steam,
+            {.66f,.66f,.66f,visible*(.09f+.052f*flow)},
+            .049f+.029f*flow,.36f+.19f*flow,.12f,.29f,1.64f,.08f,.042f);
     };
     bool fitted=false;
     for (const unsigned bank:{0u,1u,2u}) {
@@ -600,11 +626,11 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
             const auto& v=traffic.vehicle;
             const V3 offset=v.state.position-player.state.position;
             if (rf::dot(offset,offset)>=reach*reach) continue;
-            const bool burnoutCandidate=v.throttle>=.48f && v.speed<14.f;
+            const bool smoking=std::ranges::any_of(v.wheels,[](const Wheel& w) { return w.rubberSmoke>0.f; });
             const bool damaged=v.damage.engine>.23f || (v.bottoming>.23f && v.speed>10.f);
-            if (!burnoutCandidate && !damaged) continue;
+            if (!smoking && !damaged) continue;
             const auto pose=v.pose(1.f);
-            if (burnoutCandidate)
+            if (smoking)
                 surfaceParticles(v,rf::transformVector(pose,{0,0,1}),race.weather(),{},nullptr);
             if (damaged) wreckEffects(v,pose);
         }

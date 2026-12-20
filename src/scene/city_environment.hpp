@@ -101,8 +101,8 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         1.f,verticalScale,blend(clearAir,cloudTint,std::max(overcast,.86f*seaMist)),
         rf::mix(.96f,.52f,day)*(1.f-.26f*twilight-.12f*rain)};
     const float atmosphericGlow=std::max(.78f*seaMist,.64f*rain);
-    environment.bloomScale=(refinedLighting?rf::mix(1.15f,1.05f,day)+.14f*twilight:
-        rf::mix(.94f,.82f,day))*(1.f-.25f*atmosphericGlow);
+    environment.bloomScale=(refinedLighting?rf::mix(1.78f,1.05f,day)+.14f*twilight:
+        rf::mix(1.32f,.82f,day))*(1.f+rf::mix(.20f,-.25f,day)*atmosphericGlow);
     environment.diffuseIrradiance.strength=rf::mix(.99f,.098f,day)*(1.f-.13f*wetGround)*
         (1.f+.17f*overcast+.09f*twilight);
 
@@ -123,6 +123,21 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.rainIntensity=rain;
     // Let night streets keep their natural brightness relative to light sources.
     environment.exposureKey=rf::mix(.128f,.17f,day);
+    // Keep room for sunlit paint and wet highlights as the sky brightens.
+    // The bias is outside the adaptation loop, including with a fixed exposure.
+    const float brightSky=smooth(.018f,.39f,altitude);
+    // The ground can still be wet after the cloud deck breaks. Never use
+    // wetness to darken the sun or to add fog. A setting sun warms the
+    // image only while there is directional light left to scatter.
+    const float gradeDay=smooth(-.035f,.09f,altitude);
+    const float lowSun=solarVisibility*(1.f-smooth(.11f,.46f,altitude))*cloudTransmission*mistTransmission;
+    environment.daylightGrade={gradeDay*(refinedLighting?1.f:.82f),wetGround,lowSun};
+    environment.exposureBiasEV=-brightSky*(.19f+.095f*wetGround+.045f*overcast);
+    environment.bloomScale*=1.f-brightSky*(.21f+.16f*wetGround);
+    // Keep the shadows under overcast skies, without a uniform white veil.
+    environment.ambientIntensity*=1.f-.105f*brightSky*diffuseCloud;
+    environment.aerial.albedo=blend(environment.aerial.albedo,{.44f,.53f,.65f,1.f},
+        brightSky*(.24f+.28f*poorVisibility));
     const float clearSkyVisibility=(1.f-smooth(.22f,.65f,weather.cloud))*(1.f-smooth(.07f,.47f,weather.fog))*(1.f-rain);
     const float nightVisibility=1.f-smooth(-.32f,-.135f,altitude);
     environment.stars.intensity=.90f*nightVisibility*clearSkyVisibility;
@@ -150,10 +165,18 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         // from the shadows. Keep the diffuse cover when the sun is obscured.
         const float clear=cloudTransmission*mistTransmission;
         const float directional=day*clear;
-        const float lowSun=solarVisibility*(1.f-smooth(.06f,.46f,altitude))*clear;
-        environment.sunIntensity*=1.f+.18f*directional+.095f*lowSun;
-        environment.ambientIntensity*=1.f-.125f*directional;
-        environment.skyColor=blend(environment.skyColor,{.32f,.48f,.735f,1.f},.33f*directional);
+        environment.sunIntensity*=1.f+.29f*directional+.21f*lowSun;
+        environment.ambientIntensity*=1.f-.235f*directional-.075f*lowSun;
+        // Separate cool indirect light from warmer sunlit surfaces. Keep
+        // enough diffuse fill under a solid cloud deck to retain car detail.
+        environment.skyColor=blend(environment.skyColor,{.284f,.486f,.627f,1.f},.63f*directional);
+        environment.skyColor=blend(environment.skyColor,{.239f,.339f,.377f,1.f},.68f*brightSky*overcast);
+        environment.sunColor=blend(environment.sunColor,
+            {environment.sunColor.r,environment.sunColor.g*.938f,environment.sunColor.b*.809f,1.f},directional);
+        environment.groundColor=blend(environment.groundColor,{.177f,.138f,.107f,1.f},
+            .52f*directional*(1.f-wetGround));
+        environment.exposureBiasEV-=.068f*brightSky+.045f*brightSky*wetGround;
+        environment.bloomScale*=1.f+.21f*lowSun;
         environment.groundColor=blend(environment.groundColor,{.31f,.176f,.104f,1.f},
             .34f*lowSun*(1.f-.69f*wetGround));
         if (graphics.shadows==gfx::Quality::Ultra)
@@ -176,31 +199,44 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         const float dampNight=night*wetGround;
         environment.ambientIntensity*=1.f-.085f*night-.075f*dampNight;
         environment.diffuseIrradiance.strength*=1.f-.10f*night-.115f*dampNight;
-        environment.exposureKey*=1.f+.034f*night-.033f*dampNight;
-        environment.bloomScale*=1.f+.075f*dampNight;
+        environment.exposureKey*=1.f-.115f*night-.035f*dampNight;
+        environment.exposureBiasEV-=.46f*night+.11f*dampNight;
+        environment.bloomScale*=1.f+.10f*dampNight;
         environment.skyColor=blend(environment.skyColor,{.009f,.020f,.030f,1.f},.29f*dampNight);
         // A thin layer of clear-air aerosols near the road separates distant
         // rooflines without flattening nearby asphalt. Leave fog-off at zero.
         if (scattering) {
-            const float aerosol=rf::mix(.000095f,.000072f,day)*clear;
+            const float aerosol=rf::mix(.00031f,.000072f,day)*clear;
             environment.aerial.extinctionPerMetre=std::min(.25f,
                 environment.aerial.extinctionPerMetre+fogScale*aerosol);
             environment.aerial.scaleHeightMetres*=1.f-.24f*clear;
-            environment.aerial.albedo=blend(environment.aerial.albedo,{.95f,.61f,.38f,1.f},.35f*lowSun);
+            environment.aerial.albedo=blend(environment.aerial.albedo,{.433f,.634f,.654f,1.f},.48f*brightSky);
+            environment.aerial.albedo=blend(environment.aerial.albedo,{.98f,.54f,.29f,1.f},.63f*lowSun);
+            environment.aerial.albedo=blend(environment.aerial.albedo,{.21f,.54f,.66f,1.f},.52f*night);
         }
         if (atmosphere && lowSun>0.f) {
             environment.horizonGlowDirection=rf::normalized(V3{sun.x,0.f,sun.z});
-            environment.horizonGlow=colored({.124f,.052f,.018f,1.f},lowSun);
+            environment.horizonGlow=colored({.241f,.095f,.035f,1.f},lowSun);
         }
     }
 
-    const float dimSky=1.f-smooth(-.015f,.37f,altitude);
-    const float visibility=std::max({dimSky,.88f*poorVisibility,.76f*overcast});
+    // Direct sunlight at ten degrees still dominates the street. Let
+    // artificial pools return near the horizon or under a bank of clouds.
+    const float dimSky=(1.f-smooth(-.015f,.37f,altitude))*
+        (1.f-.81f*lowSun*smooth(.018f,.155f,altitude));
+    // A rainy afternoon can need headlights, but the sky still provides
+    // most of the incident light. Fade the apparent strength of the pools
+    // independently of the visible running lights and the driver's switch.
+    const float weatherLight=std::max(.88f*poorVisibility,.76f*overcast);
+    const float streetDemand=std::max(dimSky,weatherLight*(1.f-.64f*brightSky));
+    const float beamDemand=std::max(dimSky,weatherLight*(1.f-.49f*brightSky));
+    const float fixtures=rf::clamp(.065f+.935f*dimSky+
+        (.27f*overcast+.20f*poorVisibility)*(1.f-.69f*brightSky));
     return {
-        rf::clamp(.065f+.935f*dimSky+.27f*overcast+.20f*poorVisibility),
-        smooth(.11f,.91f,visibility),
-        rf::mix(.005f,1.f,smooth(.10f,.88f,visibility)),
-        .18f*std::max(seaMist,.52f*rain)
+        fixtures,
+        smooth(.11f,.91f,streetDemand),
+        rf::mix(.005f,1.f,smooth(.10f,.88f,beamDemand)),
+        .18f*std::max(seaMist,.52f*rain)*(1.f-.48f*brightSky)
     };
 }
 
@@ -228,9 +264,11 @@ inline void applySkyPollution(gfx::Environment& environment,const WeatherFrame& 
     // leaves a low directional glow, never a uniform offshore wash of cyan.
     const float returnLight=.83f+.66f*weather.cloud+.28f*weather.fog;
     const float distant=1.f-smooth(900.f,4950.f,distance);
-    const float scatter=night*returnLight*(.86f*pollution+.14f*distant);
+    const float scatter=night*returnLight*(.70f*pollution+.30f*distant);
     environment.horizonGlowDirection=distance>1.f?toCentre*(smooth(30.f,330.f,distance)/distance):V3{};
-    environment.horizonGlow=colored(blend({.015f,.0095f,.0072f,1.f},{.007f,.012f,.015f,1.f},
+    // The light dome is strongest low over the city. Keep its marine tint
+    // separate from the warmer street-level direct lighting.
+    environment.horizonGlow=colored(blend({.023f,.039f,.043f,1.f},{.011f,.051f,.060f,1.f},
         .65f*rf::clamp(waterfront)),scatter);
 }
 

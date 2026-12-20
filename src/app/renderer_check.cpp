@@ -666,28 +666,37 @@ void verifyRenderer(rf::Platform& platform) {
         gfx::Material facade;
         facade.emissive={1,1,1,1};
         facade.emissiveTexture=windowMap;
-        const auto contrast=[&](float metres,bool filtered) {
+        // Test broad, resolved bays separately from panes approaching the
+        // sampling limit. Keeping the same angular size at both distances
+        // alone would reward blurring even a fully resolved building.
+        const auto contrast=[&](float metres,bool filtered,bool narrow=false) {
             facade.filterDistantEmission=filtered;
             renderer.resetHistory(true);
             renderer.begin({{}, {0,0,1},58.f,.08f},studio);
-            renderer.primitive(gfx::Primitive::Box,{{0,0,metres},{metres*.62f,metres*.43f,.15f},0.f},facade);
+            const float width=metres*(narrow?.22f:.62f);
+            renderer.primitive(gfx::Primitive::Box,{{0,0,metres},{width,metres*.43f,.15f},0.f},facade);
             renderer.end();
             const auto image=renderer.captureRgba();
             unsigned total=0;
-            for (int x=image.width/2-32;x<image.width/2+32;++x) {
+            const int half=narrow?13:32;
+            for (int x=image.width/2-half;x<image.width/2+half;++x) {
                 const auto pixel=(std::size_t(image.height/2)*image.width+x)*4u;
                 total+=unsigned(std::abs(int(image.rgba[pixel])-int(image.rgba[pixel+4u])));
             }
             return total;
         };
         const auto nearSharp=contrast(40.f,false),nearFiltered=contrast(40.f,true);
-        const auto farSharp=contrast(980.f,false),farFiltered=contrast(980.f,true);
-        if (nearSharp!=nearFiltered || farSharp<40u || farFiltered*4u>=farSharp*3u)
+        const auto broadSharp=contrast(980.f,false),broadFiltered=contrast(980.f,true);
+        const auto farSharp=contrast(980.f,false,true),farFiltered=contrast(980.f,true,true);
+        if (nearSharp!=nearFiltered || broadSharp<40u || broadFiltered*4u<broadSharp*3u ||
+            farSharp<40u || farFiltered*4u>=farSharp*3u)
             throw std::runtime_error("Window contrast did not match the filtered range (near "+
-                std::to_string(nearSharp)+" to "+std::to_string(nearFiltered)+", far "+
+                std::to_string(nearSharp)+" to "+std::to_string(nearFiltered)+", resolved "+
+                std::to_string(broadSharp)+" to "+std::to_string(broadFiltered)+", subpixel "+
                 std::to_string(farSharp)+" to "+std::to_string(farFiltered)+")");
         renderer.destroyTexture(windowMap);
-        std::cout<<"Window emission is filtered in the distance and retains its near texture detail\n";
+        std::cout<<"Distant window contrast, resolved "<<broadSharp<<" to "<<broadFiltered
+            <<", fine "<<farSharp<<" to "<<farFiltered<<". Near detail unchanged\n";
     }
     {
         // A shaded pavement patch should pick up the sky, including at a

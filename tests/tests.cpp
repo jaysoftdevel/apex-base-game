@@ -15,7 +15,10 @@
 #include "hud/map_district.hpp"
 #include "hud/world_map_projection.hpp"
 #include "scene/city_environment.hpp"
+#include "scene/window_light.hpp"
+#include "scenery/skyline_windows.hpp"
 #include "scene/city_detail.hpp"
+#include "scene/city_preparation.hpp"
 #include "scene/city_shadows.hpp"
 #include "scene/street_lighting.hpp"
 #include "scene/view_bounds.hpp"
@@ -40,6 +43,9 @@
 #include "paint_finishes.hpp"
 #include "vehicle/tire_contact.hpp"
 #include "workshop.hpp"
+#include "tire_smoke_tests.hpp"
+#include "clock_toggle_tests.hpp"
+#include "vehicle_shadow_tests.hpp"
 
 #include <chrono>
 #include <bit>
@@ -353,6 +359,34 @@ void sceneryVisibility() {
         scene_detail::lightDistanceSquared({5.f,140.f,7.f},{0.f,1.f,4.f})==34.f &&
         scene_detail::lightBoundsDistanceSquared({5.f,140.f,0.f},{{0.f,1.f,0.f},{1.f,1.f,1.f}})==16.f,
         "Street light activation changed with elevation");
+    {
+        rf::Jobs jobs(2);
+        scene_detail::CityPreparation prep;
+        using Selection=scene_detail::CityPreparation::Selection;
+        const auto owner=std::this_thread::get_id();
+        for (unsigned i=0;i<53u;++i) prep.work.push_back({i,{7,19},i%3u==0u,true});
+        const auto classify=[](const auto& task,Selection& out) {
+            if (task.shadow) out.props.push_back({task.index,true});
+            for (unsigned i=0;i<task.index%7u;++i)
+                out.candidates.push_back({task.index*8u+i,0,0,0,true,task.reflection,false,false,false,false});
+        };
+        unsigned emitted=0;
+        const auto verify=[&](const Selection& out) {
+            require(owner==std::this_thread::get_id() && out.candidates.size()==emitted%7u &&
+                out.props.size()==unsigned(emitted%3u==0u),"City results lost tree order or owner thread");
+            unsigned first=emitted*8u;
+            for (const auto& c:out.candidates)
+                require(c.index==first++ && c.reflected,"City culling changed batch order or mirror eligibility");
+            ++emitted;
+        };
+        const auto lanes=prep.dispatch(jobs,classify,verify);
+        require(emitted==prep.work.size() && lanes==std::min(3u,rf::availableHardwareThreads()),
+            "Large BVH traversal did not schedule every branch across the available workers");
+        prep.work.resize(3);
+        emitted=0;
+        require(prep.dispatch(jobs,classify,verify)==1 && emitted==3u,
+            "Small city view should reuse scratch without stale draws or worker jobs");
+    }
     const auto lowSun=rf::normalized(V3{.96f,.28f,0});
     const auto highSun=rf::normalized(V3{.2f,.98f,0});
     const rf::VisibilityBounds tower{{245.f,50.f,45.f},{8.f,50.f,8.f}};
@@ -1398,12 +1432,60 @@ void pavementMaterials() {
         require(valid && roughHi-roughLo>20 && wetHi-wetLo>40,"Invalid pavement normals or material channels");
         require(edge*(n-1)<1.4*inside,"A visible brightness seam crosses the pavement tile boundary");
     }
+    // Opposing slopes must diffuse a pinprick highlight, even after BC5
+    // reconstructs a unit normal. Flat surfaces retain their own roughness.
+    jsd::Image normals{2,2,4,{}},channels{2,2,4,{}};
+    for (int i=0;i<4;++i) {
+        normals.rgba.insert(normals.rgba.end(),{128,128,255,255});
+        channels.rgba.insert(channels.rgba.end(),{240,56,0,158});
+    }
+    const auto flat=prepareSurfaceRelief(normals,channels);
+    for (int i=0;i<4;++i) {
+        normals.rgba[i*4]=(i%2)?20:235;
+        normals.rgba[i*4+2]=196;
+    }
+    const auto rough=prepareSurfaceRelief(normals,channels);
+    require(flat.orm.back()[1]==56 && rough.orm.back()[1]>70 && rough.orm.front()==channels.rgba &&
+            rough.orm.back()[3]==158 && std::abs(int(rough.normal.back()[1])-128)<2,
+            "Unresolved grain failed to broaden highlights independently of water retention");
     const auto fresh=asphaltFinish({-38.f,0.f,51.f},.5f,0.f,0.f,0.f,-.10f);
     const auto aged=asphaltFinish({-38.f,0.f,51.f},.5f,0.f,0.f,0.f,.10f);
     require(fresh.r<aged.r && fresh.a>aged.a,"Surface age lost its colour or water response");
 }
 
 void weatherAndSignals() {
+    {
+        using namespace scenery;
+        const auto mask=makeSkylineWindowMask();
+        const auto facade=makeSkylineColorMap();
+        require(mask==makeSkylineWindowMask() && mask.size()==skylineWindowMaskEdge*skylineWindowMaskEdge*4u &&
+            facade.size()==skylineColorEdge*skylineColorEdge*4u,"Skyline atlas must be reproducible and complete");
+        unsigned warm=0,cool=0,unlit=0,groups=0;
+        for (int row=0;row<skylineWindowCells;++row) {
+            bool adjacent=false;
+            for (int col=0;col<skylineWindowCells;++col) {
+                unsigned red=0,blue=0;
+                for (int y=0;y<skylineWindowCellPixels;++y) for (int x=0;x<skylineWindowCellPixels;++x) {
+                    const int u=col*skylineWindowCellPixels+x,v=row*skylineWindowCellPixels+y;
+                    const auto p=std::size_t(v*skylineWindowMaskEdge+u)*4u;
+                    red+=mask[p];
+                    blue+=mask[p+2u];
+                }
+                if ((row==0 || row==skylineWindowCells-1) && (col==0 || col==skylineWindowCells-1))
+                    require(!red && !blue,"A wrapped window mip leaked light onto the roof");
+                warm+=red>blue && red>0;
+                cool+=blue>red && blue>0;
+                unlit+=red+blue==0;
+                groups+=adjacent && red+blue>0;
+                adjacent=red+blue>0;
+            }
+        }
+        require(warm>60 && cool>60 && unlit>360 && groups>100,
+            "Skyline lost its lit suites, warm or cool rooms, or dark bays");
+        using scene_detail::windowLightFalloff;
+        require(windowLightFalloff(0.f)==1.f && windowLightFalloff(2000.f*2000.f)>.7f &&
+            windowLightFalloff(7100.f*7100.f)<.35f,"Distant lights faded early or failed to roll off at the skyline");
+    }
     {
         const gfx::Camera eye{{0,1.8f,0},{0,0,1},48.f,.08f};
         const scene_detail::ViewBounds view(eye,16.f/9.f);
@@ -1534,6 +1616,8 @@ void weatherAndSignals() {
     require(clearMax.bloomScale>clearDay.bloomScale && clearMax.sunIntensity>clearDay.sunIntensity &&
         clearMax.imageBackgroundWeight<=.13f && clearMax.imageLightingWeight>.45f,
         "Max lost its direct sunlight, reflected sky or optical response");
+    require(moonlit.bloomScale>clearMax.bloomScale && moonlit.exposureKey<clearMax.exposureKey &&
+        moonlit.exposureBiasEV<clearMax.exposureBiasEV,"Max lost its night highlight and ambient separation");
     const auto [maximumDay,maximumLights]=illuminate(noon.sample(),true,gfx::GraphicsSettings::max());
     require(clearNight.groundColor.g*clearNight.ambientIntensity<clearDay.groundColor.g*clearDay.ambientIntensity*.28f &&
         nightLights.fixtures>.85f && clearDay.stars.intensity<clearNight.stars.intensity*.10f &&
@@ -1557,15 +1641,46 @@ void weatherAndSignals() {
         rainyDay.sunAngularRadius>clearDay.sunAngularRadius &&
         nightLights.streetLamps>rainLights.streetLamps && rainLights.streetLamps>0.f && dayLights.streetLamps==0.f,
         "Solar energy, cloud softness or fixture output lost its weather response");
+    require(clearDay.exposureBiasEV<-.1f && clearNight.exposureBiasEV==0.f &&
+            rainyDay.exposureBiasEV<clearDay.exposureBiasEV &&
+            rainLights.streetLamps<.27f*nightLights.streetLamps &&
+            rainLights.headlamps<.58f*nightLights.headlamps &&
+            rainLights.headlamps>dayLights.headlamps && rainyDay.bloomScale<clearDay.bloomScale,
+            "Daylight headroom or weather-adjusted daytime lamps lost their limits");
     auto sunrise=noon.sample();
     sunrise.hours=6.4f;
     const auto lowSun=illuminate(sunrise,true,lightingSettings).first;
     require(lowSun.sunIntensity>0.f && lowSun.sunColor.r<clearDay.sunColor.r &&
         lowSun.sunColor.b*clearDay.sunColor.r<lowSun.sunColor.r*clearDay.sunColor.b*.65f,
         "Low-angle sunlight lost its dimmer, warmer optical transmission");
+    auto afternoon=noon.sample();
+    afternoon.hours=17.17f;
+    afternoon.cloud=.18f;
+    const auto lateLight=illuminate(afternoon,true,lightingSettings).second;
+    afternoon.cloud=.97f;
+    const auto darkerStreet=illuminate(afternoon,true,lightingSettings).second;
+    require(lateLight.streetLamps<.05f && darkerStreet.streetLamps>lateLight.streetLamps+.17f,
+        "Streetlights compete with direct sun or fail to return under cloud at the same sun angle");
     auto afterRain=noon.sample();
     afterRain.wetness=.92f;
     const auto wetDay=illuminate(afterRain,true,lightingSettings).first;
+    require(clearMax.daylightGrade.strength==1.f && moonlit.daylightGrade.strength==0.f &&
+        clearNight.daylightGrade.strength==0.f && rainNight.daylightGrade.strength==0.f,
+        "Daylight grade bled into the night resolve");
+    require(wetDay.daylightGrade.wetness>.95f && clearDay.daylightGrade.wetness==0.f &&
+        wetDay.rainIntensity==0.f && rainyDay.daylightGrade.lowSun==0.f &&
+        lowSun.daylightGrade.lowSun>.5f && clearDay.daylightGrade.lowSun==0.f,
+        "Residual water, overcast skies and golden hour must respond independently");
+    auto hourSweep=noon.sample();
+    float previousGrade=0.f;
+    for (unsigned step=0;step<=360u;++step) {
+        hourSweep.hours=5.f+float(step)/120.f;
+        const auto look=illuminate(hourSweep,true,lightingSettings).first.daylightGrade;
+        require(look.strength>=previousGrade && look.strength-previousGrade<.035f &&
+                look.strength<=1.f && look.lowSun>=0.f && look.lowSun<=1.f,
+                "Daylight grading jumped during the morning handover");
+        previousGrade=look.strength;
+    }
     require(wetDay.groundColor.g<clearDay.groundColor.g*.8f &&
         wetDay.sunIntensity==clearDay.sunIntensity &&
         wetDay.aerial.extinctionPerMetre==clearDay.aerial.extinctionPerMetre,
@@ -5647,6 +5762,9 @@ int main() {
         }
         streetDetails();
         motorwayLightingAndFinish();
+        relay::testTireSmoke();
+        relay::verifyClockToggle(require);
+        relay::verifyVehicleShadowContacts(require);
         pavementMaterials();
         weatherAndSignals();
         ambientTrafficFleet();

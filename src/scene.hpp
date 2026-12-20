@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scene/city_detail.hpp"
+#include "scene/city_preparation.hpp"
 
 #include "race.hpp"
 
@@ -36,6 +37,7 @@ public:
     void streamCity(float dt);
     std::size_t pendingCityClusters() const { return cityBuild_?cityBuild_->pendingClusters():0; }
     struct CityStreamingStats {
+        unsigned tileWorkers{},visibilityWorkers{};
         unsigned visibleTextureRequests{}, visibleMipsPending{}, lookAheadTextureRequests{};
         unsigned buildingTilesDetailed{}, buildingTilesWaiting{}, buildingLookAheadMeshes{};
         unsigned visibleStructuresPending{}, routeStructuresRetained{}, routeStructuresQueued{};
@@ -174,6 +176,7 @@ private:
         float prefetchDistance{};
     };
     CityStreamingStats cityStreamingStats_{};
+    scene_detail::CityPreparation cityPreparation_;
     std::vector<gfx::MeshId> profiledCityMeshes_;
     uint64_t worldTextureFrame_{};
     std::vector<WorldTextureDemand> worldTextureDemands_;

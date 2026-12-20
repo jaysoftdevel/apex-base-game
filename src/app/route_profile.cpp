@@ -641,7 +641,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
         "visible_structures_missing_after_upload,route_sample,route_metres,route_structures_retained,"
         "cpu_lead_m,upload_lead_m,mesh_cache_limit_bytes,refined_mip_bytes,mip_cache_limit_bytes,"
         "copy_queue_ready,copy_queue_upload_bytes,copy_queue_inflight_bytes,copy_queue_inflight_textures,copy_queue_published,"
-        "route_surface_maps_requested,route_building_meshes_retained,route_structures_queued,frame_ms,scene_ms,city_ms\n";
+        "route_surface_maps_requested,route_building_meshes_retained,route_structures_queued,frame_ms,scene_ms,city_ms,"
+        "tile_workers,visibility_workers\n";
     residency<<"scenario,scope,centre_x,centre_z,clusters_pending,mesh_handles,mesh_handles_ready,mesh_ready_bytes,"
         "mesh_target_bytes,texture_handles,textures_at_target,texture_ready_bytes,texture_target_bytes,"
         "process_local_bytes,process_local_budget_bytes\n";
@@ -813,7 +814,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                     <<','<<stats.textureCopyQueueReady<<','<<stats.copyMipUploadBytes<<','<<stats.copyMipInFlightBytes
                     <<','<<stats.copyMipInFlightTextures<<','<<stats.copyMipPublished
                     <<','<<world.routeMaterialsPrepared<<','<<world.routeBuildingMeshesRetained
-                    <<','<<world.routeStructuresQueued<<','<<elapsed<<','<<phases.sceneMs<<','<<phases.cityMs<<'\n';
+                    <<','<<world.routeStructuresQueued<<','<<elapsed<<','<<phases.sceneMs<<','<<phases.cityMs
+                    <<','<<world.tileWorkers<<','<<world.visibilityWorkers<<'\n';
             }
             if (minimal || maximum) {
                 // Capture after the untimed query tail. Readback must never

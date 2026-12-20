@@ -53,7 +53,28 @@ METRICS = (
     ("Missing visible structures peak", "visible_structures_missing_after_upload", 100, "meshes"),
     ("Route structures retained median", "route_structures_retained", "median", "meshes"),
 )
-STREAMING_FIELDS = ("visible_structures_missing_after_upload", "route_structures_retained")
+STREAMING_FIELDS = ("visible_structures_missing_after_upload", "route_structures_retained",
+                    "tile_workers", "visibility_workers")
+PIPELINE_METRICS = (
+    ("Tile preparation lanes peak", "tile_workers", 100, "lanes"),
+    ("Visibility lanes peak", "visibility_workers", 100, "lanes"),
+    ("Renderer preparation lanes peak", "preparation_workers", 100, "lanes"),
+    ("Early depth coverage", "opaque_depth_prepass", "active", "%"),
+    ("Graph passes median", "graph_passes", "median", "passes"),
+    ("Graph transitions median", "graph_transitions", "median", "transitions"),
+    ("Graph aliases median", "graph_aliases", "median", "aliases"),
+    ("Graph storage reused peak", "graph_reused_mib", 100, "MiB"),
+)
+DX12_PIPELINE_METRICS = (
+    ("Indirect commands median", "indirect_commands", "median", "commands"),
+    ("Worker command lists median", "worker_command_lists", "median", "lists"),
+    ("Command recording lanes peak", "command_recording_lanes", 100, "lanes"),
+    ("Async compute dispatches median", "async_compute_dispatches", "median", "dispatches"),
+    ("Async particle sprites peak", "async_particle_sprites", 100, "sprites"),
+    ("Async AO coverage", "async_occlusion", "active", "%"),
+    ("Async shadowed fog coverage", "async_shadowed_fog", "active", "%"),
+    ("Async shadow tiles peak", "async_shadow_tiles", 100, "tiles"),
+)
 RTX_METRICS = (
     ("Frames over 16.67 ms", "frame_interval_ms", "late60", "%"),
     ("DXR reflection coverage", "dxr_reflections", "active", "%"),
@@ -139,7 +160,7 @@ def join_streaming(folder, frames):
         for metrics in csv.DictReader(stream):
             frame = by_frame.get((metrics.get("scenario"), metrics.get("frame")))
             if frame is not None:
-                frame.update((key, metrics.get(key)) for key in STREAMING_FIELDS)
+                frame.update((key, metrics[key]) for key in STREAMING_FIELDS if key in metrics)
 
 
 def check_max30(folder, info, rows, output, dlss_size):
@@ -281,6 +302,8 @@ def read_profile(path):
         row["internal_pixels"] = int(float(row["width"])) * int(float(row["height"]))
         if (dxr_bytes := number(row.get("dxr_bytes"))) is not None:
             row["dxr_mib"] = dxr_bytes / (1024 * 1024)
+        if (reused := number(row.get("graph_reused_bytes"))) is not None:
+            row["graph_reused_mib"] = reused / (1024 * 1024)
     join_streaming(folder, rows)
     return Profile(folder, info, render, output, groups)
 
@@ -331,6 +354,17 @@ def has_acceleration_metrics(profile):
 
 def report_rows(base, candidate):
     metrics = METRICS
+    # Keep old capture pairs unchanged. When comparing a legacy run against
+    # a new one, a missing counter is unavailable instead of a zero sample.
+    optional = PIPELINE_METRICS
+    if any(p.info.get("backend") == "Native Direct3D 12" for p in (base, candidate)):
+        optional += DX12_PIPELINE_METRICS
+    fields = set()
+    for profile in (base, candidate):
+        for rows in profile.scenarios.values():
+            for row in rows:
+                fields.update(row)
+    metrics += tuple(metric for metric in optional if metric[1] in fields)
     if any(has_acceleration_metrics(p) for p in (base, candidate)):
         metrics += RTX_METRICS
     for scenario in SCENARIOS:

@@ -151,6 +151,10 @@ struct FrameRow {
     double uploadCpuMs{},uploadFenceMs{};
     unsigned localLights{},lightReferences{},shadowUpdates{};
     unsigned sceneDraws{},culledDraws{},indirectDraws{},gpuDrivenInstances{},lightClusters{};
+    unsigned preparationWorkers{},indirectCommands{},workerCommandLists{},commandRecordingLanes{};
+    unsigned graphPasses{},graphTransitions{},graphAliases{},asyncComputeDispatches{},asyncParticleSprites{},asyncShadowTiles{};
+    std::uint64_t graphReusedBytes{};
+    bool opaqueDepthPrepass{},asyncOcclusion{},asyncShadowedFog{};
     std::string scenario;
     float speed{};
     unsigned dxrInstances{};
@@ -274,7 +278,11 @@ struct PerformanceTrace::State {
               "gpu_base_lighting_ms,gpu_indirect_ms,gpu_probe_ms,mesh_resident_mib,texture_resident_mib,"
               "local_lights,light_cluster_references,local_shadow_updates,scene_draws,culled_draws,indirect_draws,"
               "gpu_driven_instances,light_clusters,process_peak_rss_mib,process_private_commit_mib,"
-              "process_anonymous_rss_mib,process_swap_mib,dxr_reflections,dxr_shadows,dlss_active,dxr_instances,dxr_bytes,wave_depth,fsr2_active\n";
+              "process_anonymous_rss_mib,process_swap_mib,dxr_reflections,dxr_shadows,dlss_active,dxr_instances,dxr_bytes,wave_depth,fsr2_active,"
+              "next_simulation_ms,simulation_overlap_ms,simulation_join_ms,preparation_workers,indirect_commands,"
+              "worker_command_lists,command_recording_lanes,opaque_depth_prepass,graph_passes,graph_transitions,"
+              "graph_aliases,graph_reused_bytes,async_compute_dispatches,async_particle_sprites,async_occlusion,async_shadowed_fog,"
+              "async_shadow_tiles\n";
         const bool dx11=driver.path==rf::GraphicsPath::Direct3D11;
         const bool dx12=driver.path==rf::GraphicsPath::Direct3D12;
         std::vector<double> times;
@@ -337,7 +345,13 @@ struct PerformanceTrace::State {
             field(frames,row.hardware.process.anonymousRssMiB);
             field(frames,row.hardware.process.swapMiB);
             frames<<','<<row.dxrReflections<<','<<row.dxrShadows<<','<<row.dlssActive
-                <<','<<row.dxrInstances<<','<<row.dxrBytes<<','<<row.waveDepth<<','<<row.fsr2Active<<'\n';
+                <<','<<row.dxrInstances<<','<<row.dxrBytes<<','<<row.waveDepth<<','<<row.fsr2Active
+                <<','<<p.nextSimulationMs<<','<<p.simulationOverlapMs<<','<<p.simulationJoinMs
+                <<','<<row.preparationWorkers<<','<<row.indirectCommands<<','<<row.workerCommandLists
+                <<','<<row.commandRecordingLanes<<','<<row.opaqueDepthPrepass<<','<<row.graphPasses
+                <<','<<row.graphTransitions<<','<<row.graphAliases<<','<<row.graphReusedBytes
+                <<','<<row.asyncComputeDispatches<<','<<row.asyncParticleSprites
+                <<','<<row.asyncOcclusion<<','<<row.asyncShadowedFog<<','<<row.asyncShadowTiles<<'\n';
             reflectionFrames+=row.dxrReflections;
             shadowFrames+=row.dxrShadows;
             dlssFrames+=row.dlssActive;
@@ -361,6 +375,7 @@ struct PerformanceTrace::State {
             summary<<"Measured DXR reflection frames "<<reflectionFrames<<", DXR shadow frames "<<shadowFrames
                 <<", DLSS frames "<<dlssFrames<<", FSR 2 frames "<<fsr2Frames<<".\n"
                 <<"Peak DXR instances "<<peakInstances<<", peak DXR allocation "<<dxrPeakBytes<<" bytes.\n";
+            summary<<"Each indirect draw call can submit several indirect commands. Recording lanes include the caller.\n";
             if (localPeakBytes)
                 summary<<"Local graphics memory peak "<<std::fixed<<std::setprecision(1)<<double(localPeakBytes)/mib
                     <<" MiB. DXR allocation and local graphics memory totals can overlap.\n";
@@ -390,7 +405,9 @@ struct PerformanceTrace::State {
         summary<<"Physical read bytes and major faults are sampled at process level.\n";
 #endif
         summary<<"Asset read time includes synchronous file access through the filesystem cache. GPU timing is matched to its frame.\n"
-               <<"Renderer phases are included in render-and-present wall time. GPU work can overlap CPU work.\n";
+               <<"Renderer phases are included in render-and-present wall time. GPU work can overlap CPU work.\n"
+               <<"Simulation time covers the current frame on the main thread. Next simulation time measures the driving worker.\n"
+               <<"Simulation overlap measures the part concurrent with CPU render submission. Join time measures the wait after submission.\n";
         frames.flush();
         summary.flush();
         std::clog<<"Apex Relay frame timing saved to "<<jsd::path_utf8(directory)<<'\n';
@@ -472,6 +489,20 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.sceneDraws=graphics.sceneDraws;
     row.culledDraws=graphics.culledDraws;
     row.indirectDraws=graphics.indirectDraws;
+    row.preparationWorkers=graphics.preparationWorkers;
+    row.indirectCommands=graphics.indirectCommands;
+    row.workerCommandLists=graphics.workerCommandLists;
+    row.commandRecordingLanes=graphics.commandRecordingLanes;
+    row.opaqueDepthPrepass=graphics.opaqueDepthPrepass;
+    row.graphPasses=graphics.graphPasses;
+    row.graphTransitions=graphics.graphTransitions;
+    row.graphAliases=graphics.graphAliases;
+    row.graphReusedBytes=graphics.graphReusedBytes;
+    row.asyncComputeDispatches=graphics.asyncComputeDispatches;
+    row.asyncParticleSprites=graphics.asyncParticleSprites;
+    row.asyncOcclusion=graphics.asyncOcclusion;
+    row.asyncShadowedFog=graphics.asyncShadowedFog;
+    row.asyncShadowTiles=graphics.asyncShadowTiles;
     row.gpuDrivenInstances=graphics.gpuDrivenInstances;
     row.lightClusters=graphics.lightClusters;
     row.speed=speed;

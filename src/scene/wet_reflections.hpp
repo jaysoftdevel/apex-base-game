@@ -53,10 +53,10 @@ struct WetSurfaceFilm {
         if (detailed && street!=StreetReflections::Off) {
             // Preserve aggregate relief between puddles. The shader smooths only
             // the water normal, so the stone under a pool still scatters light.
-            material.normalScale*=1.f-asphalt*(.17f+.28f*footprint);
-            material.detail.relief*=1.f-.29f*asphalt;
-            material.detail.roughness*=1.f-.34f*asphalt;
-            material.wetness=std::min(.99f,material.wetness*(.81f+.25f*asphalt));
+            material.normalScale*=1.f-asphalt*(.04f+.40f*footprint);
+            material.detail.relief*=1.f-.12f*asphalt;
+            material.detail.roughness*=1.f-.18f*asphalt;
+            material.wetness=std::min(.99f,material.wetness*(.81f+.15f*asphalt));
             material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
                 .156f+.076f*impacts+.137f*footprint,.72f*asphalt);
             // Calm water resolves long neon streaks. Raindrops and distance

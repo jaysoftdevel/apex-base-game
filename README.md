@@ -1,8 +1,20 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.141 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.146 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Measure the render pipeline
+
+The driving loop uses two input slots and can advance physics while the renderer submits the preceding frame. Run with `--diagnose-fps DIRECTORY` to capture active play. In `frames.csv`, `next_simulation_ms` is the worker duration, `simulation_overlap_ms` is the portion concurrent with CPU render submission and `simulation_join_ms` is the final wait. Set `APEX_FRAME_PIPELINE=0` before launch to run synchronously. Only compare equivalent driving sessions.
+
+On Windows with an NVIDIA DXR 1.1 adapter and a Release build, run this from the game root.
+
+```bat
+py -3 tools\profile_rtx.py D:\Profiles --pipeline --windowed --size 1920x1080
+```
+
+The tool creates a new directory and runs the same six Max 30 route scenarios twice. The direct reference turns off bundles, indirect draws and asynchronous compute. The candidate restores automatic selection. Both use the current build, early depth, worker preparation, adaptive resolution and the render graph. This test isolates DX12 scheduling. The interactive simulation overlap requires a driving trace. Check the per-run missed frames, internal resolution, feature counts and `direct-vs-pipeline.csv` together. The 30 FPS test fails on any measured interval longer than 1000/30 ms.
 
 ## Play the compiled release
 
@@ -402,6 +414,10 @@ Rivals use different models and fitted upgrades within the player's numbered cla
 Each workshop has its own building and working floor. **Independent shops** stock entry-level kits and admit drivers from level 1. **Performance shops** admit drivers from level 5 and stock the middle tier. **Specialists** admit drivers from level 12 and stock race-grade equipment. Each kit still has an individual level, price, and fitment requirements. Workshop map markers and entry prompts appear when the driver reaches the required level. Choose Vine Farm or Beacon Hill for early performance work and Fen Cross or Slate End for early bodywork.
 
 ## Time and weather
+
+In the pause menu, select **Day / night +12 h** to advance the local clock exactly twelve hours. Press **Enter**, click the row or use controller **A**. Repeat to return to the original time. It works in Release and Debug. This session-only preview leaves race progress, timers and weather unchanged.
+
+Tire effects respond to frictional work and the rate at which the tread sheds heat. Dry, sustained wheelspin or sliding on pavement can produce rubber smoke. Water cools the contact patch, and spinning on a wet road produces spray. The smoke follows the wind after grip returns. The tread heat estimate is used only for effects.
 
 A full in-game day takes **30 minutes**. A translucent panel in the upper-right driving HUD shows local time, current weather, and a countdown to the next forecast condition. Time advances while driving and during the live Results background, continues across open-world race entries, and pauses in the full map and other menus. Sunlight, shadows, the sky, streetlights, building lights, and headlights respond to the time of day.
 

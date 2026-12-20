@@ -254,7 +254,7 @@ bool Game::resetCar() {
     return true;
 }
 
-void Game::tick(float dt,const Input& input) {
+void Game::tick(float dt,const Input& input,const DrivingAdvance* prepared) {
     if (!race_ || screen_!=Screen::Race || mapOpen_) return;
     auto& player=race_->racers[0].vehicle;
     fuelNoticeTime_=std::max(0.f,fuelNoticeTime_-dt);
@@ -298,29 +298,16 @@ void Game::tick(float dt,const Input& input) {
         scene_.cameraCut();
     }
     if (input.transmission && !player.spec().electric) toggleTransmission();
-    if (input.shift) player.shift(input.shift);
-    const bool brake=input.brake>.28f && input.gas<.10f;
-    const bool nearStop=rf::flatDistance({},player.state.velocity)<1.25f;
-    if (!brake) reverseRequiresRelease_=false;
-    else if (!nearStop && player.gear>=0) reverseRequiresRelease_=true;
-    reverseHold_=(brake && nearStop && !reverseRequiresRelease_)?reverseHold_+dt:0.f;
-    const bool reversing=brake && (reverseHold_>.27f || player.gear<0);
-    Control control{reversing?input.brake*.72f:input.gas,reversing?0.f:input.brake,input.steer,input.hand,reversing,
-        player.hasNitrous()?input.overdrive:0.f,input.digitalSteering,true};
-    if (input.ui.accept && race_->skipFinishSequence()) {
+    DrivingAdvance local;
+    if (!prepared) {
+        local=advanceDriving(dt,input);
+        prepared=&local;
+    }
+    if (prepared->skipped) {
         complete();
         return;
     }
-    const unsigned waterRecoveries=race_->waterRecoveries();
-    std::vector<RoadsideImpact> roadside;
-    step_.advance(dt,[&](float h) {
-        race_->tick(h,control);
-        const auto hits=race_->takeRoadsideImpacts();
-        audio_.updateVehicleAudio(h,*race_,audioGain(menu_.audio.game),input.horn,hits);
-        roadside.insert(roadside.end(),hits.begin(),hits.end());
-        effects_.sampleTires(*race_,race_->openWorld()?&scene_.cityArt().pavingGrid:nullptr);
-    });
-    if (race_->waterRecoveries()!=waterRecoveries) {
+    if (race_->waterRecoveries()!=prepared->waterRecoveries) {
         audio_.resetListener();
         reverseHold_=0.f;
         reverseRequiresRelease_=false;
@@ -335,7 +322,7 @@ void Game::tick(float dt,const Input& input) {
         previousCountdown_=countdown;
     }
     impacts_=race_->takeImpacts();
-    effects_.update(*race_,impacts_,dt,roadside);
+    effects_.update(*race_,impacts_,dt,prepared->roadside);
     if (race_->freeDrive()) navigation_.update(cityLayout(),player.state.position);
     if (menu_.careerMode) {
         careerTrip_+=player.speed*dt;
@@ -353,6 +340,35 @@ void Game::tick(float dt,const Input& input) {
     }
     recordPlayerFinish();
     complete();
+}
+
+// Shared by the synchronous transition path and the worker. Do not touch
+// platform, presentation, persistence or renderer resources from this step.
+DrivingAdvance Game::advanceDriving(float dt,const Input& input) {
+    DrivingAdvance result;
+    auto& player=race_->racers[0].vehicle;
+    if (input.shift) player.shift(input.shift);
+    const bool brake=input.brake>.28f && input.gas<.10f;
+    const bool nearStop=rf::flatDistance({},player.state.velocity)<1.25f;
+    if (!brake) reverseRequiresRelease_=false;
+    else if (!nearStop && player.gear>=0) reverseRequiresRelease_=true;
+    reverseHold_=(brake && nearStop && !reverseRequiresRelease_)?reverseHold_+dt:0.f;
+    const bool reversing=brake && (reverseHold_>.27f || player.gear<0);
+    Control control{reversing?input.brake*.72f:input.gas,reversing?0.f:input.brake,input.steer,input.hand,reversing,
+        player.hasNitrous()?input.overdrive:0.f,input.digitalSteering,true};
+    if (input.ui.accept && race_->skipFinishSequence()) {
+        result.skipped=true;
+        return result;
+    }
+    result.waterRecoveries=race_->waterRecoveries();
+    step_.advance(dt,[&](float h) {
+        race_->tick(h,control);
+        const auto hits=race_->takeRoadsideImpacts();
+        audio_.updateVehicleAudio(h,*race_,audioGain(menu_.audio.game),input.horn,hits);
+        result.roadside.insert(result.roadside.end(),hits.begin(),hits.end());
+        effects_.sampleTires(*race_,race_->openWorld()?&scene_.cityArt().pavingGrid:nullptr);
+    });
+    return result;
 }
 
 } // namespace relay::app

@@ -3,6 +3,7 @@
 #include "audio.hpp"
 #include "city_benchmark.hpp"
 #include "driving_condition.hpp"
+#include "driving_pipeline.hpp"
 #include "input.hpp"
 #include "preferences.hpp"
 #include "temporal_scale_budget.hpp"
@@ -27,11 +28,18 @@ class CityPreload;
 struct FramePhases;
 enum class RouteProfile { Standard, Minimal, Max, Raster, Rtx, Max30 };
 
+struct DrivingAdvance {
+    std::vector<RoadsideImpact> roadside;
+    unsigned waterRecoveries{};
+    bool skipped{};
+};
+using DrivingFrames=DrivingPipeline<Controls,DrivingAdvance>;
+
 class Game {
 public:
     Game(rf::Platform&,gfx::Renderer&,RacingAudio&,Interface&,std::filesystem::path data,Preferences);
     ~Game();
-    bool frame(double seconds,const Input& input);
+    bool frame(double seconds,const Input& input,DrivingFrames* frames=nullptr);
     void startInteractive(PerformanceTrace*,LoadingScreen&);
     bool drivingView() const { return screen_==Screen::Race && !mapOpen_; }
     bool mapOpen() const { return mapOpen_; }
@@ -125,8 +133,10 @@ private:
     void recordPlayerFinish();
     void complete();
     void tickResults(float dt);
-    void tick(float dt,const Input&);
-    gfx::Camera render(float dt,const Input&,bool present=true,FramePhases* timing=nullptr,bool streamCity=false);
+    DrivingAdvance advanceDriving(float dt,const Input&);
+    void tick(float dt,const Input&,const DrivingAdvance* prepared=nullptr);
+    gfx::Camera render(float dt,const Input&,bool present=true,FramePhases* timing=nullptr,bool streamCity=false,
+                       DrivingFrames* frames=nullptr);
     void updateDrivingScale(double frameMs);
     void saveScreenshot();
     bool workshopRadio() const {

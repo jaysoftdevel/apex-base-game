@@ -5,12 +5,12 @@
 
 namespace relay::scene_detail {
 
-// Only ambient occlusion lives in these contact patches. The separate
-// directional shadow is cast by the vehicle and follows the light.
+// Ambient fallback for presets without ambient occlusion. Keep the tread
+// patch inside its physical footprint. Direct light uses the vehicle caster.
 template<class Submit>
 void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,4>& wheels,
-                     gfx::MeshId mesh,uint64_t serial,float visibility,float night,
-                     bool refined,bool fallback,Submit&& submitPatch) {
+                     const Damage& damage,gfx::MeshId mesh,uint64_t serial,float visibility,
+                     float floorFallback,Submit&& submitPatch) {
     const auto patch=[&](unsigned slot,V3 origin,V3 x,V3 y,V3 z,float opacity) {
         if (visibility*opacity<.004f) return;
         gfx::Draw draw;
@@ -38,7 +38,8 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
     float support=0.f;
     for (unsigned j=0;j<wheels.size();++j) {
         const auto& w=wheels[j];
-        if (!w.grounded || w.normal.y<.34f) continue;
+        if (!w.grounded || w.normal.y<.34f ||
+            damage.missing(static_cast<CrashPart>(unsigned(CrashPart::LeftFrontWheel)+j))) continue;
         const auto heading=rf::transformVector(pose,{std::sin(w.steer),0.f,std::cos(w.steer)});
         const auto side=rf::normalized(rf::cross(w.normal,heading));
         if (rf::length(side)<.89f) continue;
@@ -56,12 +57,17 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
         offset+=(contact-center)*weight;
         normal+=w.normal*weight;
         support+=weight;
-        patch(j,contact+w.normal*.032f,side*(car.tread(j<2)*.94f+.096f),w.normal,dir*.49f,.56f*weight);
+        const float radius=car.radius(j<2);
+        // Half of the chord cut by a tyre compressed against the road.
+        const float sag=std::clamp(w.deflection,0.f,radius*.15f);
+        const float halfLength=std::sqrt(sag*(2.f*radius-sag))+.054f;
+        patch(j,contact+w.normal*.023f,side*(car.tread(j<2)*.50f+.022f),w.normal,
+            dir*halfLength,.44f*weight);
     }
 
     // One unloaded corner may not switch the whole floor on and off.
     // Always project the chassis center, even if the contact set changes.
-    if ((!refined && !fallback) || support<=2.f) return;
+    if (floorFallback<=0.f || support<=2.f) return;
     const auto y=rf::normalized(normal);
     const auto side=rf::normalized(rf::cross(y,forward));
     if (rf::length(side)<.89f) return;
@@ -73,8 +79,7 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
     // Reject a plane that could bridge a kerb, or float below a jumping car.
     const float confidence=smooth(2.f,3.f,support)*(1.f-smooth(.018f,.064f,deviation))*
         (1.f-smooth(.050f,.17f,height-car.ride));
-    const float strength=(fallback?.74f:rf::mix(.32f,.49f,night))*confidence;
-    patch(4,center-y*(height-.028f),side*(car.width*.88f),y,dir*(car.length*.74f),strength);
+    patch(4,center-y*(height-.020f),side*(car.width*.50f),y,dir*(car.length*.50f),.49f*confidence*floorFallback);
 }
 
 } // namespace relay::scene_detail

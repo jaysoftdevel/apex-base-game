@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <numeric>
 
 namespace relay {
@@ -281,11 +282,15 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
               {race->openWorld()?"Rejoin the road":race->freeDrive()?"Restart drive":"Restart race",""},{"Settings",""},{"Controls",""},
               {m.careerMode?"Career garage":m.worldReturn?"Return to open world":"Main menu",""},{"Tow to repair shop",""},
               {"Save Game",""},{"Load Game","",false,m.hasManualSave},{"Save and exit to main menu",""}};
-        list={62,223,420,34}; step=37;
+        const int minutes=race->weather().minuteOfDay();
+        char clock[24];
+        std::snprintf(clock,sizeof(clock),"DEBUG   %02d:%02d",minutes/60,minutes%60);
+        rows.push_back({"Day / night  +12 h",clock});
+        list={62,223,420,31}; step=34;
 #ifndef NDEBUG
         rows.push_back({"World conditions","DEBUG"});
-        list.h=31;
-        step=34;
+        list.h=28;
+        step=31;
 #endif
         if (!m.status.empty()) label(m.status,62,609,14,warning);
         footer("ESC  RESUME      UP / DOWN  SELECT      ENTER  CONFIRM");
