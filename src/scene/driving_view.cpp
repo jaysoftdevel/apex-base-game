@@ -1,7 +1,10 @@
 #include "scene.hpp"
 #include "career_profile.hpp"
 #include "view_bounds.hpp"
+#include "minimal_rain.hpp"
+#include "street_ink.hpp"
 #include "draw_helpers.hpp"
+#include "vehicle_contacts.hpp"
 #include "vehicle_headlighting.hpp"
 #include "vehicle_rear_optics.hpp"
 
@@ -226,7 +229,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         camera.position.y=std::max(camera.position.y,cityCameraSurface(camera.position)+.38f);
         eye=camera.position;
     }
-    camera.farPlane=std::max(renderer_.settings().effective.viewDistance,lightVisibility+10.f);
+    // Resolve the skyline range before constructing the one driving view.
+    const auto range=std::max(cityMinimumViewDistance,renderer_.settings().effective.viewDistance);
+    camera.farPlane=std::max(streetLampVisibility,buildingViewDistance(range,options_.materialDetail>=3));
     const auto focusPoint=frontView?focus:car+up*.48f;
     const Shot shot=cockpit?Shot::Cockpit:inspect>.42f?Shot::Orbit:mountedView?Shot::Hood:close?Shot::Close:Shot::Chase;
     const float focusDepth=cockpit?rf::mix(24.f,44.f,stretch):mountedView?rf::mix(27.f,48.f,stretch):
@@ -236,8 +241,20 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const VehicleStructureView vehicleStructures(camera,aspect_);
     auto& world=*city_;
     const auto& weather=race.weather();
+    const auto rainExposure=[](V3 center) {
+        const auto& road=cityLayout().highway();
+        float exposure=1.f;
+        if (const auto deck=road.contact(center+V3{0.f,34.f,0.f},0.f)) {
+            const auto& section=road.sections()[deck->section];
+            const float edge=deck->offset>=0.f?1.f:-1.f;
+            const float inset=edge*(section.edge(section.at(deck->distance),edge)-deck->offset);
+            exposure-=smooth(1.7f,4.f,deck->height-center.y)*smooth(0.f,2.4f,inset);
+        }
+        return exposure;
+    };
+    const float rainAccess=minimalRain_ && weather.rain>.001f && !preloadView?rainExposure(eye):1.f;
     if (!filmCamera) {
-        windshieldWeather_.advance(weather.rain,planarSpeed,dt);
+        windshieldWeather_.advance(weather.rain*rainAccess,planarSpeed,dt);
         const auto& windshield=playerArt.windshieldCorners();
         if (drivingCamera && cockpit && windshield && !player.damage.missing(CrashPart::Windshield))
             camera.windshield=projectGlassRain(windshieldWeather_,viewBounds,*windshield,body,camera.nearPlane,
@@ -260,8 +277,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     else roadReadAhead_={};
     const unsigned renderHeight=renderer_.statistics().renderHeight;
     const float pixelsAtOneMetre=float(renderHeight?renderHeight:720u)/(2.f*viewBounds.vertical);
-    const auto lighting=beginCityFrame(camera,weather,car,planarSpeed,inspect,dt,speedEffects,&race,alpha,preloadView);
-    if (nonPlayerActorsEnabled && !filmCamera) drawPedestrians(world,camera,weather);
+    const auto lighting=beginCityFrame(camera,viewBounds,weather,car,planarSpeed,inspect,dt,speedEffects,&race,alpha,preloadView);
+    if (nonPlayerActorsEnabled && !filmCamera) drawPedestrians(world,viewBounds,weather);
     if (exploring && !filmCamera) {
         for (const auto& event:map_.events()) {
             const float distance=rf::flatDistance(event.position,car);
@@ -362,7 +379,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             }
         }
     }
-    if (!race.freeDrive() && !filmCamera) drawRoute(race,camera);
+    if (!race.freeDrive() && !filmCamera) drawRoute(race,viewBounds);
     if (navigation && race.freeDrive()) drawNavigation(*navigation);
     else drawnNavigation_=nullptr;
 
@@ -382,8 +399,6 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const unsigned reflectionBudget=std::array{1u,2u,3u,4u}[options_.localLights];
     std::array<RearLights,5> rearCandidates{};
     auto rearReflectors=std::span(rearCandidates).first(reflectionBudget+1u);
-    // The street lights have already been submitted by drawWorld.
-    lightSprites_.clear();
     const auto queueNpcRear=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
                                float distance,unsigned lod,unsigned index,float reach,float visibility) {
         if (visibility<=0.f ||
@@ -403,15 +418,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         // also beads on stationary paint and glazing. Shelter attenuates only
         // this extra layer, so a wet car stays wet under a span.
         if (!refinedVehicles || weather.rain<=.001f) return vehicle.bodyWetness;
-        const auto& road=cityLayout().highway();
-        float exposure=1.f;
-        if (const auto deck=road.contact(center+V3{0.f,34.f,0.f},0.f)) {
-            const auto& section=road.sections()[deck->section];
-            const float edge=deck->offset>=0.f?1.f:-1.f;
-            const float inset=edge*(section.edge(section.at(deck->distance),edge)-deck->offset);
-            exposure-=smooth(1.7f,4.f,deck->height-center.y)*smooth(0.f,2.4f,inset);
-        }
-        const float beads=.66f*smooth(.0f,.88f,weather.rain)*exposure;
+        const float beads=.66f*smooth(.0f,.88f,weather.rain)*rainExposure(center);
         return rf::mix(vehicle.bodyWetness,1.f,beads);
     };
     const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,const std::array<Wheel,4>& wheels,
@@ -419,82 +426,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const float reach=options_.geometry>=2u?55.f:24.f;
         if (distance>reach || preloadView) return;
         const float visibility=1.f-smooth(.62f*reach,reach,distance);
-        const auto forward=rf::transformVector(pose,{0,0,1});
-        const auto& bodySpec=vehicle.spec();
-        V3 ground{},normal{};
-        unsigned grounded=0;
-        float support=1.f;
-        std::array<V3,4> contacts{};
-        for (unsigned j=0;j<wheels.size();++j) {
-            const auto& w=refinedVehicles?wheels[j]:vehicle.wheels[j];
-            if (!w.grounded || w.normal.y<.34f || w.normalLoad<1.f) continue;
-            const auto heading=refinedVehicles?
-                rf::transformVector(pose,{std::sin(w.steer),0.f,std::cos(w.steer)}):forward;
-            const auto side=rf::normalized(rf::cross(w.normal,heading));
-            if (rf::length(side)<.89f) continue;
-            const auto dir=rf::normalized(rf::cross(side,w.normal));
-            V3 contact=w.contact;
-            const float load=rf::clamp(w.normalLoad/3280.f);
-            float strength=1.f;
-            if (refinedVehicles) {
-                // Project the interpolated wheel hub onto the suspension
-                // contact plane. Tick-space contacts otherwise trail the
-                // rendered hubs by up to one physics step at speed.
-                const auto hub=rf::transformPoint(pose,bodySpec.wheelMount(j)-V3{0,w.springLength,0});
-                contact=hub-w.normal*rf::dot(hub-w.contact,w.normal);
-                strength=smooth(.03f,.74f,w.contactBlend)*smooth(1.f,410.f,w.normalLoad);
-                support=std::min(support,strength);
-            }
-            ground+=contact;
-            contacts[j]=contact;
-            normal+=w.normal;
-            ++grounded;
-            const auto origin=contact+w.normal*.036f;
-            const auto x=side*(bodySpec.tread(j<2)*.94f+.096f);
-            const auto z=dir*(.36f+load*.166f);
-            const auto y=w.normal;
-            Mat4 patch{{x.x,x.y,x.z,0, y.x,y.y,y.z,0, z.x,z.y,z.z,0, origin.x,origin.y,origin.z,1}};
-            gfx::Material shade{{.008f,.009f,.012f,visibility*(.28f+.31f*load)*strength}};
-            shade.alphaMode=gfx::AlphaMode::Blend;
-            shade.roughness=1.f;
-            shade.indirectSpecular=0.f;
-            shade.castShadow=shade.castLocalShadow=shade.receiveShadow=false;
-            shade.temporalReactive=true;
-            shade.doubleSided=true;
-            submit(renderer_,tyreShade_,shade,patch,serial+j,false);
-        }
-        // Shadow maps model the lamps and sun. On Max a much weaker local
-        // term models the sky blocked by a low floor, including at night.
-        const bool fallback=renderer_.settings().effective.shadows==gfx::Quality::Off;
-        if (grounded==4u && (fallback || refinedVehicles)) {
-            const auto y=rf::normalized(normal);
-            const auto axis=rf::cross(y,forward);
-            if (rf::length(axis)<.5f) return;
-            float strength=.74f;
-            if (refinedVehicles) {
-                // If wheels straddle a kerb, a single receiver plane could
-                // float in space. Keep the four independent tyre contacts.
-                const auto center=ground*.25f;
-                float deviation=0.f;
-                for (auto point:contacts) deviation=std::max(deviation,std::abs(rf::dot(point-center,y)));
-                const float lift=rf::dot(rf::transformPoint(pose,{})-center,y)-bodySpec.ride;
-                support*=(1.f-smooth(.025f,.096f,deviation))*(1.f-smooth(.035f,.17f,lift));
-                strength=support*(fallback?.74f:rf::mix(.265f,.43f,tailNight));
-                if (visibility*strength<.004f) return;
-            }
-            const auto x=rf::normalized(axis)*(bodySpec.width*.91f);
-            const auto dir=rf::normalized(rf::cross(x,y));
-            const auto z=dir*(bodySpec.length*.77f);
-            const auto center=ground*.25f+y*.029f-dir*(bodySpec.axlePosition(true)-bodySpec.wheelbase*.5f);
-            Mat4 patch{{x.x,x.y,x.z,0, y.x,y.y,y.z,0, z.x,z.y,z.z,0, center.x,center.y,center.z,1}};
-            gfx::Material shade{{.002f,.003f,.006f,strength*visibility}};
-            shade.alphaMode=gfx::AlphaMode::Blend;
-            shade.roughness=1.f;
-            shade.indirectSpecular=0.f;
-            shade.doubleSided=shade.temporalReactive=true;
-            shade.castShadow=shade.castLocalShadow=shade.receiveShadow=false;
-            submit(renderer_,tyreShade_,shade,patch,serial+4u,false);
-        }
+        vehicleContacts(vehicle.spec(),pose,wheels,tyreShade_,serial,visibility,tailNight,refinedVehicles,
+            renderer_.settings().effective.shadows==gfx::Quality::Off,
+            [&](const gfx::Draw& draw) { renderer_.submit(draw); });
     };
     const auto exhaustSample=vfx.takeExhaustSample();
     const auto visibleHeadlightSpill=[&](V3 center,const Mat4& pose,float distance) {
@@ -508,8 +442,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     for (unsigned i=0;i<race.racers.size();++i) {
         const auto& actor=race.racers[i];
         const auto& vehicle=actor.vehicle;
-        const auto pose=vehicle.pose(alpha);
-        const V3 center=rf::transformPoint(pose,{});
+        const auto pose=i?vehicle.pose(alpha):body;
+        const V3 center=i?rf::transformPoint(pose,{}):car;
         const V3 delta=center-camera.position;
         const float squared=rf::dot(delta,delta);
         const float reach=i?std::max(npcRaceHeadReach,npcRearRange(racerTailReach,weather.fog)):racerBodyReach;
@@ -534,6 +468,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment,i!=0u || !bumperOnly || filmCamera};
         const auto id=(1ull<<46)+i*256u;
+        look.stableShadow=refinedVehicles;
         look.indicators=distance<108.f?race.litIndicators(i):0u;
         if (i) {
             look.headlampGain=trafficHeadlampGain;
@@ -559,6 +494,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             i!=0u || !race.freeDrive(),driverView,i==0u && appearance?&*appearance:nullptr);
         if (i==0) {
             drawPlayerLights(art,lod,pose,look,lighting,wheels);
+            if (!preloadView && !cockpit && look.drawInCamera)
+                drawStreetInk(sceneSprites_,vehicle,pose,wheels,weather.seconds,nitrousView_,options_.particles);
             // Follow actual outlet geometry. A single short-lived pool lights the road
             // under the tail while separate hot cores stay fixed to the exhaust banks.
             if (nitrousView_>.022f && !spec.electric && !vehicle.disabled() && !preloadView) {
@@ -574,10 +511,14 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
                     centerOfJets+=tip;
                     ++count;
                     if (!look.drawInCamera || cockpit) continue;
+                    if (options_.particles) {
+                        drawInkFlame(sceneSprites_,tip,rear,jet,weather.seconds);
+                        continue;
+                    }
                     for (int segment=0;segment<4;++segment) {
                         const float t=float(segment)/3.f;
                         const auto color=Color{.81f-.74f*t,1.22f-.80f*t,2.38f,jet*(.79f-.67f*t)};
-                        lightSprites_.push_back({tip+rear*(t*.52f*jet),{},color,(.164f-.077f*t)*jet,
+                        sceneSprites_.push_back({tip+rear*(t*.52f*jet),{},color,(.164f-.077f*t)*jet,
                             0.f,0.f,.082f,0.f,gfx::ParticleStyle::Light,{}});
                     }
                 }
@@ -626,6 +567,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.rearLampFill=npcTailFill*lightFade;
         look.frontLampFill=npcFrontLights-npcHeadlights;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
+        look.stableShadow=refinedVehicles;
         look.indicators=traffic.litIndicators();
         const auto wheels=vehicle.interpolatedWheels(alpha);
         contactShades(vehicle,pose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
@@ -641,7 +583,6 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             drawNpcBeam(art,lod,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
         queueNpcRear(art,vehicle,pose,distance,lod,index,trafficTailReach,lightFade);
     }
-    if (!lightSprites_.empty()) renderer_.particles(lightSprites_);
     const auto spare=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
     const float reflectionEdge=std::min(reflectionReach,spare->distance);
     for (const auto& rear:rearReflectors) {
@@ -666,7 +607,10 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             (1ull<<47)+uint64_t(fragment.body.value)*256u);
     }
     drawCityWeather(weather,car,ahead);
-    vfx.draw(renderer_,camera,aspect_);
+    if (minimalRain_ && !preloadView)
+        appendMinimalRain(sceneSprites_,viewBounds,weather,planarVelocity,rainAccess,lighting.night);
+    vfx.draw(renderer_,viewBounds,sceneSprites_);
+    if (!sceneSprites_.empty()) renderer_.particles(sceneSprites_);
     return camera;
 }
 

@@ -67,7 +67,10 @@ public:
     void cameraCut();
     float cityCameraSurface(V3 position) const;
     static constexpr float garageCameraMinimum=.22f;
-    void setGraphics(const GraphicsOptions& options) { options_=options; }
+    void setGraphics(const GraphicsOptions& options) {
+        options_=options;
+        minimalRain_=options==graphics(GraphicsPreset::Minimal);
+    }
     void setViewport(int width,int height) {
         viewportHeight_=std::max(1,height);
         viewportWidth_=std::max(1,width);
@@ -90,10 +93,10 @@ private:
     struct CityLighting { float beamPower, beamScattering, night, rearRoadFilm; };
     enum class Shot { Garage, Chase, Close, Hood, Orbit, Cockpit };
     void resetCameraTracking();
-    void primeCityView(const gfx::Camera&);
+    void primeCityView(const scene_detail::ViewBounds&);
     void forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation*);
     void applyLens(gfx::Camera&,Shot,float dt,float subjectDistance=0.f);
-    CityLighting beginCityFrame(gfx::Camera&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
+    CityLighting beginCityFrame(const gfx::Camera&,const scene_detail::ViewBounds&,const WeatherFrame&,V3 car,float speed,float inspect,float dt,
                                 const gfx::SpeedEffects& speedEffects={},const Race* race=nullptr,float alpha=1.f,
                                 bool preloadView=false);
     void drawCityWeather(const WeatherFrame&,V3 car,V3 ahead);
@@ -117,10 +120,10 @@ private:
     void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,
         float night,float fog,float reach);
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);
-    void drawWorld(WorldArt&,const gfx::Camera&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
-    void drawPedestrians(const WorldArt&,const gfx::Camera&,const WeatherFrame&);
+    void drawWorld(WorldArt&,const gfx::Camera&,const scene_detail::ViewBounds&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
+    void drawPedestrians(const WorldArt&,const scene_detail::ViewBounds&,const WeatherFrame&);
     void drawParkedCars(const ParkedTraffic&,const scene_detail::ViewBounds&,float wetness);
-    void drawRoute(const Race&,const gfx::Camera&);
+    void drawRoute(const Race&,const scene_detail::ViewBounds&);
     void drawNavigation(const Navigation&);
     void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
                            const VehicleLook&,float rideOffset);
@@ -129,6 +132,7 @@ private:
     DriverArt drivers_;
     std::array<std::unique_ptr<VehicleArt>,carModelCount> vehicles_;
     bool trafficPrepared_{};
+    bool minimalRain_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);
     float aspect_=16.f/9.f;
     int viewportWidth_=1920,viewportHeight_=1080;
@@ -154,12 +158,14 @@ private:
     gfx::MeshId signalLens_{},navigationMesh_{},raceLineMesh_{};
     gfx::TextureId navigationInk_{},raceLineInk_{};
     gfx::MeshId pedestrianBody_{},pedestrianHead_{};
+    std::array<gfx::MeshId,64> streetWalkers_{};
+    void prepareStreetWalkers();
     MeshBuilder navigationMeshData_,raceLineMeshData_;
     const Navigation* drawnNavigation_{};
     uint64_t navigationRevision_{};
     float navigationProgress_{};
     unsigned navigationArrowCount_{};
-    std::vector<gfx::ParticleSprite> lightSprites_;
+    std::vector<gfx::ParticleSprite> sceneSprites_;
     struct WorldTextureDemand {
         int edge{};
         float distance{};

@@ -8,6 +8,7 @@
 #include "window_light.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <frontier/detail/light_bounds.hpp>
 #include <frontier/detail/reflection_extent.hpp>
 #include <limits>
@@ -145,6 +146,12 @@ void WorldArt::indexNewBatches() {
                 [axis](const StaticBatch& a,const StaticBatch& b){return a.center.*axis<b.center.*axis;});
             visibility[id].left=build(build,begin,middle);
             visibility[id].right=build(build,middle,end);
+            auto& node=visibility[id];
+            node.distantMask=visibility[node.left].distantMask | visibility[node.right].distantMask;
+        } else {
+            auto& node=visibility[id];
+            for (unsigned i=begin;i<end;++i)
+                if (distantCityBatch(*this,batches[i])) node.distantMask|=std::uint8_t(1u<<(i-begin));
         }
         return id;
     };
@@ -173,18 +180,17 @@ void WorldArt::indexNewBatches() {
     indexedBatches_=batchEnd;
 }
 
-void Scene::primeCityView(const gfx::Camera& camera) {
+void Scene::primeCityView(const ViewBounds& view) {
     if (!cityViewNeedsPrime_) return;
     cityViewNeedsPrime_=false;
     constexpr float reach=94.f;
     constexpr unsigned maxMeshes=96;
-    const ViewBounds view(camera,aspect_);
     struct NearbyMesh { float distanceSquared; gfx::MeshId mesh; };
     std::array<NearbyMesh,maxMeshes> nearest{};
     unsigned count=0;
     const auto visit=[&](auto&& self,unsigned index)->void {
         const auto& node=city_->visibility[index];
-        const float distance=boundsDistanceSquared(camera.position,node.center,node.halfExtent);
+        const float distance=boundsDistanceSquared(view.origin,node.center,node.halfExtent);
         if (distance>=reach*reach || (count==nearest.size() && distance>=nearest.back().distanceSquared)) return;
         if (node.left) {
             self(self,node.left);
@@ -194,7 +200,7 @@ void Scene::primeCityView(const gfx::Camera& camera) {
         for (unsigned i=node.begin;i<node.end;++i) {
             const auto& batch=city_->batches[i];
             if (!batch.streamed || batch.coarse.value || !structuralLayer(batch.layer)) continue;
-            const float distanceSquared=boundsDistanceSquared(camera.position,batch.center,batch.halfExtent);
+            const float distanceSquared=boundsDistanceSquared(view.origin,batch.center,batch.halfExtent);
             if (distanceSquared>=reach*reach || (distanceSquared>30.f*30.f &&
                 !view.sees(batch.center,batch.halfExtent,reach,2.f))) continue;
             const auto where=std::upper_bound(nearest.begin(),nearest.begin()+count,distanceSquared,
@@ -640,7 +646,9 @@ Scene::CityResidency Scene::cityResidency(V3 center,float radius) const {
     return result;
 }
 
-void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 reflectionAnchor,const OutdoorLight* outdoor) {
+void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds& view,
+                      float time,V3 reflectionAnchor,const OutdoorLight* outdoor) {
+    sceneSprites_.clear();
     const auto& settings=renderer_.settings().effective;
     const auto& caps=renderer_.capabilities();
     const bool capturesReflectionViews=!caps.nativeDirect3D12 && !caps.nativeDirect3D11;
@@ -652,7 +660,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     // skyline meshes, street furniture and facade trim have separate budgets.
     const float buildingLimit=compact?limit*1.25f:outdoor?buildingViewDistance(limit,richMaterials):limit;
     const V3 eye=camera.position;
-    const ViewBounds view(camera,aspect_);
     const int fullEdge=gfx::textureEdgeLimit(settings.textureQuality);
     // DX12 can cap the size of its attachments while retaining the display
     // resolution and requested scale. Use the same extent as the raster pass.
@@ -720,7 +727,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             current.prefetchEdge=std::max(current.prefetchEdge,edge);
     };
     if (outdoor) {
-        const auto detailRanges=richMaterials?std::array{110.f,175.f,288.f,388.f}:
+        const auto detailRanges=richMaterials?richBuildingRanges:
             std::array{110.f,164.f,234.f,295.f};
         const float detailDistance=std::min(limit,compact?82.f:detailRanges[options_.geometry]);
         const bool extended=extendedStreaming(renderer_);
@@ -779,7 +786,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             auto& tile=world.buildingLods[n];
             const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
             const float distanceSquared=bounds.distanceSquared(eye);
-            const float reach=detailDistance*(tile.detailed?1.13f:1.f);
+            const float reach=detailDistance*(tile.detailed?buildingExitScale:1.f);
             if (distanceSquared>=prepareDistance*prepareDistance) {
                 tile.detailed=false;
                 tile.detailHoldSeconds=0.f;
@@ -1009,14 +1016,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
     const auto addGlow=[&](V3 p,Color color,float radius,float strength,float distance,float reach=lightVisibility) {
         color.a=strength*(1.f-smooth(reach*(554.f/640.f),reach,distance));
         if (color.a<.004f) return;
-        lightSprites_.push_back({p,{},color,radius,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
+        sceneSprites_.push_back({p,{},color,radius,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
     };
     const bool economyLamps=outdoor && options_.localLights<=1;
     const bool lampShadows=outdoor && capturesReflectionViews && options_.localLights>=3 &&
         settings.shadows>=gfx::Quality::Medium;
     StreetShadows streetShadows;
     if (outdoor) {
-        lightSprites_.clear();
         drawAirport(world,view,*outdoor,limit);
         drawMetro(world,view,*outdoor,limit);
         const auto tier=options_.localLights;
@@ -1129,7 +1135,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             });
             submitAccent(std::span(spots).first(count),slots,10.f);
         }
-        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,outdoor->weather,lightSprites_);
+        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,outdoor->weather,sceneSprites_);
     }
     const auto& shadowInfluences=streetShadows.volumes;
     const auto shadowCount=streetShadows.count;
@@ -1230,6 +1236,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         return mirror && squared<95.f*95.f && bounds.center.y+bounds.halfExtent.y>=CityLayout::waterLevel-.08f &&
             mirror->frustum.intersects(bounds);
     };
+    const float furnitureRange=streetFurnitureRange(camera.fovDegrees,viewportHeight_);
     const float closeDetailRange=std::array{0.f,32.f,56.f,86.f}[std::min(options_.materialDetail,3u)];
     const float architectureRange=compact?38.f:architectureDetailRange(options_.geometry);
     constexpr V3 boundsPadding{.14f,.10f,.14f};
@@ -1270,6 +1277,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const auto* tile=outdoor && batch.buildingLod!=~0u?&world.buildingLods[batch.buildingLod]:nullptr;
         if (tile && skyline==tile->detailed) return;
         if (!displaced && broken(batch.roadsideSign)) return;
+        bool furniture=false;
         if (outdoor && batch.roadsideSign!=~0u) {
             auto& prop=world.roadsideSigns[batch.roadsideSign];
             if (prop.lod!=RoadsideLod::None) {
@@ -1282,6 +1290,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                     prop.lodFrame=textureFrame;
                 }
                 if (prop.proxySelected!=batch.roadsideProxy) return;
+                furniture=true;
             }
         }
         if (displaced && displaced->kind==RoadsideKind::BusShelter && batch.material.glassIOR>0.f) return;
@@ -1299,6 +1308,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         if (batch.layer==SceneryLayer::CloseDetail) range=std::min(range,closeDetailRange);
         if (vegetation) range=std::min(clutterRange,range*(options_.clutter==3u?1.f:.74f));
         if (outdoor && batch.layer==SceneryLayer::ArchitectureDetail) range=std::min(range,architectureRange);
+        if (furniture) range=std::min(range,furnitureRange);
         if (compact && !displaced) {
             // At the compact scene resolution a 15 cm stripe beyond 300 m
             // covers a fraction of one pixel. Keep the surface and signage
@@ -1317,7 +1327,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const bool fineLayer=maximum && !batch.coarse.value && !displaced &&
             batch.roadsideSign==~0u && (vegetation || batch.layer==SceneryLayer::ArchitectureDetail ||
                 batch.layer==SceneryLayer::CloseDetail || batch.layer==SceneryLayer::Clutter);
-        const float exitScale=fineLayer && batch.fineSelected?1.09f:1.f;
+        const float exitScale=fineLayer && batch.fineSelected?fineLayerExitScale:1.f;
         if (fineLayer) range=std::min(layerLimit,range*exitScale);
         const float radius=relocation?rf::length(batch.halfExtent):0.f;
         const auto extent=relocation?V3{radius,radius,radius}:batch.halfExtent;
@@ -1345,7 +1355,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             nearShadowCaster(bounds,squared,building,batch.material.castLocalShadow);
         // The six faces are accumulated across frames. Looking down a road
         // must not admit kilometres of extra scenery into just one face.
-        const bool eligible=reflection && solid && reflectionLayer(batch.layer);
+        // Keep shrub crowns and trees in probe silhouettes. Individual blades
+        // and petals resolve only in the main view and its screen reflections.
+        const bool fineGroundCover=vegetation && batch.detailRange>0.f && batch.detailRange<=52.f;
+        const bool eligible=reflection && solid && !fineGroundCover && reflectionLayer(batch.layer);
         const bool inProbe=eligible && (!inView || probes.refined) && probes.includes(bounds,range,batch.layer,tile);
         const bool reflected=!inView && eligible && (inProbe || inMirror(bounds,squared));
         if (!inGuard && !nearbyCaster && !reflected) return;
@@ -1386,8 +1399,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
         const auto submit=[&](const gfx::Material& material) {
             auto transform=batch.model;
             if (relocation) transform=*relocation*transform.value_or(Mat4::identity());
-            gfx::Draw draw{mesh,{},material,drawId+i,transform,inView || reflected};
-            if (probes.refined) draw.captureInProbes=inProbe;
+            gfx::Draw draw{mesh,{},material,drawId+i,transform,!fineGroundCover && (inView || reflected)};
+            if (probes.refined || fineGroundCover) draw.captureInProbes=inProbe;
             draw.drawInCamera=inView;
             draw.staticTransform=relocation==nullptr;
             if (outdoor && (building || range>settings.viewDistance)) draw.viewDistanceOverride=range;
@@ -1570,9 +1583,18 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             // Keep shadow and reflection traversal independent of that limit.
             if (masks.viewport==outside && !shadow && !reflection &&
                 (masks.guard==outside || (outdoor && squared>=offscreenReach*offscreenReach))) return;
+            // Skip far leaf entries without touching their full materials or
+            // following pointers to prop and building records. Keep draw order.
+            const bool distant=outdoor && !shadow && !reflection && (!item.left || !item.distantMask) &&
+                squared>=furnitureRange*furnitureRange &&
+                buildingStreetDistanceSquared(eye,bounds)>=furnitureRange*furnitureRange;
+            if (distant && !item.distantMask) return;
             if (item.left) {
                 node(node,item.left,masks,shadow,reflection);
                 node(node,item.right,masks,shadow,reflection);
+            } else if (distant) {
+                for (unsigned bits=item.distantMask;bits;bits&=bits-1u)
+                    submitBatch(item.begin+unsigned(std::countr_zero(bits)),masks,false,false);
             } else for (unsigned i=item.begin;i<item.end;++i) submitBatch(i,masks,shadow,reflection);
         };
         for (const auto root:world.visibilityRoots)
@@ -1754,9 +1776,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             if (squared>=lightVisibility*lightVisibility || !view.frustum.intersects(bounds)) return;
             const V3 face{std::sin(head.yaw),0,std::cos(head.yaw)};
             if (rf::dot(toEye,face)<-.14f) return;
-            const auto aspect=head.stageCount>2u?
-                signalAspect(outdoor->weather.seconds,head.junction,head.stage,head.stageCount):
-                signalAspect(outdoor->weather,head.junction,head.alternate,head.overnightFlash);
+            const auto aspect=signalAspect(outdoor->weather,head.junction,head.stage,head.stageCount,head.overnightFlash);
             const auto bright=unsigned(aspect);
             const float distance=std::sqrt(squared);
             if (aspect!=SignalAspect::Dark) {
@@ -1778,7 +1798,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 renderer_.submit(draw);
             }
         });
-        if (!lightSprites_.empty()) renderer_.particles(lightSprites_);
     }
     if (settings.volumetricFog!=gfx::Quality::Off || (options_.haze && options_.particles>=2)) {
         std::array<const gfx::FogVolume*,3> closest{};
@@ -1795,8 +1814,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
             distanceSquared[index]=squared;
             closest[index]=&plume;
         }
-        std::array<gfx::ParticleSprite,12> wisps;
-        std::size_t count=0;
         for (const auto* source:closest) {
             if (!source) break;
             auto volume=*source;
@@ -1807,7 +1824,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 for (unsigned i=0;i<4;++i) {
                     const float phase=time*.23f+float(i)*.25f;
                     const float age=phase-std::floor(phase);
-                    auto& sprite=wisps[count++];
+                    auto& sprite=sceneSprites_.emplace_back();
                     sprite.position=volume.position+V3{.06f*std::sin(phase*20.f),volume.halfExtent.y*(age*1.78f-.89f),0}
                         +volume.velocity*(age*1.7f);
                     sprite.velocity=volume.velocity;
@@ -1821,9 +1838,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,float time,V3 re
                 }
             }
         }
-        if (count) renderer_.particles(std::span(wisps).first(count));
     }
-    if (outdoor) drawIndustrialSmoke(renderer_,view,world.industrialChimneys,outdoor->weather.wind,time,limit,
+    if (outdoor) appendIndustrialSmoke(sceneSprites_,view,world.industrialChimneys,outdoor->weather.wind,time,limit,
         options_.particles);
     std::array<Local,13> fixtures{};
     unsigned fixtureCount=0;

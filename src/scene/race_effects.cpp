@@ -460,7 +460,7 @@ void RaceEffects::exhaust(const Vehicle& car,const Mat4& pose,const VehicleFitme
     }
 }
 void RaceEffects::rainParticles(V3 position,V3 velocity,const WeatherFrame& weather,float dt) {
-    if (!density_ || weather.rain<=0.f) {
+    if (weather.rain<=0.f) {
         rainClock_=0.f;
         return;
     }
@@ -492,8 +492,9 @@ void RaceEffects::roadsideParticles(const RoadsideImpact& hit,std::optional<floa
         Fragments{{.42f,.47f,.49f,.95f},.055f,8u}, // Shelter frame and fittings.
         Fragments{{.68f,.57f,.27f,.93f},.058f,6u}, // Signal body.
         Fragments{{.48f,.53f,.54f,.95f},.042f,6u}, // Lamp door and footplate.
+        Fragments{{.98f,.80f,.17f,.92f},.027f,4u}, // Reflective chevron.
     };
-    static_assert(materials.size()==unsigned(RoadsideKind::StreetLight)+1u);
+    static_assert(materials.size()==unsigned(RoadsideKind::Chevron)+1u);
     const auto index=unsigned(hit.kind);
     if (index>=materials.size()) return;
     const auto& material=materials[index];
@@ -533,7 +534,7 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
     }
     for (const auto& event:impacts) {
         const auto& impact=event.impact;
-        if (!density_ || (event.racer && rf::flatDistance(player.state.position,impact.point)>70.f)) continue;
+        if (event.racer && rf::flatDistance(player.state.position,impact.point)>70.f) continue;
         if (impact.scrape>0.f) {
             emit(2+unsigned(float(density_)*5.f*impact.scrape),impact.point,
                 impact.tangent*.29f+impact.normal*1.85f,gfx::ParticleStyle::Spark,
@@ -610,26 +611,22 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
     }
     rainParticles(player.state.position,player.state.velocity,race.weather(),dt);
 }
-void RaceEffects::draw(gfx::Renderer& renderer,const gfx::Camera& camera,float aspect) {
-    const ViewBounds view(camera,aspect);
-    sprites_.clear();
-    sprites_.reserve(particles_.size());
+void RaceEffects::draw(gfx::Renderer& renderer,const ViewBounds& view,std::vector<gfx::ParticleSprite>& sprites) {
     for (const auto& p:particles_) {
         auto s=p.sprite;
         if (!s.flight) {
-            const V3 delta=s.position-camera.position;
+            const V3 delta=s.position-view.origin;
             if (rf::dot(delta,delta)>125.f*125.f) continue;
             const bool spark=s.style==gfx::ParticleStyle::Spark;
             const bool rain=s.style==gfx::ParticleStyle::Rain;
             if (!spark && !rain && s.style!=gfx::ParticleStyle::Chip) s.size*=1.f+s.age*1.55f;
             const float fade=1.f-s.age;
             s.color.a*=std::sqrt(fade)*(spark || rain?1.f:fade);
-            const float extent=1.415f*s.size*(1.f+rf::length(s.velocity)*s.stretch)+.004f;
-            if (s.color.a<=0.f || !view.frustum.intersects({s.position,{extent,extent,extent}})) continue;
+            // All three backends cull the final sprite extent at batch preparation.
+            if (s.color.a<=0.f) continue;
         }
-        sprites_.push_back(s);
+        sprites.push_back(s);
     }
-    if (!sprites_.empty()) renderer.particles(sprites_);
     visibleTires_.clear();
     for (const auto& decal:projectedTires_) {
         const auto middle=(decal.from+decal.to)*.5f;

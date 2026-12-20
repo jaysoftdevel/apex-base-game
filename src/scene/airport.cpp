@@ -28,7 +28,7 @@ void Scene::drawAirport(const WorldArt& world,const scene_detail::ViewBounds& vi
         }
         const auto pos=gate.hinge+V3{0,.23f,0}-gate.approach*.42f;
         const Color state=lift>.79f?Color{.15f,1.3f,.23f,1}:Color{1.8f,.08f,.025f,1};
-        lightSprites_.push_back({pos,{},state,.24f,0,0,.15f,0,gfx::ParticleStyle::Light,{}});
+        sceneSprites_.push_back({pos,{},state,.24f,0,0,.15f,0,gfx::ParticleStyle::Light,{}});
     }
     const float visibility=std::min(limit,rf::mix(1250.f,2050.f,outdoor.fixtures)*
         (1.f-.26f*outdoor.weather.fog));
@@ -54,7 +54,7 @@ void Scene::drawAirport(const WorldArt& world,const scene_detail::ViewBounds& vi
         auto color=lampColor(lamp.type);
         color.a=strength;
         const float radius=rf::mix(.30f,1.06f,scene_detail::smooth(65.f,1060.f,distance));
-        lightSprites_.push_back({lamp.position,{},color,radius,0.f,0.f,.14f,0.f,gfx::ParticleStyle::Light,{}});
+        sceneSprites_.push_back({lamp.position,{},color,radius,0.f,0.f,.14f,0.f,gfx::ParticleStyle::Light,{}});
     });
 }
 

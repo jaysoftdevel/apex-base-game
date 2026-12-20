@@ -50,7 +50,7 @@ void Game::fastTravelToEvent(Venue venue) {
         throw;
     }
     audio_.resetListener();
-    step_=jsd::FixedStep(1./120.,16);
+    step_=jsd::FixedStep(drivingStep,maxDrivingSteps);
     reverseHold_=resetNotice_=fuelNoticeTime_=0.f;
     reverseRequiresRelease_=waterReset_=false;
     impacts_.clear();
@@ -146,7 +146,7 @@ void Game::beginDriving(Venue venue,CarClass car,Tune tune) {
     }
     race_->racers[0].vehicle.setAutomatic(menu_.automaticTransmission);
     race_->racers[0].vehicle.bodyStyle=menu_.careerMode?career_.car().body.installed:body_[unsigned(car)].installed;
-    step_=jsd::FixedStep(1./120.,16);
+    step_=jsd::FixedStep(drivingStep,maxDrivingSteps);
     reverseHold_=0;
     reverseRequiresRelease_=false;
     resetNotice_=fuelNoticeTime_=0.f;

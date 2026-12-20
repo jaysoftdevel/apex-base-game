@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.135 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.141 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -14,7 +14,7 @@ The radio uses the active keyboard layout. On German keyboards, press **+** for 
 
 Source builds copy the current assets into the game directory. For a pack-only player build, cook the three asset packs from the updated source tree. The world, audio and vehicle packs use a shared release format.
 
-Windows 10 and 11 x64 support native Direct3D 12 and a separate Direct3D 11 compatibility build. The Direct3D 12 build requires feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3 or higher. Windows 10 requires build 18363.1350 or later for the Agility SDK. Builds 19041 and 19042 require revision 789 or later. The Direct3D 11 build requires a hardware adapter at feature level 11_0 or higher. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
+Windows 10 and 11 x64 require native Direct3D 12. The Direct3D 12 build requires feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3 or higher. Windows 10 requires build 18363.1350 or later for the Agility SDK. Builds 19041 and 19042 require revision 789 or later. Linux x86-64 requires glibc 2.38 or later and OpenGL 4.6 Core. [Microsoft Agility SDK requirements](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
 
 ### PC requirements to validate
 
@@ -34,6 +34,8 @@ Hold **Shift** under throttle with a fitted, charged nitrous kit to engage overd
 
 Glassport uses right-hand traffic. The beltway and the north–south and east–west motorways each have three through lanes in both directions. Both cross-city routes connect to both directions of the beltway at each end. Two-lane turning links carry traffic between each pair of connecting carriageways. Local ramps connect the Beltway, M1 and M2 to surface streets, including six added accesses on the two cross-city motorways. Local exits begin with a gentle turn off the motorway. The Beltway uses 550-metre speed-change sections with 120-metre tapers. M1 and M2 use 140-metre speed-change sections with 72-metre tapers. Exit lanes lead into their off-ramps and end at the split. Acceleration lanes begin at their on-ramp connections. Short dotted lines tie the markings together and numbered signs guide drivers to the exits. The minimap draws the full visible highway deck and ramp curves. The three motorways use precomputed vertical profiles with gradual grade changes across shared decks. Concrete medians have 24-metre paved crossovers marked by cones that move when hit. The beltway encloses the metropolitan street network, with apartments, shops, offices, houses and workshops along the district streets. Connected suburban streets and neighborhood loops extend outside the Beltway. New residential plots fill suitable frontage, with smaller houses, local shops, and wider lots farther from downtown. The map shows eight more suburban races, 12 neighborhood workshops and eight additional fuel stops. Buildings and highway supports clear street pavement, waterfront routes, driveways and motorway decks.
 
+**Minimal** shows up to 48 rain streaks while driving. Wind and road speed change the angle, shelter under elevated roads reduces the rain, and pausing holds each streak in place. The effect uses the regular sprite batch and leaves the full particle simulation off. Custom graphics with particles switched off still suppress rain streaks.
+
 High and Max draw additional tree branches and leaf clusters, layered grass blades and planted flowers. The existing **Ground clutter** setting controls their visibility and range in Custom. Max requests façade detail ahead of the car and streams road normals and surface maps through an intermediate 2,048 px level. Separate approach and departure thresholds help keep the same building detail when the camera moves near a transition.
 
 Both backends render using linear HDR. High and Max use ACES tone mapping. Max extends sun shadow coverage, uses light from nearby fixtures for the street tint and adjusts exposure as the camera passes under viaducts. The camera meters the scene below the horizon more heavily and limits the effect of small, intense lights. Bloom places a soft halo around bright highlights. In the OpenGL renderer, High and Max use depth-clustered lighting and HDR temporal reconstruction. The temporal pass resolves the moving HDR scene before exposure and bloom, and the reflection pass uses the same color clipping for its history. A sunset HDR panorama supplies light and reflections as the sun approaches the horizon. Wet asphalt retains its surface texture beneath a reflective water film. OpenGL High and Max combine screen-space reflections with local probes and a mirrored view of nearby rivers and lakes. The Graphics menu shows both requested and active values when a backend or driver adjusts a setting.
@@ -42,7 +44,7 @@ Car paint and polished trim use separate paint and clearcoat roughness values. O
 
 On Direct3D 12, Reflection Quality enables opaque screen-space reflections for wet pavement and car paint. Medium and above blend nearby building reflections from a prefiltered, box-projected atlas where screen-space coverage falls away. The engine bakes the atlas from Glassport's building shapes during loading. High and Ultra sun shadows split near and far coverage in broad outdoor scenes, with stable texel alignment and a blended transition. Depth of Field uses the camera lens and focus distance with the opaque depth buffer. Both renderers use the same display transfer, with a soft highlight shoulder and hue-preserving gamut compression.
 
-Glassport uses a metre-scaled photo scan for close asphalt on eligible quality settings. Asphalt repairs follow the generated road surface and reuse its material maps. Source credits are recorded with the world assets. City lighting adjusts solar transmission, sky, wet ground bounce, streetlights and fog together from time of day and current weather.
+Glassport generates crushed-stone asphalt, broom-finished paving slabs and cast concrete while loading. The renderer varies the surface colour, roughness and water retention in world space. Fine aggregate, normals and material channels stream together. Asphalt repairs reuse those maps at a separate scale. City lighting adjusts solar transmission, sky, wet ground bounce, streetlights and fog together from time of day and current weather.
 
 `--night-reference DIRECTORY --size 1920x1080` captures the same downtown viewpoints in dry, wet and rainy night conditions at fixed internal resolution. The output includes camera and streaming data for each image. Software rendering uses reduced effects and records that choice in its metadata.
 
@@ -135,12 +137,9 @@ run.bat
 | `build.bat --build-tests` | Compile the game and tests for Windows x64 |
 | `test.bat --matrix` | Verify both compiled configurations, including the game version and renderer |
 | `build.bat --dx12 --build-tests` | Force the Direct3D 12 build under `build\win` |
-| `build.bat --dx11 --build-tests` | Build the Direct3D 11 game and tests under `build\win-dx11` |
-| `run.bat --dx11 --gpu-info` | Report the active Direct3D 11 GPU and feature level |
-| `test.bat --dx11 --matrix` | Check the Release and Debug Direct3D 11 builds |
 | `clean.bat` | Remove local build outputs and the Apex Relay build selected by `RACE_BUILD_DIR` |
 
-Release and Debug binaries, their matching SDL DLLs, and assets are under `build\win` for Direct3D 12 and `build\win-dx11` for Direct3D 11. The build records the generated SDL DLL name in each configuration. The launcher checks for that DLL before starting the game. The build reads `engine-relative.txt` when no engine path is given. Use `RACE_BUILD_TYPE` and `RACE_JOBS` for the configuration and job count. The build scripts also accept `--cmake`, `--generator`, and `--toolset`.
+Release and Debug binaries, their matching SDL DLLs, and assets are under `build\win`. The build records the generated SDL DLL name in each configuration. The launcher checks for that DLL before starting the game. The build reads `engine-relative.txt` when no engine path is given. Use `RACE_BUILD_TYPE` and `RACE_JOBS` for the configuration and job count. The build scripts also accept `--cmake`, `--generator`, and `--toolset`.
 
 If MSVC reports C1001 in `relay-simulation`, `build.bat` retries with one compiler worker. If the compiler still crashes, it retries with conservative optimization for `src/race/roadside.cpp` and `src/race/progress.cpp`. The build directory keeps the original build log, the retry logs, and the compatibility setting if it was needed.
 
@@ -157,15 +156,19 @@ Both platforms read the game release from `VERSION` and require the JSD source r
 
 ### GPU selection on Windows
 
-`build.bat` checks hardware DXGI adapters and selects **native Direct3D 12** when feature level 12_0, Shader Model 6.6 and Resource Binding Tier 3 are available. Otherwise, a hardware adapter with feature level 11_0 or higher selects **Direct3D 11**. Build hosts without a supported adapter can compile Direct3D 12 for deployment. Use `--dx11` or `--dx12` to force a target. Set `RACE_BUILD_DIR` for a custom Direct3D 12 output directory and `RACE_D3D11_BUILD_DIR` for Direct3D 11. [Direct3D 12 hardware feature levels](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels)
+Apex Relay uses Direct3D 12 for all Windows configurations. Build hosts can compile for deployment without an eligible adapter. Set `RACE_BUILD_DIR` to choose another build folder. The Linux client continues to use OpenGL.
 
-`run.bat` checks the installed game executables with their own graphics runtimes and prefers Direct3D 12 if it can initialize a hardware device. It tries the Direct3D 11 executable when Direct3D 12 is unavailable. Direct3D 11 uses a Shader Model 5 forward renderer with tiled lamp and vehicle lighting, one directional shadow map, HDR bloom, FXAA, sorted glass, and texture mip streaming. Its settings menu shows which graphics features are available. Use `build.bat --target relay-release` to package the detected renderer or specify `--dx11` or `--dx12` for a distribution target.
+Windows uses 10-bit PQ output on a display running in HDR mode at launch. Set `JSD_SDR=1` to force SDR. With VSync disabled, the flip swap chain requests variable refresh presentation when DXGI allows tearing. Actual refresh behavior depends on your driver and display.
 
-The Windows graphics menu reports effective settings for the native renderer. Direct3D 12 supports FXAA, temporal antialiasing, screen-space reflections, HDR bloom, depth of field, and velocity-buffer motion blur. Screen-space ambient occlusion runs on Direct3D 12 and OpenGL.
+For optional FSR 2.2, set `JSD_FSR2_ROOT` before building to a directory containing `src/ffx-fsr2-api` and the x64 Release libraries `lib/ffx_fsr2_api_dx12_x64.lib` and `lib/ffx_fsr2_api_x64.lib`. Use matching MSVC runtime settings. Choose temporal upscaling below native resolution. Set `JSD_FSR2=1` before launching to prefer it over DLSS. Debug builds skip the Release-only AMD package. Both SDKs are optional.
 
-### RTX on native Direct3D 12
+High targets 60 Hz with adaptive internal resolution. For High or Max, set `APEX_FRAME_TARGET=2160p60` or `1440p60` to select an internal resolution ceiling and 60 Hz budget. The display and HUD remain at the selected window resolution. Max retains its existing default frame budget unless overridden.
 
-Select **Max** to use hardware city shadows and reflections with DXR 1.1. The engine traces simplified static building and light geometry. Motion, fine shadow detail and visible reflections still use the raster scene. The interactive preset starts at native resolution. On eligible NVIDIA adapters sustained GPU pressure activates DLSS Quality if available, or incremental temporal scaling down to 70%. Custom settings retain their selected scale.
+### RTX on native### RTX on native Direct3D 12
+
+Select **Max** to use hardware city shadows and reflections with DXR 1.1. The engine traces simplified static building and light geometry. Motion, fine shadow detail and visible reflections still use the raster scene. Interactive Max on eligible NVIDIA adapters targets 30 FPS. Its internal resolution responds to sustained GPU pressure, with a 50% minimum per axis and a native-resolution HUD. At 5.76 megapixels or above on cards with up to 12 GiB it starts at two-thirds scale. Lower resolutions start at native. The two-thirds step can use DLSS Quality when the runtime is present. Other steps use the engine's temporal reconstruction. Custom settings retain their selected scale.
+
+The Max lighting pass uses a baked sky aperture beneath elevated decks and a layered wet-road highlight. Street covers and cracks are fixed to the city terrain. Use `--max30-profile` for the adaptive driving test. Its six conditions each discard 24 warm-up frames and measure 120 successive intervals between returns from Present. `routes.txt` reports P95, P99, worst frame time and deadline misses. `route-profile.txt` records the aggregate verdict, measured frame counts, GPU features and actual reconstruction paths. PASS requires every measured interval to meet 1000/30 ms. The command disables VSync and frame interpolation. The timer measures the application and presentation path, not physical scan-out.
 
 The default build includes DXR. To add DLSS Super Resolution, supply the NVIDIA SDK and the application's own NGX GUID with `build.bat game-engine --dx12 --dlss-sdk "D:\SDKs\DLSS" --dlss-project-id "%JSD_DLSS_PROJECT_ID%"`. Use `--no-dlss` to clear the cached SDK. Set `JSD_D3D12_ADAPTER_LUID` to an adapter LUID from the diagnostic output to override adapter selection. `JSD_D3D12_FRAME_LATENCY` accepts 1 (default), 2 or 0 to disable the waitable presentation path.
 
@@ -182,6 +185,7 @@ run.bat --render-profile "D:\Profiles\Direct3D12" --windowed
 run.bat --minimal-profile "D:\Profiles\Minimal" --size 1920x1080 --windowed
 run.bat --raster-profile "D:\Profiles\Raster" --size 1920x1080 --windowed
 run.bat --max-profile "D:\Profiles\Max" --size 1920x1080 --windowed
+run.bat --dx12 --release --max30-profile "D:\Profiles\Max30" --size 1920x1080 --windowed
 run.bat --rtx-profile "D:\Profiles\RTX" --size 1920x1080 --windowed
 run.bat --route-profile "D:\Profiles\Routes" --size 1920x1080
 py -3 tools\compare_route_profiles.py "D:\Profiles\Before" "D:\Profiles\After" --csv "D:\Profiles\route-comparison.csv"
@@ -308,7 +312,7 @@ Downtown avenues have four or six travel lanes, with curbside parking bays on wi
 
 Street lamps brighten at dusk, at night and in poor visibility. Their lenses and facing traffic signals use depth-tested sprites through 554 m and fade toward 640 m. Minimal uses up to four nearby road lamps and Performance uses up to eighteen, depending on the active renderer. The pools are short-range, unshadowed spots in the existing lighting pass. Higher Local Lights settings extend the reach and include building and transit fixtures.
 
-The west end of Foundry Bridge has a brick-and-stone clock house and three street-facing shops on Canal Avenue. Rolled asphalt repeats over 3.2 m into connected junctions. Granite kerbs and concrete paving share their mesh boundaries. The masonry uses 0.72 × 0.36 m ashlar. Street lamps, shop lights, and wet highlights have distinct strengths. The chase camera tracks the car's cabin as the focus point when autofocus is on.
+The west end of Foundry Bridge has a brick-and-stone clock house and three street-facing shops on Canal Avenue. Street age and wheel wear blend into continuous asphalt at junctions. Granite kerbs and concrete paving share their mesh boundaries. The masonry uses 0.72 × 0.36 m ashlar. Street lamps, shop lights, and wet highlights have distinct strengths. The chase camera tracks the car's cabin as the focus point when autofocus is on.
 
 Street-facing, side, and rear façades have recessed windows above street level. Metal mullions, stone lintels, shutters, projecting sills, and balcony rails cast shadows against the upper walls. Furnished storefronts and selected rooms have desks, lights, and shelves behind reflective glazing. Distant floors use curtain glass, masonry, siding, and workshop atlases with relief, roughness, and emissive maps. Those atlases retain finer mips across a street or plaza.
 
@@ -400,6 +404,10 @@ Each workshop has its own building and working floor. **Independent shops** stoc
 ## Time and weather
 
 A full in-game day takes **30 minutes**. A translucent panel in the upper-right driving HUD shows local time, current weather, and a countdown to the next forecast condition. Time advances while driving and during the live Results background, continues across open-world race entries, and pauses in the full map and other menus. Sunlight, shadows, the sky, streetlights, building lights, and headlights respond to the time of day.
+
+At **Max**, the sun casts a solid car silhouette. The shadow follows the vehicle, terrain and time of day. Tyre rotation and fine body details no longer redraw holes in the silhouette. Cloud cover softens the sun and a thick storm deck removes its direct reflection. The visible sun creates a lens reflection when bloom is enabled. Passing behind an opaque building or bridge blocks the effect.
+
+On clear nights the sky darkens away from Glassport. Faint stars become easier to see as you leave the lights behind. Street lamps, the city glow, lunar brightness and weather control their visibility. Moonlight adds cool fill to the road and bodywork. For a quick comparison, stop on a dark country road and look up using the middle mouse button, then visit the city at the same hour.
 
 New careers start on dry roads at 06:34. Sandbox sessions start at 15:12. Clear spells last 1½–3½ minutes of active play. Other conditions last roughly 40 seconds to 2¼ minutes. The weather schedule randomly chooses a different condition and a duration at each change, with heavy rain and sea fog appearing less often. Transitions take about 11 seconds. Rain changes visibility, sound, spray, road sheen, and tire grip. Roads stay damp after rain and dry gradually.
 

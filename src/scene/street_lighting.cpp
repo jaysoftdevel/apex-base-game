@@ -1,3 +1,4 @@
+#include "scenery/junction_lighting.hpp"
 #include "street_lighting.hpp"
 #include "draw_helpers.hpp"
 #include "race.hpp"
@@ -30,7 +31,10 @@ void balanceStreetLampPools(WorldArt& world) {
             const float distance=std::hypot(delta.x,delta.z);
             crowd+=1.f-smooth(reach*.38f,reach,distance);
         });
-        world.streetLightOverlapGain[index]=std::clamp(1.f/(1.f+.71f*crowd),.52f,1.f);
+        // Verge lights cover opposite halves of a junction. Neighbouring
+        // signs and poles cannot substitute for illumination across its width.
+        const float minimum=scenery::junctionLamp(optic)?.72f:.52f;
+        world.streetLightOverlapGain[index]=std::clamp(1.f/(1.f+.71f*crowd),minimum,1.f);
     }
 }
 
@@ -76,7 +80,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     // Keep the emitted flux independent of dry versus wet pavement. The Max
     // surface model handles absorption. Only the path through rain and fog
     // reduces the illuminance at the street, even after the rain has stopped.
-    const float poolTransmission=refined?std::exp(-.025f*moisture):rf::mix(1.f,.88f,film);
+    const float poolTransmission=refined?std::exp(-.025f*moisture):rf::mix(1.f,wetStreetTransmission,film);
     const float opticalExtinction=.00036f+.0030f*smooth(.16f,.92f,weather.fog)+.00125f*weather.rain;
     world.lampVisibility.query(inView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto id=world.streetLights[index];
@@ -89,8 +93,11 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         if (rangeFade>0.f) {
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
-            const float pool=source.spotPattern==gfx::SpotPattern::Roadway?.59f:.63f;
-            light.intensity*=power*rangeFade*overlap*pool*poolTransmission;
+            const float pool=source.spotPattern==gfx::SpotPattern::Roadway?.59f:streetPoolScale;
+            // Reserve contrast between lamp pools at intersections. Isolated
+            // luminaires keep their reach without stacking multiple hot spots.
+            const float separation=refined?rf::mix(.87f,1.10f,smooth(.50f,1.f,overlap)):1.f;
+            light.intensity*=power*rangeFade*overlap*pool*poolTransmission*separation;
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
             const float shadowFade=castShadows && source.castShadow && shadows.count<shadows.volumes.size()?
@@ -108,14 +115,14 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
             light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
             renderer.light(light);
-            if (volume && distance<mist.back().metres && light.direction.y<-.32f) {
+            if (volume && source.fogScattering>0.f && distance<mist.back().metres && light.direction.y<-.32f) {
                 const auto where=std::lower_bound(mist.begin(),mist.end(),distance,
                     [](const auto& entry,float d){ return entry.metres<d; });
                 std::move_backward(where,mist.end()-1,mist.end());
                 *where={distance,&source};
             }
         }
-        if (!view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
+        if (scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
         const float opticScale=std::clamp(source.sourceRadiusMetres/.11f,.50f,1.f);
         const float far=smooth(465.f,streetLampVisibility,distance);
         const float size=rf::mix(.24f,.61f,far)*opticScale;
@@ -134,7 +141,12 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             auto veil=colored(source.color,1.24f);
             veil.a=moisture*power*aperture*smooth(3.f,15.f,distance)*
                 (1.f-smooth(98.f,138.f,distance))*(volume?.068f:.112f);
-            if (refined) veil.a*=throughAir;
+            if (refined) {
+                // In-scatter grows along the line of sight then falls with
+                // extinction. Wet ground by itself never spawns a lens veil.
+                const float scatter=1.f-throughAir;
+                veil.a*=throughAir*(.56f+2.35f*scatter);
+            }
             if (veil.a>.002f) glows.push_back({source.position+source.direction*.43f,{},veil,
                 2.45f+moisture*1.35f,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
         }
@@ -163,6 +175,13 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             const float radius=std::clamp(reach*std::tan(std::min(.89f,lamp.innerCone))+.8f,2.4f,5.3f);
             fog.position=lamp.position+lamp.direction*reach;
             fog.halfExtent={radius,3.8f,radius};
+            // Broaden the pool across the fixture instead of projecting a
+            // uniform ball. Preserve the integrated optical thickness.
+            const float extra=std::min(1.7f,rf::length(lamp.sourceSpan)*2.6f);
+            const auto across=lamp.sourceSpan/std::max(.01f,rf::length(lamp.sourceSpan));
+            fog.halfExtent.x+=extra*std::abs(across.x);
+            fog.halfExtent.z+=extra*std::abs(across.z);
+            fog.density*=radius/std::sqrt(fog.halfExtent.x*fog.halfExtent.z);
             fog.emission=colored(lamp.color,.055f*rf::clamp(lamp.intensity/1450.f));
             fog.anisotropy=rf::mix(.34f,.48f,weather.fog);
         }

@@ -60,6 +60,7 @@ RTX_METRICS = (
     ("Wave depth coverage", "wave_depth", "active", "%"),
     ("DXR shadow coverage", "dxr_shadows", "active", "%"),
     ("DLSS coverage", "dlss_active", "active", "%"),
+    ("FSR 2 coverage", "fsr2_active", "active", "%"),
     ("DXR instances peak", "dxr_instances", 100, "instances"),
     ("DXR allocation peak", "dxr_mib", 100, "MiB"),
 )
@@ -117,7 +118,8 @@ def resolve_capture(path):
 def adaptive_scale(info):
     # Recipe 2 runs a fixed-size software fallback also called Minimal.
     # Some earlier exports have frame labels only.
-    return info["preset"] == "minimal" and info.get("route_recipe", "3") == "3"
+    return ((info["preset"] == "minimal" and info.get("route_recipe", "3") == "3") or
+            (info["preset"] == "max" and info.get("route_recipe") == "5" and info.get("profile_mode") == "max30"))
 
 
 def dimensions(rows, kind, folder, adaptive=False):
@@ -140,14 +142,60 @@ def join_streaming(folder, frames):
                 frame.update((key, metrics.get(key)) for key in STREAMING_FIELDS)
 
 
+def check_max30(folder, info, rows, output, dlss_size):
+    # Recompute the verdict from consecutive presentation intervals. A good
+    # average can coexist with a long series of missed frames after a turn.
+    if (info.get("frame_budget_hz") != "30" or info.get("effective_gpu_target_hz") != "30"
+            or info.get("effective_frame_interpolation") != "0"
+            or number(info.get("measured_frames")) != len(rows)):
+        raise ValueError(f"{folder} has inconsistent Max 30 capture settings.")
+    misses = longest = streak = native = 0
+    last_scenario = None
+    samples = []
+    for row in rows:
+        w, h = int(float(row["width"])), int(float(row["height"]))
+        if (w > output[0] or h > output[1] or 2*w < output[0] or 2*h < output[1]
+                or abs(w*output[1] - h*output[0]) > (output[0] + output[1]) / 2
+                or (row["dlss_active"] == "1" and (w, h) != dlss_size)):
+            raise ValueError(f"{folder} has an invalid Max 30 render size.")
+        native += (w, h) == output
+        if row["scenario"] != last_scenario:
+            streak = 0
+            last_scenario = row["scenario"]
+        ms = float(row["frame_interval_ms"])
+        samples.append(ms)
+        if ms > 1000 / 30:
+            misses += 1
+            streak += 1
+            longest = max(longest, streak)
+        else:
+            streak = 0
+    samples.sort()
+    for field, p in (("frame_p95_ms", 95), ("frame_p99_ms", 99), ("worst_frame_ms", 100)):
+        recorded = number(info.get(field))
+        if recorded is None or abs(recorded - samples[ceil(p*len(samples)/100)-1]) > 1e-6:
+            raise ValueError(f"{folder} has inconsistent {field} measurements.")
+    if (number(info.get("missed_frames")) != misses or number(info.get("longest_missed_streak")) != longest
+            or info.get("budget_result") != ("FAIL" if misses else "PASS")):
+        raise ValueError(f"{folder} has an inconsistent 30 FPS verdict.")
+    dlss = int(info["dlss_frames"])
+    fsr = int(info.get("fsr2_frames", "0"))
+    taa = len(rows) - native - dlss - fsr
+    if number(info.get("native_frames")) != native or number(info.get("taa_upscaled_frames")) != taa:
+        raise ValueError(f"{folder} has inconsistent adaptive reconstruction counts.")
+    return ("native" if native == len(rows) else "DLSS Quality" if dlss == len(rows) else
+            "FSR 2" if fsr == len(rows) else "engine TAA upscaling" if taa == len(rows) else "adaptive mixed")
+
+
 def check_rtx(folder, info, rows, render, output):
-    if (info["preset"] != "max" or info.get("profile_mode") != "rtx"
+    adaptive = info.get("route_recipe") == "5"
+    if (info["preset"] != "max" or info.get("profile_mode") != ("max30" if adaptive else "rtx")
             or info.get("backend") != "Native Direct3D 12" or info.get("nvidia_adapter") != "1"
             or info.get("dxr_available") != "1" or (number(info.get("dxr_tier")) or 0) < 11):
         raise ValueError(f"{folder} lacks the native NVIDIA DXR 1.1 requirements for an RTX profile.")
     quality = info.get("dlss_quality_requested") == "1"
     expected = tuple((n * 2 + 1) // 3 for n in output) if quality else output
-    if (render != expected or info.get("dlss_quality_requested") not in ("0", "1")
+    if ((not adaptive and render != expected) or info.get("dlss_quality_requested") not in ("0", "1")
             or info.get("dlss_available") != info["dlss_quality_requested"]):
         raise ValueError(f"{folder} has an inconsistent RTX render size or DLSS capability.")
     # Validate execution independently of driver support. A failed runtime
@@ -162,6 +210,17 @@ def check_rtx(folder, info, rows, render, output):
     dlss = int(info["dlss_frames"])
     reconstruction = ("native" if not quality else "DLSS Quality" if dlss == len(rows) else
                       "mixed DLSS Quality and engine TAA upscaling" if dlss else "engine TAA upscaling")
+    if "fsr2_frames" in info or any("fsr2_active" in row for row in rows):
+        fsr = sum(row.get("fsr2_active") == "1" for row in rows)
+        if (fsr != number(info.get("fsr2_frames")) or (fsr and info.get("fsr2_available") != "1")
+                or any(row.get("fsr2_active") not in ("0", "1") or (row["fsr2_active"] == "1"
+                       and (row["dlss_active"] == "1" or (int(row["width"]), int(row["height"])) == output))
+                       for row in rows)):
+            raise ValueError(f"{folder} has inconsistent fsr2_frames measurements.")
+        if fsr:
+            reconstruction = "FSR 2" if fsr == len(rows) else "mixed FSR 2 and temporal upscaling"
+    if adaptive:
+        reconstruction = check_max30(folder, info, rows, output, expected)
     if info.get("effective_reconstruction") != reconstruction:
         raise ValueError(f"{folder} has conflicting RTX reconstruction metadata.")
 
@@ -210,7 +269,9 @@ def read_profile(path):
             raise ValueError(f"{folder} has inconsistent wave depth measurements.")
     if info.get("profile_mode") == "rtx" and info.get("route_recipe") != "4":
         raise ValueError(f"{folder} has an inconsistent RTX route recipe.")
-    if info.get("route_recipe") == "4":
+    if info.get("profile_mode") == "max30" and info.get("route_recipe") != "5":
+        raise ValueError(f"{folder} has an inconsistent Max 30 route recipe.")
+    if info.get("route_recipe") in ("4", "5"):
         check_rtx(folder, info, rows, render, output)
     elif preset == "max":
         if render != output:
@@ -226,7 +287,7 @@ def read_profile(path):
 
 def differences(base, candidate):
     checks = [("output resolution", base.output_resolution, candidate.output_resolution)]
-    # Minimal chooses internal scale at runtime. Even if it never changes
+    # Minimal and Max 30 choose internal scale at runtime. Even if it never changes
     # in one run, the selected scale is a result of that run.
     if not (adaptive_scale(base.info) and adaptive_scale(candidate.info)):
         checks.append(("internal resolution", base.resolution, candidate.resolution))
@@ -235,6 +296,9 @@ def differences(base, candidate):
     if base.info["preset"] == candidate.info["preset"] == "max":
         # Backends can silently resolve the same Max request to different features.
         keys = sorted(k for k in base.info.keys() | candidate.info.keys() if k.startswith("effective_"))
+        if adaptive_scale(base.info) and adaptive_scale(candidate.info):
+            keys = [k for k in keys if k not in ("effective_reconstruction", "effective_render_scale")]
+            checks.append(("DLSS availability", base.info.get("dlss_available"), candidate.info.get("dlss_available")))
         checks.extend((k.replace("_", " ") + " setting", base.info.get(k, "unknown"), candidate.info.get(k, "unknown"))
                       for k in keys)
     return [f"{key} differs ({a} vs {b})" for key, a, b in checks if a != b]

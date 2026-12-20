@@ -111,6 +111,40 @@ inline constexpr float architectureDetailRange(unsigned geometry) {
     return std::array{64.f,98.f,145.f,145.f}[std::min(geometry,3u)];
 }
 
+inline constexpr std::array richBuildingRanges{110.f,175.f,288.f,388.f};
+inline constexpr float buildingExitScale=1.13f;
+inline constexpr float cityNearRange=640.f;
+inline constexpr float fineLayerExitScale=1.09f;
+
+// At the switch, a 15 cm lamp column spans about 0.15 pixels. Use the
+// output resolution so dynamic render-scale changes cannot toggle props.
+// Navigation signs, lamp sprites and light sources use independent paths.
+inline float streetFurnitureRange(float verticalFov,int outputHeight) {
+    const float focalPixels=.5f*float(outputHeight)/std::tan(std::clamp(verticalFov,1.f,175.f)*rf::pi/360.f);
+    return std::max(cityNearRange,focalPixels);
+}
+
+// This broad phase can reject only batches whose ordinary camera test
+// must fail outside the near range. Shadow and reflection passes bypass it.
+inline bool distantCityBatch(const WorldArt& world,const StaticBatch& batch) {
+    if (batch.detailRange>0.f && batch.detailRange*fineLayerExitScale<=cityNearRange) return false;
+    if (batch.layer==SceneryLayer::ArchitectureDetail || batch.layer==SceneryLayer::CloseDetail) return false;
+    if (batch.roadsideSign!=~0u &&
+        world.roadsideSigns[batch.roadsideSign].lod!=RoadsideLod::None) return false;
+    if (batch.buildingLod!=~0u && batch.layer!=SceneryLayer::Skyline) {
+        const auto& tile=world.buildingLods[batch.buildingLod];
+        // Expanded tile bounds must fit inside the near neighborhood of
+        // this batch, including any off-center roof or facade attachments.
+        const V3 offset=tile.center-batch.center;
+        const float x=std::max(0.f,std::abs(offset.x)+tile.halfExtent.x-batch.halfExtent.x);
+        const float z=std::max(0.f,std::abs(offset.z)+tile.halfExtent.z-batch.halfExtent.z);
+        constexpr float margin=cityNearRange-richBuildingRanges.back()*buildingExitScale;
+        static_assert(margin>0.f);
+        if (x*x+z*z<margin*margin) return false;
+    }
+    return true;
+}
+
 inline constexpr float roadsideDetailRange(RoadsideLod lod,unsigned geometry) {
     constexpr std::array<std::array<float,4>,unsigned(RoadsideLod::Count)> reaches{{
         {},{88.f,118.f,166.f,215.f},{44.f,58.f,78.f,103.f},{31.f,44.f,61.f,84.f}

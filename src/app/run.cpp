@@ -75,7 +75,9 @@ int runApexRelay(int argc,char** argv) {
             return 0;
         }
         const bool rtxProfile=mode=="--rtx-profile",rasterProfile=mode=="--raster-profile";
-        const bool minimalProfile=mode=="--minimal-profile",maxProfile=mode=="--max-profile" || rtxProfile || rasterProfile;
+        const bool max30Profile=mode=="--max30-profile";
+        const bool minimalProfile=mode=="--minimal-profile";
+        const bool maxProfile=mode=="--max-profile" || rtxProfile || rasterProfile || max30Profile;
         const bool routeProfile=minimalProfile || maxProfile || mode=="--route-profile";
         const bool nightReference=mode=="--night-reference" ||
             mode=="--district-reference" || mode=="--road-reference" || mode=="--architecture-reference";
@@ -126,6 +128,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --max-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --raster-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --rtx-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --max30-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --route-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --architecture-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --road-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
@@ -175,8 +178,8 @@ int runApexRelay(int argc,char** argv) {
                               title,{},rendering);
         const auto driver=platform.graphicsDriver();
         const bool software=driver.isSoftware();
-        if (rtxProfile && (software || driver.path!=rf::GraphicsPath::Direct3D12))
-            throw std::runtime_error("--rtx-profile requires native Direct3D 12 on NVIDIA hardware with DXR 1.1. "
+        if ((rtxProfile || max30Profile) && (software || driver.path!=rf::GraphicsPath::Direct3D12))
+            throw std::runtime_error(std::string(mode)+" requires native Direct3D 12 on NVIDIA hardware with DXR 1.1. "
                                      "Use --max-profile to measure native Max on this renderer.");
         if (interactive || diagnosticWindow) {
             std::clog<<"Apex Relay GPU "<<driver.renderer<<'\n'<<driver.version<<'\n';
@@ -195,7 +198,7 @@ int runApexRelay(int argc,char** argv) {
             else if (!software) prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::High);
             prefs.adaptivePerformance=false;
             prefs.menu.graphics.renderer.gpuProfiling=profile || routeProfile;
-            if (!minimalProfile) prefs.menu.graphics.renderer.gpuTargetHz=0;
+            if (!minimalProfile) prefs.menu.graphics.renderer.gpuTargetHz=max30Profile?30:0;
             prefs.menu.vsync=false;
         }
 #ifdef _WIN32
@@ -242,10 +245,10 @@ int runApexRelay(int argc,char** argv) {
                     <<" compiled, "<<progress.cached<<" restored)"<<std::endl;
         };
         rf::gfx::Renderer renderer(platform,prefs.menu.graphics.renderer,std::move(startup));
-        if (rtxProfile) {
+        if (rtxProfile || max30Profile) {
             reportGraphicsCapabilities(renderer.capabilities());
             if (!supportsRtxProfile(renderer.capabilities()))
-                throw std::runtime_error("The selected adapter cannot run --rtx-profile. "
+                throw std::runtime_error("The selected adapter cannot run "+std::string(mode)+". "
                                          "Use --gpu-info to check NVIDIA DXR 1.1 support or --max-profile for native Max.");
         }
         prefs.menu.graphicsTier=relay::performanceTier(renderer.capabilities(),software);
@@ -310,7 +313,7 @@ int runApexRelay(int argc,char** argv) {
             return 0;
         }
         if (routeProfile) {
-            const auto route=rtxProfile?RouteProfile::Rtx:rasterProfile?RouteProfile::Raster:
+            const auto route=max30Profile?RouteProfile::Max30:rtxProfile?RouteProfile::Rtx:rasterProfile?RouteProfile::Raster:
                 maxProfile?RouteProfile::Max:minimalProfile?RouteProfile::Minimal:RouteProfile::Standard;
             game.captureRouteProfile(jsd::utf8_path(argv[2]),route);
             return 0;

@@ -17,9 +17,37 @@
 namespace relay::app {
 namespace {
 
-constexpr unsigned warmupFrames=24, measuredFrames=120, physicsSteps=4;
-constexpr float stepSeconds=1.f/120.f, frameSeconds=physicsSteps*stepSeconds;
+constexpr unsigned warmupFrames=24, measuredFrames=120, physicsSteps=drivingHz/30;
+constexpr float stepSeconds=float(drivingStep), frameSeconds=physicsSteps*stepSeconds;
 using Milliseconds=std::chrono::duration<double,std::milli>;
+
+// Measure successive returns from Present. The deadline includes event
+// handling and trace collection, even when GPU timings arrive later.
+struct Max30Timing {
+    std::vector<double> intervals;
+    unsigned misses{},streak{},longest{};
+    void beginScenario() { streak=0; }
+    void add(double ms) {
+        intervals.push_back(ms);
+        if (ms>1000./30.) {
+            ++misses;
+            longest=std::max(longest,++streak);
+        } else streak=0;
+    }
+    void sort() {
+        if (intervals.empty()) throw std::runtime_error("No Max 30 intervals were captured");
+        std::sort(intervals.begin(),intervals.end());
+    }
+    double percentile(std::size_t p) const {
+        return intervals[(p*intervals.size()+99u)/100u-1u];
+    }
+    const char* result() const { return misses?"FAIL":"PASS"; }
+    void describe(std::ostream& out) const {
+        out<<"30 FPS | "<<result()<<" | "<<misses<<" of "<<intervals.size()
+            <<" missed | longest streak "<<longest<<" | P95 "<<percentile(95)
+            <<" ms | P99 "<<percentile(99)<<" ms | worst "<<intervals.back()<<" ms\n";
+    }
+};
 
 struct RouteMark { V3 position; float metres; };
 
@@ -491,9 +519,10 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     const bool minimal=mode==RouteProfile::Minimal;
     const bool accelerated=mode==RouteProfile::Rtx;
     const bool raster=mode==RouteProfile::Raster;
-    const bool maximum=mode==RouteProfile::Max || accelerated || raster;
+    const bool adaptive=mode==RouteProfile::Max30;
+    const bool maximum=mode==RouteProfile::Max || accelerated || raster || adaptive;
     const auto& caps=renderer_.capabilities();
-    if (accelerated && !supportsRtxProfile(caps))
+    if ((adaptive || accelerated) && !supportsRtxProfile(caps))
         throw std::invalid_argument("The RTX route requires Max on a Direct3D 12 NVIDIA DXR 1.1 adapter");
     if (platform_.window && !platform_.setVSync(false))
         throw std::runtime_error("Could not disable VSync for the route profile");
@@ -509,9 +538,16 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
         minimal || driver.isSoftware()?GraphicsPreset::Minimal:GraphicsPreset::High;
     auto options=graphics(preset,menu_.graphicsTier);
     MinimalFrameBudget budget;
+    TemporalScaleBudget maxBudget;
+    const auto scaleMode=configureMaxBudget(options.renderer,caps,preset,adaptive);
+    const auto resetMax=[&] {
+        options.renderer.renderScale=maxBudget.reset(1.f,scaleMode,outputWidth,outputHeight,
+            caps.dedicatedVideoMemoryBytes);
+    };
     if (raster) options.renderer.worldRayReflections=options.renderer.worldRayShadows=false;
     options.renderer.renderScale=minimal?budget.reset(platform_.height):fixedScale;
-    if (!minimal) options.renderer.gpuTargetHz=0;
+    if (adaptive) resetMax();
+    else if (!minimal) options.renderer.gpuTargetHz=0;
     options.renderer.frameInterpolation=false;
     options.renderer.gpuProfiling=true;
     scene_.setGraphics(options);
@@ -530,7 +566,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
         std::ofstream metadata(trace.directory()/"route-profile.txt");
         metadata.exceptions(std::ios::failbit|std::ios::badbit);
         metadata.imbue(std::locale::classic());
-        metadata<<(accelerated?"route_recipe=4\nreference_hz=60\n":minimal?"route_recipe=3\nframe_budget_hz=30\n":"route_recipe=2\n")
+        metadata<<(adaptive?"route_recipe=5\nframe_budget_hz=30\n":accelerated?"route_recipe=4\nreference_hz=60\n":
+            minimal?"route_recipe=3\nframe_budget_hz=30\n":"route_recipe=2\n")
             <<"game_version=" APEX_RELAY_VERSION "\n"
             <<"engine_version="<<jsd_game_engine_version()<<'\n'
             <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'
@@ -544,7 +581,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
             <<"fov="<<options.fieldOfView<<'\n'
             <<"frames_per_scenario="<<measuredFrames<<'\n'
             <<"warmup_frames="<<warmupFrames<<'\n'
-            <<"physics_hz=120\n"
+            <<"physics_hz="<<drivingHz<<'\n'
             <<"physics_steps="<<physicsSteps<<'\n';
         if (maximum) {
             const auto& report=renderer_.settings();
@@ -553,12 +590,15 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
             if (!gfx::saveSettings(trace.directory()/"requested.ini",report.requested,error) ||
                 !gfx::saveSettings(trace.directory()/"effective.ini",actual,error))
                 throw std::runtime_error("Could not save Max profile graphics settings: "+error);
-            metadata<<"profile_mode="<<(accelerated?"rtx":raster?"raster":"max")<<'\n'
+            metadata<<"profile_mode="<<(adaptive?"max30":accelerated?"rtx":raster?"raster":"max")<<'\n'
                 <<"nvidia_adapter="<<caps.nvidiaAdapter<<'\n'
                 <<"dxr_tier="<<caps.rayTracingTier<<'\n'
                 <<"dxr_available="<<caps.hardwareRayTracing<<'\n'
+                <<"fsr2_available="<<caps.fsr2Available<<'\n'
+                <<"hdr10_output="<<caps.hdr10Output<<'\n'
+                <<"variable_refresh_presentation="<<caps.variableRefreshPresentation<<'\n'
                 <<"dlss_available="<<caps.vendorUpscaling<<'\n'
-                <<"dlss_quality_requested="<<quality<<'\n'
+                <<"dlss_quality_requested="<<(quality || scaleMode==MaxScaleMode::DlssQuality)<<'\n'
                 <<"local_startup_budget_bytes="<<caps.localVideoMemoryBudgetBytes<<'\n'
                 <<"maximum_frame_latency="<<caps.maximumFrameLatency<<'\n'
                 <<"low_latency_presentation="<<caps.lowLatencyPresentation<<'\n'
@@ -623,21 +663,28 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
         residency.flush();
     };
     const double deadline=1000./(accelerated?60.:30.);
-    std::uint64_t measured{},dxrReflections{},dxrShadows{},dlssFrames{},dxrPeakBytes{},localPeakBytes{};
-    unsigned dxrPeakInstances{},waveDepthFrames{};
+    std::uint64_t measured{},dxrReflections{},dxrShadows{},dlssFrames{},fsr2Frames{},dxrPeakBytes{},localPeakBytes{};
+    unsigned dxrPeakInstances{},waveDepthFrames{},nativeFrames{},taaUpscaledFrames{};
+    Max30Timing overall;
+    if (adaptive) overall.intervals.reserve(routes.size()*3u*measuredFrames);
     details<<"Apex Relay " APEX_RELAY_VERSION " | "<<driver.renderer<<" | "<<presetName(preset)<<'\n'
         <<platform_.width<<" x "<<platform_.height
-        <<(minimal?" adaptive internal scale, 30 fps target, VSync off.\n":
+        <<(minimal || adaptive?" adaptive internal scale, 30 fps target, VSync off.\n":
             quality?" fixed at DLSS Quality input size, VSync off.\n":" fixed at 100% internal scale, VSync off.\n")
         <<warmupFrames<<" warm-up frames and "<<measuredFrames<<" measured frames per condition. "
-        <<physicsSteps<<" simulation steps per frame at 120 Hz.\n"
+        <<physicsSteps<<" simulation steps per frame at "<<drivingHz<<" Hz.\n"
         <<"The player follows fixed lane positions over the named roads. Traffic, physics and effects run normally.\n"
         <<"City uploads are scheduled between rendering and presentation, as in gameplay.\n"
         <<"Residency snapshots are outside the timed loop. Ready bytes count world asset payloads available to the renderer. "
           "Target bytes count all mesh levels and the texture quality ceiling. DXGI local bytes are for the whole process.\n"
         <<"Registered, nearby and predicted areas can share asset handles. Each area counts a handle once.\n";
     describeResidency("startup",routes.front().at(0.f));
-    if (maximum)
+    if (adaptive)
+        details<<"Max 30 uses the interactive renderer budget, without frame interpolation. "
+                 "The saved settings record the initial scale. Measured dimensions appear in frames.csv. "
+                 "PASS requires every measured interval to be at most 1000/30 ms. "
+                 "Consecutive misses reset between conditions.\n";
+    else if (maximum)
         details<<"Max requested. See requested.ini, effective.ini and route-profile.txt for backend adjustments. "
                  "Interpolation and adaptive scaling are off. "
             <<(accelerated?"16.67":"33.33")<<" ms is a reference deadline.\n";
@@ -654,6 +701,14 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                 options.renderer.renderScale=budget.reset(platform_.height);
                 renderer_.setSettings(options.renderer);
             }
+            Max30Timing condition;
+            if (adaptive) {
+                resetMax();
+                renderer_.setSettings(options.renderer);
+                overall.beginScenario();
+                condition.intervals.reserve(measuredFrames);
+            }
+            auto previousPresent=Clock::time_point{};
             std::vector<Peak> peaks;
             peaks.reserve(measuredFrames);
             const auto scenario=std::string(route.name)+'-'+conditions.fileStem();
@@ -676,7 +731,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                 FramePhases phases;
                 FrameMeasurement measurement(phases);
                 const auto started=Clock::now();
-                if (minimal && options.renderer.renderScale!=renderer_.settings().requested.renderScale)
+                if ((minimal || adaptive) && options.renderer.renderScale!=renderer_.settings().requested.renderScale)
                     renderer_.setSettings(options.renderer);
                 const auto weather=conditions.weather(120.+double(i)*frameSeconds);
                 actor.setWeather(weather);
@@ -695,23 +750,39 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                 const auto finished=Clock::now();
                 measurement.finish();
                 const auto& stats=renderer_.statistics();
-                if (minimal)
-                    options.renderer.renderScale=budget.observe(platform_.height,Milliseconds(finished-started).count());
+                const double workMs=Milliseconds(finished-started).count();
+                const double interval=adaptive && i?std::chrono::duration<double>(finished-previousPresent).count():
+                    workMs*.001;
+                previousPresent=finished;
+                if (minimal) options.renderer.renderScale=budget.observe(platform_.height,workMs);
+                // Keep the untimed readback tail at the last measured scale.
+                if (adaptive && i+1u<warmupFrames+measuredFrames)
+                    options.renderer.renderScale=maxBudget.observe(stats,interval*1000.);
                 if (!measure) {
                     trace.collectGpu(stats);
                     continue;
                 }
-                if (!minimal && (stats.renderWidth!=renderWidth || stats.renderHeight!=renderHeight))
+                if (adaptive) {
+                    if (stats.outputWidth!=outputWidth || stats.outputHeight!=outputHeight)
+                        throw std::runtime_error("The Max 30 profile requires a fixed display size");
+                    if (!stats.dlssActive && !stats.fsr2Active) {
+                        if (stats.renderWidth==outputWidth && stats.renderHeight==outputHeight) ++nativeFrames;
+                        else ++taaUpscaledFrames;
+                    }
+                    condition.add(interval*1000.);
+                    overall.add(interval*1000.);
+                } else if (!minimal && (stats.renderWidth!=renderWidth || stats.renderHeight!=renderHeight))
                     throw std::runtime_error("The route profile requires a fixed internal resolution");
                 if (maximum) {
                     ++measured;
-                    if (raster && (stats.dxrReflections || stats.dxrShadows || stats.dlssActive))
-                        throw std::runtime_error("The raster reference must keep DXR and DLSS off");
+                    if (raster && (stats.dxrReflections || stats.dxrShadows || stats.dlssActive || stats.fsr2Active))
+                        throw std::runtime_error("The raster reference must keep DXR and vendor upscaling off");
                     // Three passes mean one compute dispatch plus reflection trace and composite.
                     waveDepthFrames+=stats.dxrReflections && stats.screenReflectionPasses==3u;
                     dxrReflections+=stats.dxrReflections;
                     dxrShadows+=stats.dxrShadows;
                     dlssFrames+=stats.dlssActive;
+                    fsr2Frames+=stats.fsr2Active;
                     dxrPeakBytes=std::max(dxrPeakBytes,stats.dxrBytes);
                     dxrPeakInstances=std::max(dxrPeakInstances,stats.dxrInstances);
                     if (stats.gpuMemoryBudgetBytes) localPeakBytes=std::max(localPeakBytes,stats.gpuMemoryUsageBytes);
@@ -721,10 +792,12 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                 phases.presentMs=Milliseconds(finished-beforePresent).count();
                 phases.cityMs=Milliseconds(beforePresent-beforeStream).count();
                 phases.renderMs=Milliseconds(beforeStream-beforeScene).count()+phases.presentMs;
-                phases.frameMs=Milliseconds(finished-started).count();
+                phases.frameMs=workMs;
                 trace.record(phases,stats,actor.racers.front().vehicle.speed,false,scenario);
+                if (adaptive) trace.observeInterval(interval);
+                const double elapsed=adaptive?interval*1000.:workMs;
                 const auto& world=scene_.cityStreamingStats();
-                peaks.push_back({phases.frameMs,stats.frameId,metres,world.visibleMipsPending,
+                peaks.push_back({elapsed,stats.frameId,metres,world.visibleMipsPending,
                     scene_.missingProfiledCityMeshes(),world.cornerStructuresRetained});
                 streaming<<scenario<<','<<stats.frameId<<','<<world.horizonMetres<<','<<world.predictionMetres
                     <<','<<scene_.pendingCityClusters()<<','<<world.visibleTextureRequests<<','<<world.visibleMipsPending
@@ -740,7 +813,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                     <<','<<stats.textureCopyQueueReady<<','<<stats.copyMipUploadBytes<<','<<stats.copyMipInFlightBytes
                     <<','<<stats.copyMipInFlightTextures<<','<<stats.copyMipPublished
                     <<','<<world.routeMaterialsPrepared<<','<<world.routeBuildingMeshesRetained
-                    <<','<<world.routeStructuresQueued<<','<<phases.frameMs<<','<<phases.sceneMs<<','<<phases.cityMs<<'\n';
+                    <<','<<world.routeStructuresQueued<<','<<elapsed<<','<<phases.sceneMs<<','<<phases.cityMs<<'\n';
             }
             if (minimal || maximum) {
                 // Capture after the untimed query tail. Readback must never
@@ -758,6 +831,11 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                 details<<scenario<<" | "<<fps<<" fps | "<<late<<" of "<<peaks.size()
                     <<" frames over "<<deadlineLabel<<" ms | final scene "<<stats.renderWidth<<" x "<<stats.renderHeight<<'\n';
                 std::cout<<fps<<" fps, "<<late<<" of "<<peaks.size()<<" frames over "<<deadlineLabel<<" ms"<<std::endl;
+                if (adaptive) {
+                    condition.sort();
+                    condition.describe(details);
+                    condition.describe(std::cout);
+                }
             }
             std::stable_sort(peaks.begin(),peaks.end(),[](const Peak& a,const Peak& b) { return a.elapsed>b.elapsed; });
             for (std::size_t i=0;i<5u && i<peaks.size();++i) {
@@ -773,7 +851,11 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     if (maximum) {
         // A runtime can decline an evaluation even after a successful SDK
         // initialization. Count completed passes separately from support.
-        const auto reconstruction=!quality?"native":dlssFrames==measured?"DLSS Quality":
+        const auto reconstruction=fsr2Frames==measured?"FSR 2":
+            fsr2Frames?(adaptive?"adaptive mixed":"mixed FSR 2 and temporal upscaling"):adaptive?
+            (nativeFrames==measured?"native":dlssFrames==measured?"DLSS Quality":
+                taaUpscaledFrames==measured?"engine TAA upscaling":"adaptive mixed"):
+            !quality?"native":dlssFrames==measured?"DLSS Quality":
             dlssFrames?"mixed DLSS Quality and engine TAA upscaling":"engine TAA upscaling";
         std::ofstream metadata(trace.directory()/"route-profile.txt",std::ios::app);
         metadata.exceptions(std::ios::failbit|std::ios::badbit);
@@ -783,14 +865,31 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
             <<"wave_depth_frames="<<waveDepthFrames<<'\n'
             <<"dxr_reflection_frames="<<dxrReflections<<'\n'
             <<"dxr_shadow_frames="<<dxrShadows<<'\n'
+            <<"fsr2_frames="<<fsr2Frames<<'\n'
             <<"dlss_frames="<<dlssFrames<<'\n'
             <<"peak_dxr_instances="<<dxrPeakInstances<<'\n'
             <<"peak_dxr_bytes="<<dxrPeakBytes<<'\n';
+        if (adaptive) {
+            overall.sort();
+            metadata<<std::fixed<<std::setprecision(9)
+                <<"native_frames="<<nativeFrames<<'\n'
+                <<"taa_upscaled_frames="<<taaUpscaledFrames<<'\n'
+                <<"frame_p95_ms="<<overall.percentile(95)<<'\n'
+                <<"frame_p99_ms="<<overall.percentile(99)<<'\n'
+                <<"worst_frame_ms="<<overall.intervals.back()<<'\n'
+                <<"missed_frames="<<overall.misses<<'\n'
+                <<"longest_missed_streak="<<overall.longest<<'\n'
+                <<"budget_result="<<overall.result()<<'\n';
+            details<<"All scenarios | ";
+            overall.describe(details);
+            std::cout<<"All scenarios | ";
+            overall.describe(std::cout);
+        }
         if (localPeakBytes) metadata<<"peak_local_bytes="<<localPeakBytes<<'\n';
         metadata.close();
         details<<"Reconstruction | "<<reconstruction<<" | "<<measured<<" measured frames\n"
             <<"DXR reflections | "<<dxrReflections<<" frames | DXR shadows | "<<dxrShadows
-            <<" frames | DLSS | "<<dlssFrames<<" frames\n"
+            <<" frames | DLSS | "<<dlssFrames<<" frames | FSR 2 | "<<fsr2Frames<<" frames\n"
             <<"Wave depth reduction | "<<waveDepthFrames<<" frames\n"
             <<"Peak DXR allocation | "<<dxrPeakBytes<<" bytes | peak instances | "<<dxrPeakInstances<<'\n';
         std::cout<<reconstruction<<", "<<dlssFrames<<" DLSS frames, "<<dxrReflections<<" DXR reflection frames, "

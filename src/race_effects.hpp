@@ -7,6 +7,7 @@
 
 namespace relay {
 
+namespace scene_detail { struct ViewBounds; }
 struct PavingGrid;
 class VehicleFitment;
 
@@ -16,7 +17,7 @@ public:
     void sampleTires(const Race&,const PavingGrid* paving=nullptr);
     std::optional<unsigned> takeExhaustSample();
     void exhaust(const Vehicle&,const Mat4&,const VehicleFitment&,const WeatherFrame&,float distance);
-    void draw(gfx::Renderer&,const gfx::Camera&,float aspect);
+    void draw(gfx::Renderer&,const scene_detail::ViewBounds&,std::vector<gfx::ParticleSprite>&);
     void configure(unsigned density,bool markings);
     void resetPlayerTrail() { trails_.front()={}; }
     void clear();
@@ -66,7 +67,6 @@ private:
     void rainParticles(V3 position,V3 velocity,const WeatherFrame&,float dt);
     void clearMarks();
     std::vector<Particle> particles_;
-    std::vector<gfx::ParticleSprite> sprites_;
     unsigned density_=2;
     bool dustTrails_=true;
     std::deque<MarkChunk> marks_;

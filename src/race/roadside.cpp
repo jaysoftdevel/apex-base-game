@@ -37,6 +37,7 @@ PropPhysics propPhysics(const RoadsideSign& prop) {
     case RoadsideKind::BusShelter: return {180.f,9.f,920.f,0.f,.58f,.08f,.18f,.55f,.61f};
     case RoadsideKind::TrafficLight: return {107.f,8.8f,610.f,205.f,.55f,.11f,.11f,.51f,.53f};
     case RoadsideKind::StreetLight: return {143.f,10.4f,850.f,275.f,.53f,.10f,.12f,.40f,.60f};
+    case RoadsideKind::Chevron: return {2.3f,.04f,.04f,0.f,.26f,.025f,.44f,.67f,0.f};
     case RoadsideKind::Sign: break;
     }
     // Wide direction signs use two mounting posts and a heavier crossbar.
@@ -207,7 +208,7 @@ void Race::releaseRoadsideSigns(float dt) {
     const auto release=[&](const Vehicle& vehicle) {
         const auto state=world_.state(vehicle.body);
         const auto velocity=state.velocity;
-        if (velocity.x*velocity.x+velocity.z*velocity.z<1.45f*1.45f) return;
+        if (velocity.x*velocity.x+velocity.z*velocity.z<.04f*.04f) return;
         const auto travel=velocity*dt;
         const float reach=vehicle.spec().length*.74f+rf::length(travel)+.25f;
         const auto nearCar=[&](std::size_t index) {
@@ -234,7 +235,7 @@ void Race::releaseRoadsideSigns(float dt) {
         const auto profile=propPhysics(prop);
         const auto bumperVelocity=velocity+rf::cross(state.angularVelocity,hit->position-state.position);
         const float closing=-rf::dot(bumperVelocity,hit->normal);
-        const float minimumSpeed=prop.broken?1.45f:profile.releaseSpeed;
+        const float minimumSpeed=prop.broken?std::min(1.45f,profile.releaseSpeed):profile.releaseSpeed;
         if (closing<minimumSpeed) return;
         const float vehicleMass=float(world_.massProperties(vehicle.body).massKg);
         const float impulse=closing*profile.mass*vehicleMass/(profile.mass+vehicleMass);

@@ -174,6 +174,36 @@ class CompareProfiles(unittest.TestCase):
         frames.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
+    def test_adaptive_max30_verdict_and_resolution(self):
+        with TemporaryDirectory() as temp:
+            path = self.rtx_capture(Path(temp) / "max30", quality=False, active=False)
+            metadata, frames = path / "route-profile.txt", path / "frames.csv"
+            recipe = metadata.read_text(encoding="utf-8").replace("recipe=4", "recipe=5").replace("mode=rtx", "mode=max30")
+            recipe += ("frame_budget_hz=30\neffective_gpu_target_hz=30\neffective_frame_interpolation=0\n"
+                       "measured_frames=24\nnative_frames=24\ntaa_upscaled_frames=0\nmissed_frames=6\n"
+                       "longest_missed_streak=1\nframe_p95_ms=72\nframe_p99_ms=72\nworst_frame_ms=72\nbudget_result=FAIL\n")
+            metadata.write_text(recipe, encoding="utf-8")
+            native = profiles.read_profile(path)
+            adaptive = recipe.replace("native_frames=24", "native_frames=23").replace("upscaled_frames=0", "upscaled_frames=1")
+            adaptive = adaptive.replace("reconstruction=native", "reconstruction=adaptive mixed")
+            rows = frames.read_text(encoding="utf-8").replace(",1920,1080,", ",960,540,", 1)
+            frames.write_text(rows, encoding="utf-8")
+            metadata.write_text(adaptive, encoding="utf-8")
+            self.assertEqual(profiles.differences(native, profiles.read_profile(path)), [])
+            for invalid in ("FAIL", "longest_missed_streak=1", "missed_frames=6"):
+                metadata.write_text(adaptive.replace(invalid, "PASS"), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "30 FPS verdict"):
+                    profiles.read_profile(path)
+            metadata.write_text(adaptive, encoding="utf-8")
+            frames.write_text(rows.replace(",960,540,", ",950,540,"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "render size"):
+                profiles.read_profile(path)
+            frames.write_text(rows.replace(",72,", ",33.333333,"), encoding="utf-8")
+            clean = adaptive.replace("FAIL", "PASS").replace("=72", "=33.333333")
+            clean = clean.replace("missed_frames=6", "missed_frames=0").replace("missed_streak=1", "missed_streak=0")
+            metadata.write_text(clean, encoding="utf-8")
+            self.assertEqual(profiles.read_profile(path).info["budget_result"], "PASS")
+
     def test_raster_reference_and_wave_depth(self):
         with TemporaryDirectory() as temp:
             path = self.capture(Path(temp) / "baseline")
@@ -237,6 +267,22 @@ class CompareProfiles(unittest.TestCase):
                     row["dxr_shadows"] = "0"
             with self.assertRaisesRegex(ValueError, "no dxr_shadows"):
                 profile_rtx.verify(candidate, "max", None)
+
+    def test_fsr2_execution_and_mutual_exclusion(self):
+        with TemporaryDirectory() as temp:
+            path = self.rtx_capture(Path(temp) / "fsr", active=False)
+            metadata, frames = path / "route-profile.txt", path / "frames.csv"
+            info = metadata.read_text(encoding="utf-8").replace("engine TAA upscaling", "FSR 2")
+            metadata.write_text(info + "fsr2_available=1\nfsr2_frames=24\n", encoding="utf-8")
+            lines = frames.read_text(encoding="utf-8").splitlines()
+            frames.write_text(lines[0] + ",fsr2_active\n" + "".join(line + ",1\n" for line in lines[1:]),
+                              encoding="utf-8")
+            profile = profiles.read_profile(path)
+            self.assertEqual(profile.info["effective_reconstruction"], "FSR 2")
+            metadata.write_text(metadata.read_text().replace("dlss_frames=0", "dlss_frames=24"))
+            frames.write_text(frames.read_text().replace(",0,80,8388608,1", ",1,80,8388608,1"))
+            with self.assertRaisesRegex(ValueError, "fsr2_frames"):
+                profiles.read_profile(path)
 
     def test_rtx_coverage_and_reconstruction(self):
         with TemporaryDirectory() as temp:

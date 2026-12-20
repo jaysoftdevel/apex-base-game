@@ -1,3 +1,4 @@
+#include "city/parkway.hpp"
 #include "traffic.hpp"
 #include "driver_fit.hpp"
 #include "road_rules.hpp"
@@ -178,9 +179,10 @@ struct TrafficNetwork {
             const auto& target=city.junctions()[destination];
             const bool startOnRamp=street.rampDirection && !forward;
             const bool endOnRamp=street.rampDirection && forward;
-            const float start=startOnRamp?0.f:std::min(city.junctions()[origin].radius+.7f,street.length*.40f);
+            const auto& source=city.junctions()[origin];
+            const float start=startOnRamp?0.f:source.motorwayFork?airport::forkTrim(source):std::min(source.radius+.7f,street.length*.40f);
             const float stop=marks.stop>0.f?marks.stop+ApproachMarkings::barWidth:target.radius+.8f;
-            const float end=street.length-(endOnRamp?0.f:std::min(stop+2.55f,std::max(street.length*.48f,street.length-start-1.6f)));
+            const float end=street.length-(endOnRamp?0.f:target.motorwayFork?airport::forkTrim(target):std::min(stop+2.55f,std::max(street.length*.48f,street.length-start-1.6f)));
             const float entryStation=forward?start:street.length-start;
             const float limit=float(street.rampDirection?50u:streetSpeedLimitKph(city,street.at(entryStation)))/3.6f;
             for (unsigned track=0;track<street.lanesPerDirection();++track) {
@@ -266,16 +268,21 @@ struct TrafficNetwork {
                     const auto target=departures[right?last:left?0u:std::min(i,last)];
                     const V3 end=lanes[target].at(0.f);
                     const float span=rf::flatDistance(start,end);
-                    const float control=span*(right?.43f:.31f);
+                    const float control=node.motorwayFork?airport::forkControl(span,forward,exitHeading):span*(right?.43f:.31f);
                     const bool turning=rf::dot(forward,exitHeading)<.9f;
-                    const unsigned link=add(node.motorwayFork?Travel::ExpressFork:Travel::Junction,
+                    // The westbound slips cross running lanes. Only the through
+                    // movement and the separate Y fork have a free-flowing link.
+                    const bool crosses=node.motorwayFork && (city.streets()[entry].rampDirection ||
+                        city.streets()[exit].rampDirection) && airport::throughParkway(city,node);
+                    const unsigned link=add(node.motorwayFork && !crosses?Travel::ExpressFork:Travel::Junction,
                         std::min(speed,lanes[target].limit));
                     lanes[link].freightOnly=freightOnly || lanes[target].freightOnly;
-                    if (node.motorwayFork) lanes[link].turnSpeedCap=13.1f;
+                    if (crosses) lanes[link].turnSpeedCap=6.2f;
+                    else if (node.motorwayFork) lanes[link].turnSpeedCap=13.1f;
                     else if (turning) lanes[link].turnSpeedCap=right?6.2f:8.1f;
                     lanes[link].junction=index;
                     lanes[link].overnightFlash=overnightFlash;
-                    lanes[link].turnSignal=turn;
+                    lanes[link].turnSignal=crosses?turnDirection(forward,exitHeading):turn;
                     lanes[link].spawnable=false;
                     lanes[link].next.push_back(target);
                     if (node.islandRadius>0.f) {
@@ -517,7 +524,7 @@ bool signalActive(const Lane& lane,const WeatherFrame& weather) {
 bool signalAllowsEntry(const Lane& lane,const CarSpec& car,float remaining,float speed,float braking,
                        const WeatherFrame& weather) {
     if (!signalActive(lane,weather)) return true;
-    const auto aspect=signalAspect(weather.seconds,lane.junction,lane.stage,lane.stageCount);
+    const auto aspect=signalAspect(weather,lane.junction,lane.stage,lane.stageCount,lane.overnightFlash);
     if (aspect==SignalAspect::Green) return true;
     const float room=lane.roomToStopLine(remaining,car);
     return aspect==SignalAspect::Amber && speed>=2.f && room<speed*brakeResponse+speed*speed/(2.f*braking)+.28f;
@@ -1022,7 +1029,8 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             if (j==i) continue;
             const auto& other=cars_[j];
             const auto& otherLane=graph.lanes[other.lane];
-            if (otherLane.travel==Travel::Junction && otherLane.junction==incoming.junction) return false;
+            if (otherLane.junction==incoming.junction &&
+                (otherLane.travel==Travel::Junction || otherLane.travel==Travel::ExpressFork)) return false;
             if (other.lane==connector.next.front() && other.station<9.f) return false;
             if (otherLane.junction!=incoming.junction || other.lane==car.lane || other.next==noLane) continue;
             const float distance=otherLane.length()-other.station;
@@ -1032,6 +1040,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             const auto otherHeading=otherLane.heading(otherLane.length());
             const bool oncoming=rf::dot(forward,otherHeading)<-.78f;
             const auto& otherRoute=graph.lanes[other.next];
+            if (otherRoute.travel==Travel::ExpressFork) return false;
             const bool otherCrosses=otherRoute.turnSignal<0;
             if (oncoming && turnsAcrossTraffic && !otherCrosses) return false;
             if (oncoming && !turnsAcrossTraffic && otherCrosses) continue;
@@ -1183,7 +1192,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             if (next.travel==Travel::Junction) {
                 car.enterNext=clearToCross[i] && (remaining>junctionApproach || car.junctionGrant);
                 waitingAtSignal=signalActive(lane,weather) && remaining<18.f &&
-                    signalAspect(weather.seconds,lane.junction,lane.stage,lane.stageCount)!=SignalAspect::Green;
+                    signalAspect(weather,lane.junction,lane.stage,lane.stageCount,lane.overnightFlash)!=SignalAspect::Green;
             }
             if (next.travel==Travel::MergeIn && remaining<92.f) car.enterNext=entranceClear(car.next,i,remaining);
             if (nextSpeed<speed)

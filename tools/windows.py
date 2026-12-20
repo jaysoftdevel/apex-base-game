@@ -12,7 +12,6 @@ import subprocess
 import sys
 
 from build_versions import read_version
-from windows_graphics import detect_direct3d
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,17 +189,7 @@ def compile_game(report, configure, command, jobs, compatibility):
 
 
 def build_api(options):
-    if getattr(options, "dx11", False):
-        return 11
-    if (getattr(options, "dx12", False) or getattr(options, "dxc", None)
-            or getattr(options, "agility_sdk", None) or getattr(options, "dlss_sdk", None)
-            or getattr(options, "no_dlss", False) or getattr(options, "dlss_project_id", None)):
-        return 12
-    if detected := detect_direct3d():
-        return detected
-    # Cross builds and build servers can compile the renderer without an
-    # adapter. The launch path still requires a supported hardware device.
-    print("No eligible Direct3D device detected. Building Direct3D 12 for deployment.", flush=True)
+    require(not getattr(options, "dx11", False), "Apex Relay requires Direct3D 12 on Windows.")
     return 12
 
 
@@ -274,6 +263,8 @@ def build(root, options, release):
                 f"Build directory uses another Visual Studio installation: {directory}")
     graphics_options = [f"-DJSD_NATIVE_D3D11={'ON' if dx11 else 'OFF'}"]
     graphics_options.extend(dlss_arguments(options, dx11))
+    if "JSD_FSR2_ROOT" in os.environ:
+        graphics_options.append("-DJSD_FSR2_ROOT:PATH=" + os.environ["JSD_FSR2_ROOT"])
     if options.build_tests:
         graphics_options.append("-DJSD_BUILD_TESTS=ON")
     if options.dxc:
@@ -403,34 +394,18 @@ def launch(root, arguments, release):
             api = flag
         else:
             mode = configuration(flag[2:])
-    choices = (api,) if api else ("--dx12", "--dx11")
-    errors = []
-    for choice in choices:
-        directory = build_path(root, choice == "--dx11").resolve()
-        program = directory / mode / "apex-relay.exe"
-        if not program.is_file():
-            errors.append(f"Run build.bat {choice} --configuration {mode} to build {program}.")
-            continue
-        try:
-            actual = installed_version(program, release, mode)
-        except RuntimeError as error:
-            errors.append(str(error))
-            continue
-        if api or arguments == ["--version"]:
-            break
-        # Ask the executable so its actual Agility runtime, if installed,
-        # is included in the decision. This only opens a small offscreen device.
+    require(api != "--dx11", "Apex Relay requires Direct3D 12 on Windows.")
+    directory = build_path(root).resolve()
+    program = directory / mode / "apex-relay.exe"
+    require(program.is_file(), f"Run build.bat --dx12 --configuration {mode} to build {program}.")
+    actual = installed_version(program, release, mode)
+    if not api and arguments != ["--version"]:
+        # Probe the exact Agility runtime installed alongside this build.
         probe = subprocess.run([str(program), "--probe-renderer"], capture_output=True, text=True)
         if probe.returncode == RENDERER_UNAVAILABLE:
-            why = probe.stderr.strip() or "Direct3D device creation failed"
-            errors.append(f"{choice}: {why}")
-            continue
+            why = probe.stderr.strip() or "Direct3D 12 device creation failed"
+            raise RuntimeError(f"Apex Relay requires Direct3D 12. {why}")
         probe.check_returncode()
-        if choice == "--dx11" and any(error.startswith("--dx12:") for error in errors):
-            print("Apex Relay is using the Direct3D 11 compatibility renderer.", flush=True)
-        break
-    else:
-        raise RuntimeError("\n".join(errors))
     if arguments == ["--version"]:
         print(actual)
         return 0
@@ -466,13 +441,13 @@ def main(arguments):
     require(os.name == "nt", "Use the .sh entry points on Linux.")
     if task == "run":
         if arguments == ["--help"]:
-            print("Usage: run.bat [--dx11 | --dx12] [--debug | --release] [GAME ARGUMENTS]")
+            print("Usage: run.bat [--dx12] [--debug | --release] [GAME ARGUMENTS]")
             return 0
         return launch(ROOT, arguments, verify_source(ROOT))
     parser = argparse.ArgumentParser(prog=f"{task}.bat")
     if task in ("build", "test"):
         graphics = parser.add_mutually_exclusive_group()
-        graphics.add_argument("--dx11", action="store_true", help="force the native Direct3D 11 compatibility build")
+        graphics.add_argument("--dx11", action="store_true", help=argparse.SUPPRESS)
         graphics.add_argument("--dx12", action="store_true", help="force the native Direct3D 12 build")
         parser.add_argument("--configuration", type=configuration, default=os.environ.get("RACE_BUILD_TYPE") or "Release")
         parser.add_argument("--cmake", help="override the CMake executable")

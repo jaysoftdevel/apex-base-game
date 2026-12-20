@@ -7,6 +7,11 @@
 
 namespace relay::scene_detail {
 
+// Reduce the downhill slope by the inverse of the desired pavement range.
+// The LowBeam optic applies the same stretch to its angular cutoff.
+inline constexpr float playerBeamThrow=1.25f;
+inline constexpr float playerBeamDip=.011f/playerBeamThrow;
+inline constexpr float playerBeamBounceDistance=7.2f*playerBeamThrow;
 inline constexpr float trafficLowBeamReach=118.f;
 inline constexpr float trafficHeadlampActivation=158.f;
 inline constexpr float trafficHeadlampGain=.48f;

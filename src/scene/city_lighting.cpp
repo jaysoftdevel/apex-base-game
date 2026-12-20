@@ -13,7 +13,7 @@ namespace {
 // Estimate the low-frequency light returned by the surrounding street. Use
 // world position rather than the camera frustum so looking back cannot change
 // the tint. Individual sources and their specular lobes stay in the light grid.
-Color districtBounce(const WorldArt& world,const Race* race,V3 position,Color unlit,float power) {
+Color districtBounce(const WorldArt& world,const Race* race,V3 position,Color unlit,float power,float& lampEnergy) {
     constexpr float reach=94.f;
     float total=0.f;
     V3 energy{};
@@ -32,12 +32,44 @@ Color districtBounce(const WorldArt& world,const Race* race,V3 position,Color un
         }
         const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
         const float attenuation=1.f-horizontal/(reach*reach);
-        const float level=smooth(0.f,3.8f,height)*(1.f-smooth(10.f,19.f,height));
+        // An overhead motorway head is only about 7.3 m above its own
+        // pavement. An observer another storey down sees the soffit, not
+        // the deck's bright road bounce.
+        const bool motorway=lamp.spotPattern==gfx::SpotPattern::Roadway;
+        const float level=smooth(0.f,3.8f,height)*(1.f-(motorway?
+            smooth(8.7f,11.8f,height):smooth(10.f,19.f,height)));
         const float weight=attenuation*attenuation*overlap*level*std::clamp(lamp.intensity/930.f,0.f,1.8f);
         total+=weight;
         energy+=V3{lamp.color.r,lamp.color.g,lamp.color.b}*weight;
     });
-    if (total<=.0001f) return unlit;
+    // Low storefront strips also return coloured light from the pavement.
+    // Query a small world-space footprint, independent of the camera direction
+    // and direct lamp budget. Overhead signs do not illuminate lower decks.
+    if (power>0.f) world.fixtureVisibility.query([&](const rf::VisibilityBounds& bounds) {
+        return bounds.distanceSquared(position)<28.f*28.f;
+    },[&](unsigned index,const rf::VisibilityBounds&) {
+        const auto id=world.fixtureLights[index];
+        const auto& strip=world.lights[id];
+        const auto c=strip.color;
+        const float peak=std::max({c.r,c.g,c.b});
+        const float chroma=peak-std::min({c.r,c.g,c.b});
+        if (peak<=.01f || chroma<peak*.16f) return;
+        const float h=strip.position.y-position.y;
+        if (h<=0.f || h>=8.f) return;
+        const float radius=std::clamp(strip.radius*2.35f,8.f,28.f);
+        const float t=1.f-lightDistanceSquared(position,strip.position)/(radius*radius);
+        if (t<=0.f) return;
+        if (race && id<world.roadsideLightOwners.size()) {
+            const auto* prop=race->roadsideProp(world.roadsideLightOwners[id]);
+            if (prop && prop->broken) return;
+        }
+        const float weight=t*t*smooth(0.f,1.5f,h)*(1.f-smooth(5.f,8.f,h))*
+            rf::clamp(strip.intensity/540.f)*rf::clamp(1.75f*chroma/peak);
+        total+=weight;
+        energy+=V3{c.r,c.g,c.b}*(1.6f*weight/peak);
+    });
+    lampEnergy=total;
+    if (total<=.0001f || power<=0.f) return unlit;
     // The photometric lamp colors have unit luminance. Saturate the gain in
     // dense intersections rather than brightening each overlapping pool.
     const V3 tint=energy*(.104f/total);
@@ -80,7 +112,8 @@ float Scene::cityCameraSurface(V3 position) const {
         height=CityLayout::waterLevel;
     return height;
 }
-Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame& weather,V3 car,float roadSpeed,
+Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBounds& view,
+                                          const WeatherFrame& weather,V3 car,float roadSpeed,
                                           float inspect,float dt,const gfx::SpeedEffects& speedEffects,
                                           const Race* race,float alpha,bool preloadView) {
     cityStreamEye_=camera.position;
@@ -90,39 +123,29 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     environment.useReflectionGeometry=true;
     const auto& graphics=renderer_.settings().effective;
     environment.contactShadows=graphics.shadows>=gfx::Quality::High && options_.localLights>=2u;
-    camera.farPlane=std::max({camera.farPlane,streetLampVisibility,
-        buildingViewDistance(std::max(cityMinimumViewDistance,graphics.viewDistance),options_.materialDetail>=3)});
-    const ViewBounds view(camera,aspect_);
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
     // Use the requested lighting tier, independent of backend feature
     // reductions and of the player's cloud, post-processing and fog switches.
     const bool refined=options_.renderer.illuminationQuality==gfx::Quality::Ultra && options_.materialDetail>=3u;
     const auto light=applyCityEnvironment(environment,weather,graphics,world.sunset,options_.atmosphere,
-        options_.clouds,options_.haze,refined);
+        options_.clouds,options_.haze,refined,camera.position);
     const auto& layout=cityLayout();
     const float urban=layout.urbanDensity(car);
     const V3 toCentre{680.f-camera.position.x,0.f,480.f-camera.position.z};
-    const float distance=rf::length(toCentre);
     const float night=1.f-smooth(-.21f,-.025f,environment.sunDirection.y);
-    if (options_.atmosphere && night>0.f) {
-        const float scatter=night*(.23f+.77f*std::max(urban,1.f-smooth(500.f,4600.f,distance)))*
-            (.84f+.46f*weather.cloud+.22f*weather.rain);
-        // Blend the city dome through the centre so its horizon cannot flip between frames.
-        environment.horizonGlowDirection=distance>1.f?toCentre*(smooth(30.f,330.f,distance)/distance):V3{};
-        environment.horizonGlow=colored(blend({.047f,.030f,.063f,1},{.028f,.039f,.077f,1},urban),scatter);
-    }
     // Let pavement radiance return softly onto walls and undersides using the
     // existing hemisphere term. Wet pavement absorbs more diffuse fill.
     const float pavementBounce=light.streetLamps*rf::mix(.26f,.73f,urban)*
         rf::mix(1.f,.62f,weather.wetness);
     environment.groundColor=blend(environment.groundColor,{.110f,.077f,.057f,1.f},pavementBounce);
-    if (refined && light.streetLamps>0.f) {
+    float lampEnergy=0.f;
+    if ((refined || night>0.f) && light.streetLamps>0.f) {
         const auto strength=light.streetLamps*rf::mix(.79f,.42f,weather.wetness);
-        environment.groundColor=districtBounce(world,race,car,environment.groundColor,strength);
+        environment.groundColor=districtBounce(world,race,car,environment.groundColor,refined?strength:0.f,lampEnergy);
     }
     const float port=1.f-smooth(24.f,128.f,layout.waterDistance(car.x,car.z));
     environment.groundColor=blend(environment.groundColor,{.024f,.055f,.066f,1.f},night*port*.56f);
-    environment.horizonGlow=blend(environment.horizonGlow,{.013f,.058f,.067f,1.f},port*night*.74f);
+    applySkyPollution(environment,weather,urban,lampEnergy*light.streetLamps,toCentre,port);
     if (graphics.textureQuality==gfx::TextureQuality::Lowest &&
         graphics.globalIllumination==gfx::GlobalIllumination::Off) {
         // Indirect sky and pavement bounce without probes or a second pass.
@@ -186,12 +209,12 @@ Scene::CityLighting Scene::beginCityFrame(gfx::Camera& camera,const WeatherFrame
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
         speedExposure*cameraExposure*boostExposure:0.f;
     renderer_.begin(camera,environment);
-    primeCityView(camera);
-    drawWorld(world,camera,environment.atmosphere.time,car,&outdoor);
+    primeCityView(view);
+    drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);
     if (race) drawParkedCars(race->parkedTraffic(),view,weather.wetness);
     const float roadFilm=streetReflections(options_,graphics)==StreetReflections::Off?
         0.f:smooth(.24f,.83f,weather.wetness);
-    return {light.headlamps,light.beamScattering,1.f-smooth(-.10f,.055f,weather.sunDirection().y),roadFilm};
+    return {light.headlamps,light.beamScattering,1.f-smooth(-.10f,.055f,environment.sunDirection.y),roadFilm};
 }
 
 void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
@@ -209,7 +232,7 @@ void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,c
             const auto normal=rf::normalized(rf::transformVector(pose,optic.normal));
             const float visible=smooth(.03f,.56f,rf::dot(normal,rf::normalized(eye-position)))*
                 smooth(12.f,38.f,distance)*(1.f-smooth(88.f,108.f,distance))*intact;
-            if (visible>.004f) lightSprites_.push_back({position+normal*.072f,{}, {4.1f,1.30f,.07f,visible},
+            if (visible>.004f) sceneSprites_.push_back({position+normal*.072f,{}, {4.1f,1.30f,.07f,visible},
                 std::max(.063f,optic.radius()*.88f),0.f,0.f,.063f,0.f,gfx::ParticleStyle::Light,{}});
             if (distance>=23.f) continue;
             auto light=gfx::pointLightLumens(position,19.f*intact,3.8f,amber);

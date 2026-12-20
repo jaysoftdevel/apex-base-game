@@ -6,19 +6,27 @@
 #include "race/grid.hpp"
 #include "race_records.hpp"
 #include "road_rules.hpp"
+#include "city/parkway.hpp"
 #include "highway_guidance.hpp"
 #include "traffic_spacing.hpp"
 #include "car_rating.hpp"
 #include "career_workshops.hpp"
 #include "career_access.hpp"
 #include "hud/map_district.hpp"
+#include "hud/world_map_projection.hpp"
 #include "scene/city_environment.hpp"
 #include "scene/city_detail.hpp"
 #include "scene/city_shadows.hpp"
 #include "scene/street_lighting.hpp"
 #include "scene/view_bounds.hpp"
+#include "scene/minimal_rain.hpp"
 #include "scene/vehicle_rear_optics.hpp"
+#include "scene/vehicle_headlighting.hpp"
 #include "scenery/residential_yards.hpp"
+#include "scenery/deck_irradiance.hpp"
+#include "scenery/road_surface.hpp"
+#include "scenery/paving_material.hpp"
+#include "scenery/highway_concrete.hpp"
 #include "../apex-world/tests/bridge_seams.hpp"
 #include "../apex-world/tests/workshop_floors.hpp"
 #include "scene/wet_reflections.hpp"
@@ -76,6 +84,29 @@ void suburbanYardsAndTrafficLights() {
 }
 
 void temporalScaleUnderLoad() {
+    {
+        app::SixtyHzBudget target;
+        gfx::Statistics sample{};
+        auto run=[&](unsigned count,double ms) {
+            float scale=0.f;
+            while (count--) {
+                sample.gpuTimingFrameId=++sample.frameId;
+                sample.gpuMilliseconds=ms;
+                scale=target.observe(3840,2160,sample,17.);
+            }
+            return scale;
+        };
+        require(target.reset(3840,2160,app::FrameTarget::P2160_60)==1.f && run(1,32.)==1.f,
+            "One slow frame caused a resolution change");
+        require(run(16,24.)<1.f && run(120,32.)==.5f,"60 Hz controller failed to reduce scale or enforce floor");
+        require(run(42,8.)==.5f && run(550,6.)==1.f,"60 Hz recovery did not require sustained headroom");
+        require(std::abs(target.reset(3840,2160,app::FrameTarget::P1440_60)-2.f/3.f)<.001f &&
+            target.observe(2560,1440,sample,17.)==1.f,"Output resize lost 1440p ceiling");
+        sample.gpuTimingFrameId=0;
+        float fallbackScale=1.f;
+        for (int i=0;i<24;i++) { ++sample.frameId; fallbackScale=target.observe(2560,1440,sample,24.); }
+        require(fallbackScale<1.f,"Missing GPU timestamps disabled the 60 Hz frame budget");
+    }
     app::MinimalFrameBudget low;
     const auto minimal=graphics(GraphicsPreset::Minimal);
     require(minimal.renderer.gpuTargetHz==30 && low.reset(1080)==.75f,"Minimal lost its frame budget");
@@ -120,18 +151,48 @@ void temporalScaleUnderLoad() {
     const auto maximum=graphics(GraphicsPreset::Max).renderer;
     auto active=maximum;
     const auto mode=app::configureMaxBudget(active,caps,GraphicsPreset::Max,true);
-    require(mode==MaxScaleMode::DlssQuality && active.gpuTargetHz==60 && active.gpuProfiling &&
-        active.renderScale==1.f,"NVIDIA DXR Max did not retain native resolution at startup");
+    require(mode==MaxScaleMode::DlssQuality && active.gpuTargetHz==30 && active.gpuProfiling &&
+        active.renderScale==1.f,"NVIDIA DXR Max did not retain the requested quality ceiling");
+    constexpr auto quality=app::dlssQualityScale;
+    require(budget.reset(1.f,mode,3838,2158,12ull<<30)==quality &&
+        budget.reset(1.f,mode,3840,2160,6ull<<30)==quality &&
+        budget.reset(1.f,mode,3840,2160,24ull<<30)==1.f &&
+        budget.reset(1.f,mode,2560,1440,12ull<<30)==1.f,"Max used the wrong opening resolution");
+    for (std::uint64_t f=1;f<=120;++f)
+        require(budget.observe(f+2,f,f==119?140.:22.,55.)==1.f,
+            "CPU stalls or one upload reduced resolution despite ample GPU headroom");
     budget.reset(active.renderScale,mode);
-    for (std::uint64_t frame=1;frame<24;++frame)
-        require(budget.observe(frame+2,frame,20.)==1.f,"A short GPU burst selected DLSS");
-    require(budget.observe(26,24,20.)==app::dlssQualityScale &&
-        budget.observe(27,25,4.)==app::dlssQualityScale,"DLSS Quality needs one fixed input size");
-    for (std::uint64_t frame=27;frame<227;++frame)
-        require(budget.observe(frame+2,frame,12.)==app::dlssQualityScale,"Insufficient native headroom resized DLSS");
-    for (std::uint64_t frame=227;frame<406;++frame)
-        require(budget.observe(frame+2,frame,5.)==app::dlssQualityScale,"DLSS exited before sustained headroom");
-    require(budget.observe(408,406,5.)==1.f,"Native Max did not return after GPU pressure ended");
+    for (std::uint64_t f=1;f<5;++f)
+        require(budget.observe(f+2,f,50.)==1.f,"A short GPU burst selected DLSS");
+    require(budget.observe(7,5,50.)==quality && budget.observe(8,6,6.)==quality,
+        "DLSS Quality needs one fixed input size and fresh timings after a resize");
+    for (std::uint64_t f=8;f<208;++f)
+        require(budget.observe(f+2,f,12.)==quality,"Insufficient native headroom resized DLSS");
+    for (std::uint64_t f=208;f<267;++f)
+        require(budget.observe(f+2,f,5.)==quality,"DLSS exited before sustained headroom");
+    for (std::uint64_t f=267;f<=275;++f) scale=budget.observe(f+2,f,5.);
+    require(scale==1.f,"Native Max did not return after GPU pressure ended");
+
+    // Replay the reported 15–20 FPS sustained GPU load at 4K with two
+    // frames in flight. DLSS must not prevent further savings if needed.
+    budget.reset(1.f,mode,3838,2158,12ull<<30);
+    for (std::uint64_t f=1;f<=5;++f) scale=budget.observe(f+2,f,36.);
+    require(scale==.60f,"Sustained overload at DLSS Quality never switched to temporal fallback");
+    for (std::uint64_t f=6;f<=150;++f) scale=budget.observe(f+2,f,67.);
+    require(scale==.50f,"RTX recovery went below the temporal floor or never reached it");
+    for (std::uint64_t f=151;f<=500;++f) scale=budget.observe(f+2,f,7.);
+    require(scale==1.f,"A 4K launch permanently lowered the user's quality ceiling");
+
+    gfx::Statistics fallbackStats;
+    fallbackStats.temporalUpscaling=true;
+    fallbackStats.gpuMilliseconds=17.;
+    budget.reset(1.f,mode,3840,2160,8ull<<30);
+    for (unsigned f=1;f<80;++f) {
+        fallbackStats.frameId=f+2;
+        fallbackStats.gpuTimingFrameId=f;
+        scale=budget.observe(fallbackStats,18.);
+    }
+    require(scale==.75f,"A failed NGX evaluation left the TAA fallback locked to DLSS input sizes");
     auto custom=maximum;
     custom.renderScale=.81f;
     custom.gpuTargetHz=90;
@@ -143,10 +204,25 @@ void temporalScaleUnderLoad() {
         active==maximum,"The interactive RTX budget leaked into a benchmark");
     caps.vendorUpscaling=false;
     const auto fallback=app::configureMaxBudget(active,caps,GraphicsPreset::Max,true);
-    require(fallback==MaxScaleMode::RtxTemporal && active.gpuTargetHz==60,"DXR without DLSS lost its timing budget");
+    require(fallback==MaxScaleMode::RtxTemporal && active.gpuTargetHz==30,"DXR without DLSS lost its timing budget");
+    for (const auto& sample:std::array{std::pair{38.,.85f},std::pair{50.,.75f},std::pair{67.,quality}}) {
+        budget.reset(1.f,fallback);
+        for (std::uint64_t f=1;f<=5;++f) scale=budget.observe(f+2,f,sample.first);
+        require(scale==sample.second,"RTX did not select a useful scale within five measured frames");
+        for (std::uint64_t f=6;f<=100;++f)
+            require(budget.observe(f+2,5,65.)==scale,"Repeated GPU timing triggered a second cut");
+    }
     budget.reset(1.f,fallback);
-    for (std::uint64_t frame=1;frame<=200;++frame) scale=budget.observe(frame,frame,21.);
-    require(scale==.70f,"An adapter without DLSS used the DLSS resolution floor");
+    for (std::uint64_t f=1;f<=100;++f)
+        require(budget.observe(f,0,0.,1000./30.)==1.f,"A paced 30 FPS interval lost detail without timestamps");
+    for (std::uint64_t f=101;f<=140;++f) scale=budget.observe(f,0,0.,58.);
+    require(scale==quality,"Missing GPU queries prevented recovery or forced extreme scaling");
+    for (std::uint64_t f=141;f<=360;++f) scale=budget.observe(f,f-2,14.,48.);
+    require(scale==1.f,"Fresh GPU timing did not replace the wall-clock fallback");
+    require(budget.reset(1.f,MaxScaleMode::Fixed,3840,2160,8ull<<30)==1.f,
+        "The 4K launch policy changed a fixed benchmark");
+    for (std::uint64_t f=1;f<=64;++f)
+        require(budget.observe(f,f,60.,75.)==1.f,"Fixed benchmarks must not resize under pressure");
     caps.vendorUpscaling=true;
     caps.rayTracingTier=10;
     active=maximum;
@@ -1212,7 +1288,152 @@ void cityNetwork() {
             "A Glassport street is the only way back from a surveyed neighborhood");
     }
 }
+void streetDetails() {
+    const auto& city=cityLayout();
+    const auto plan=scenery::planAsphaltRepairs(city);
+    const auto repeat=scenery::planAsphaltRepairs(city);
+    require(plan.size()==repeat.size(),"Street repair plan changed on reload");
+    std::array<unsigned,16> counts{};
+    for (std::size_t i=0;i<plan.size();++i) {
+        const auto& patch=plan[i];
+        if (!patch.inlay()) continue;
+        require(patch.atlasTile<counts.size() && patch.atlasTile==repeat[i].atlasTile &&
+                rf::flatDistance(patch.corners[0],repeat[i].corners[0])<.0001f,
+                "Street inlay moved or selected the wrong atlas tile");
+        const auto centre=(patch.low+patch.high)*.5f;
+        if (patch.manhole()) {
+            const auto& street=city.streets()[city.nearestRoad(centre).street];
+            require((street.kind==StreetKind::Avenue || street.kind==StreetKind::Local) &&
+                !street.airportAccess && !street.airportExpress && !street.rampDirection && !street.outskirts &&
+                city.landUse(centre)==LandUse::City && !city.highway().reserves(centre,.9f),
+                "Utility cover outside an eligible city street");
+            for (const auto& corner:patch.corners)
+                require(!city.highway().reserves(corner,.07f),"Manhole reaches the motorway reservation");
+        }
+        if (++counts[patch.atlasTile]>1u) continue;
+        // Project each type over two triangles on a grade with crossfall.
+        const auto vertex=[&](float x,float z) {
+            return gfx::Vertex{{centre.x+x,7.f+.03f*x+.06f*z,centre.z+z},{0,1,0},{1,1,1,1},0,0};
+        };
+        const Mesh surface{vertex(-5,-5),vertex(-5,5),vertex(5,5),vertex(5,5),vertex(5,-5),vertex(-5,-5)};
+        Mesh out;
+        scenery::projectAsphaltRepair(out,surface,patch);
+        require(out.size()>=6u && out.size()%3u==0,"Street inlay did not span the road seam");
+        for (const auto& v:out) {
+            const auto relative=v.p-centre;
+            const float u=v.u*4.f-float(patch.atlasTile%4u),w=v.v*4.f-float(patch.atlasTile/4u);
+            const float height=7.f+.03f*relative.x+.06f*relative.z+(patch.manhole()?.009f:.007f);
+            require(u>0.f && u<1.f && w>0.f && w<1.f && std::abs(v.p.y-height)<.00025f,
+                "Floating street detail or bleeding atlas edges");
+        }
+    }
+    for (auto count:counts) require(count>0u,"Unused street inlay design");
+}
+
+void motorwayLightingAndFinish() {
+    // Look up an actual elevated mainline, with a small crop of the sky
+    // aperture mask centred on one station and a cell clear of the verge.
+    const auto& road=cityLayout().highway();
+    const auto ring=std::ranges::find_if(road.sections(),[](const auto& s){return s.ring();});
+    require(ring!=road.sections().end(),"Missing beltway for sky mask check");
+    constexpr int side=41;
+    constexpr float step=4.f,range=130.f;
+    bool covered=false;
+    for (float distance=80.f;distance<ring->length();distance+=400.f) {
+        const auto station=ring->at(distance);
+        const auto center=station.center;
+        if (center.y-cityLayout().elevation(center.x,center.z)<5.f) continue;
+        const V3 origin{center.x-.5f*side*step,-9.f,center.z-.5f*side*step};
+        std::vector<unsigned char> data(side*side*4u);
+        scenery::bakeDeckMask(data,side,origin,step,range,road);
+        constexpr auto offset=(side*side/2)*4;
+        if (data[offset+1]!=255) continue;
+        const auto y=origin.y+range*float(data[offset])/255.f;
+        if (std::abs(y-center.y)>.3f) continue; // a second crossing may be above this one
+        bool clear=false;
+        for (std::size_t i=1;i<data.size();i+=4) clear|=data[i]==0;
+        if (!clear) continue;
+        covered=true;
+        break;
+    }
+    require(covered,"Overpass mask lost its ground shadow or projected over the entire street");
+    const scenery::CastCoordinates uv(ring->length(),.42f,true);
+    const auto first=uv(0.f,.85f),last=uv(ring->length(),.85f);
+    require(std::abs(std::remainder(last.u-first.u,1.f))<.001f &&
+            std::abs(std::remainder(last.v-first.v,1.f))<.001f,"Concrete texture jumps at the beltway joint");
+    const auto finish=scenery::highwayCastFinish({});
+    require(finish.projection==gfx::TextureProjection::WeatheredUV,"Beltway material lost its curved, weathered UVs");
+}
+
+void pavementMaterials() {
+    using namespace scenery;
+    constexpr int n=256;
+    const auto road=makePavingMaps(PavingMix::Asphalt,n);
+    const auto repeat=makePavingMaps(PavingMix::Asphalt,n);
+    const auto slab=makePavingMaps(PavingMix::Sidewalk,n);
+    const auto cast=makePavingMaps(PavingMix::Cast,n);
+    require(road.color.rgba==repeat.color.rgba && road.normal.rgba==repeat.normal.rgba &&
+            road.orm.rgba==repeat.orm.rgba,"Pavement changed on reload");
+    require(road.color.rgba!=slab.color.rgba && road.color.rgba!=cast.color.rgba &&
+            cast.normal.rgba!=slab.normal.rgba,"Pavement finishes share identical maps");
+    for (const auto* maps:{&road,&slab,&cast}) {
+        const auto& color=maps->color.rgba;
+        const auto& orm=maps->orm.rgba;
+        const auto& normal=maps->normal.rgba;
+        int roughLo=255,roughHi=0,wetLo=255,wetHi=0;
+        double edge=0.,inside=0.;
+        bool valid=true;
+        for (int y=0;y<n;++y) for (int x=0;x<n;++x) {
+            const auto i=std::size_t(y*n+x)*4;
+            const auto channel=[&](int c) { return float(normal[i+c])/127.5f-1.f; };
+            const V3 v{channel(0),channel(1),channel(2)};
+            valid=valid && std::abs(rf::dot(v,v)-1.f)<.016f && v.z>0.f && !orm[i+2] && color[i+3]==255;
+            roughLo=std::min(roughLo,int(orm[i+1]));
+            roughHi=std::max(roughHi,int(orm[i+1]));
+            wetLo=std::min(wetLo,int(orm[i+3]));
+            wetHi=std::max(wetHi,int(orm[i+3]));
+            (x?inside:edge)+=std::abs(color[i+1]-color[4*(y*n+(x+n-1)%n)+1]);
+            (y?inside:edge)+=std::abs(color[i+1]-color[4*(((y+n-1)%n)*n+x)+1]);
+        }
+        require(valid && roughHi-roughLo>20 && wetHi-wetLo>40,"Invalid pavement normals or material channels");
+        require(edge*(n-1)<1.4*inside,"A visible brightness seam crosses the pavement tile boundary");
+    }
+    const auto fresh=asphaltFinish({-38.f,0.f,51.f},.5f,0.f,0.f,0.f,-.10f);
+    const auto aged=asphaltFinish({-38.f,0.f,51.f},.5f,0.f,0.f,0.f,.10f);
+    require(fresh.r<aged.r && fresh.a>aged.a,"Surface age lost its colour or water response");
+}
+
 void weatherAndSignals() {
+    {
+        const gfx::Camera eye{{0,1.8f,0},{0,0,1},48.f,.08f};
+        const scene_detail::ViewBounds view(eye,16.f/9.f);
+        WeatherFrame weather;
+        weather.seconds=88321.25;
+        weather.wetness=1.f;
+        const auto drops=[&](float intensity,float access=1.f,V3 motion={}) {
+            std::vector<gfx::ParticleSprite> sprites;
+            weather.rain=intensity;
+            scene_detail::appendMinimalRain(sprites,view,weather,motion,access,0.f);
+            return sprites;
+        };
+        const auto shower=drops(.48f),heavy=drops(1.f),paused=drops(1.f);
+        const auto moving=drops(1.f,1.f,{0,0,32});
+        require(drops(0.f).empty() && drops(1.f,0.f).empty(),"Dry or sheltered view showed rain");
+        require(shower.size()>10 && shower.size()<heavy.size() && heavy.size()<=scene_detail::minimalRainLimit &&
+            paused.size()==heavy.size() && moving.size()==heavy.size(),"Minimal rain budget or density");
+        weather.seconds+=1./60.;
+        const auto next=drops(1.f);
+        unsigned changed=0,stretched=0;
+        for (std::size_t i=0;i<heavy.size();++i) {
+            const auto& d=heavy[i];
+            require(d.style==gfx::ParticleStyle::PrelitRain && !d.flight && d.velocity.y<0.f &&
+                d.size>0.f && d.color.a>0.f && rf::distance(d.position,paused[i].position)==0.f,
+                "Minimal rain must be deterministic and use only falling streaks");
+            changed+=i<next.size() && rf::distance(d.position,next[i].position)>.01f;
+            stretched+=rf::distance(d.velocity,moving[i].velocity)>.01f;
+        }
+        require(changed>25u && stretched>25u,"Minimal rain failed to track clock or car movement");
+    }
     WorldWeather noon(37,12.),midnight(37,0.);
     require(noon.sample().sunDirection().y>.80f && midnight.sample().sunDirection().y<-.80f,
         "The sky did not complete a solar orbit");
@@ -1235,6 +1456,18 @@ void weatherAndSignals() {
     };
     const auto [clearDay,dayLights]=illuminate(noon.sample(),true,lightingSettings);
     const auto [clearNight,nightLights]=illuminate(midnight.sample(),true,lightingSettings);
+    gfx::Environment underpass;
+    auto maxLights=gfx::GraphicsSettings::max();
+    auto wetNight=midnight.sample();
+    wetNight.wetness=1.f;
+    const auto wetLamps=scene_detail::applyCityEnvironment(underpass,wetNight,maxLights,{2},true,
+        gfx::Quality::Ultra,true,true);
+    require(underpass.diffuseIrradiance.skyMaskEnabled && !clearDay.diffuseIrradiance.skyMaskEnabled &&
+        underpass.ambientIntensity<clearNight.ambientIntensity && wetLamps.streetLamps>0.f,
+        "Max wet night requires local lights, sky occlusion and darker street fill");
+    maxLights.shadows=gfx::Quality::Off;
+    scene_detail::applyCityEnvironment(underpass,wetNight,maxLights,{2},true,gfx::Quality::Ultra,true,true);
+    require(!underpass.diffuseIrradiance.skyMaskEnabled,"Shadow-off must also disable deck occlusion");
     auto cloudyNight=midnight.sample();
     cloudyNight.kind=Weather::Overcast;
     cloudyNight.cloud=.66f;
@@ -1242,6 +1475,65 @@ void weatherAndSignals() {
     require(clearNight.moon.intensity>.5f && clearNight.stars.enabled && !clearDay.stars.enabled &&
         clearDay.moon.intensity==0.f && nightCloud.moon.intensity==0.f && !nightCloud.stars.enabled,
         "Celestial deltas did not follow daylight or cloud occlusion");
+    const auto atNight=[&](float density,float lamps,float centreX) {
+        auto environment=clearNight;
+        scene_detail::applySkyPollution(environment,midnight.sample(),density,lamps,{centreX,0.f,0.f});
+        return environment;
+    };
+    const auto rural=atNight(0.f,0.f,3700.f);
+    const auto litLane=atNight(0.f,2.4f,3700.f);
+    const auto fringe=atNight(.34f,0.f,900.f);
+    const auto centre=atNight(1.f,4.7f,0.f);
+    const auto western=atNight(.47f,1.4f,-390.f);
+    require(rural.stars.enabled && rural.stars.intensity>litLane.stars.intensity*2.f &&
+        fringe.stars.intensity>centre.stars.intensity*3.f && rural.stars.intensity>centre.stars.intensity*20.f &&
+        rural.skyColor.b<.045f && rural.horizonGlow.r<centre.horizonGlow.r*.1f &&
+        rf::length(centre.horizonGlowDirection)==0.f && western.horizonGlowDirection.x<-.9f &&
+        centre.moon.intensity==rural.moon.intensity,
+        "Road lamps and the city dome must dim stars continuously without hiding the Moon");
+    const auto acrossBoundary=atNight(0.f,0.f,900.f);
+    require(acrossBoundary.stars.intensity==fringe.stars.intensity,
+        "The beltway density floor introduced a step in star intensity");
+    auto daytime=clearDay;
+    scene_detail::applySkyPollution(daytime,noon.sample(),1.f,4.7f,{0.f,0.f,0.f});
+    require(daytime.horizonGlow.r==clearDay.horizonGlow.r && daytime.sunIntensity==clearDay.sunIntensity,
+        "An artificial light dome appeared during daylight");
+    auto later=noon.sample();
+    later.seconds=10800.;
+    const auto steady=illuminate(later,true,lightingSettings).first;
+    later.wind={6.f,0.f,-5.f};
+    const auto gust=illuminate(later,true,lightingSettings).first;
+    require(rf::distance(steady.atmosphere.wind,gust.atmosphere.wind)*float(later.seconds)<100.f,
+        "A gust applied to all elapsed travel displaced clouds by kilometres");
+    auto cloudy=steady;
+    cloudy.atmosphere.cloudCoverage=1.f;
+    cloudy.atmosphere.cloudDensity=1.38f;
+    cloudy.atmosphere.cloudThickness=101.f;
+    float minTransmission=1.f,maxTransmission=0.f;
+    for (int i=0;i<32;++i) {
+        const float t=gfx::cloudTransmission(cloudy,cloudy.sunDirection,{float(i)*84.f,3.f,0.f});
+        require(t>=0.f && t<=1.f,"Cloud attenuation exceeded the physical interval");
+        minTransmission=std::min(minTransmission,t);
+        maxTransmission=std::max(maxTransmission,t);
+    }
+    cloudy.atmosphere.clouds=gfx::Quality::Off;
+    require(minTransmission<.1f && maxTransmission>minTransmission &&
+        gfx::cloudTransmission(cloudy,cloudy.sunDirection)==1.f,
+        "The cloud layer did not modulate direct illumination or respect the clouds switch");
+    gfx::Environment moonlit,clouded;
+    scene_detail::applyCityEnvironment(moonlit,midnight.sample(),gfx::GraphicsSettings::max(),{2},true,
+        gfx::Quality::Ultra,true,true);
+    scene_detail::applyCityEnvironment(clouded,cloudyNight,gfx::GraphicsSettings::max(),{2},true,
+        gfx::Quality::Ultra,true,true);
+    require(moonlit.skyColor.g>clouded.skyColor.g*2.f && moonlit.sunIntensity==0.f &&
+        moonlit.skyColor.g*moonlit.ambientIntensity<clearDay.skyColor.g*clearDay.ambientIntensity*.1f,
+        "Moonlit surface fill must follow cloud cover and stay dimmer than daytime light");
+    gfx::Environment clearMax;
+    scene_detail::applyCityEnvironment(clearMax,noon.sample(),gfx::GraphicsSettings::max(),{2},true,
+        gfx::Quality::Ultra,true,true);
+    require(clearMax.bloomScale>clearDay.bloomScale && clearMax.sunIntensity>clearDay.sunIntensity &&
+        clearMax.imageBackgroundWeight<=.13f && clearMax.imageLightingWeight>.45f,
+        "Max lost its direct sunlight, reflected sky or optical response");
     const auto [maximumDay,maximumLights]=illuminate(noon.sample(),true,gfx::GraphicsSettings::max());
     require(clearNight.groundColor.g*clearNight.ambientIntensity<clearDay.groundColor.g*clearDay.ambientIntensity*.28f &&
         nightLights.fixtures>.85f && clearDay.stars.intensity<clearNight.stars.intensity*.10f &&
@@ -1260,7 +1552,7 @@ void weatherAndSignals() {
         "Stars or the moon showed through heavy rain");
     require(rainNight.rainIntensity>.9f && clearNight.rainIntensity==0.f && clearNight.exposureKey<clearDay.exposureKey,
         "Water-film motion and exposure metering must follow rain and daylight independently");
-    require(clearDay.sunIntensity>rainyDay.sunIntensity*5.f &&
+    require(clearDay.sunIntensity>rainyDay.sunIntensity*5.f && rainyDay.sunIntensity==0.f &&
         clearNight.sunIntensity==0.f && clearNight.skyColor.b>clearNight.skyColor.r &&
         rainyDay.sunAngularRadius>clearDay.sunAngularRadius &&
         nightLights.streetLamps>rainLights.streetLamps && rainLights.streetLamps>0.f && dayLights.streetLamps==0.f,
@@ -1535,6 +1827,24 @@ void ambientTraffic() {
         "Signals did not distinguish busy urban and ramp junctions from quiet rural junctions");
     require(flashingJunctions>0u && permanentJunctions>0u,"Quiet and busy junctions need distinct overnight operation");
     WeatherFrame signalWeather;
+    signalWeather.hours=14.f;
+    for (unsigned groups=2;groups<=6;++groups) {
+        std::array<bool,6> green{};
+        bool clearance=false;
+        for (unsigned tick=0;tick<2400;++tick) {
+            signalWeather.seconds=.125*double(tick);
+            unsigned active=0;
+            for (unsigned stage=0;stage<groups;++stage) {
+                const auto aspect=signalAspect(signalWeather,71u,stage,groups,false);
+                green[stage]|=aspect==SignalAspect::Green;
+                active+=aspect!=SignalAspect::Red;
+            }
+            require(active<=1u,"Two crossing signal phases released traffic simultaneously");
+            clearance|=active==0u;
+        }
+        require(clearance && std::all_of(green.begin(),green.begin()+groups,[](bool v){return v;}),
+            "Junction had no clearance interval or starved an approach");
+    }
     for (const float hour:{21.99f,22.f,0.f,5.99f,6.f}) {
         signalWeather.hours=hour;
         const bool flashing=hour>=22.f || hour<6.f;
@@ -2375,6 +2685,107 @@ void wetSteeringUnderPower() {
             "High-speed wet steering lost too much response or exceeded dry grip");
     }
 }
+void wetHighSpeedStability() {
+    // At 216 km/h the first second misses most of the accumulated error.
+    constexpr int hz=240;
+    constexpr float step=1.f/hz,speed=60.f;
+    const OpenWorld layout;
+    WeatherSurface highway(layout.track(Venue::River),&layout);
+    WeatherFrame rain;
+    rain.rain=rain.wetness=1.f;
+    highway.setWeather(rain);
+    const auto& road=cityLayout().highway().sections().front();
+    const auto lane=[&](float d){ return road.at(d).at(-Highway::laneCenter(1)); };
+    const auto start=lane(530.f);
+    const auto run=lane(930.f)-start;
+    const auto heading=rf::normalized(V3{run.x,0.f,run.z});
+    require(rf::flatDistance(start,lane(930.f))>399.9f,"The wet beltway test requires a 400 m straight");
+    jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
+    for (const auto model:playableCars) {
+        for (const float side:{-1.f,1.f}) for (const bool split:{false,true}) {
+            Vehicle car(world,model,{},carSpec(model).color,15.f);
+            Skidpad pad;
+            pad.wet=true;
+            pad.waterFilm=.00172f;
+            pad.deepWaterSide=side;
+            const TerrainSurface& roadSurface=split?static_cast<const TerrainSurface&>(pad):highway;
+            const auto forward=split?V3{0,0,1}:heading;
+            const auto lateral=rf::cross(V3{0,1,0},forward);
+            const auto tick=[&](Control command,V3 wind) {
+                world.clearForces(car.body);
+                car.apply(world,roadSurface,command,step,wind);
+                world.step(step);
+                car.finishTick(world);
+            };
+            car.place(world,split?V3{}:start,forward);
+            for (int i=0;i<hz;++i) tick({},{});
+            const auto origin=car.state.position;
+            world.velocity(car.body,forward*speed);
+            car.finishTick(world);
+            for (unsigned i=0;i<car.wheels.size();++i) car.wheels[i].omega=speed/car.spec().radius(i<2);
+            car.gear=4;
+            car.rpm=car.spec().powerRpm*.82f;
+            const auto wind=lateral*(split?0.f:8.3f*side);
+            float peakOffset=0.f,peakSlip=0.f;
+            for (int i=0;i<5*hz;++i) {
+                tick({1.f},wind);
+                peakOffset=std::max(peakOffset,std::abs(rf::dot(car.state.position-origin,lateral)));
+                peakSlip=std::max(peakSlip,std::abs(car.sideslip));
+            }
+            if (!(peakOffset<.60f && peakSlip<.030f && car.speed>46.f && rf::dot(car.state.position-origin,forward)>250.f))
+                throw std::runtime_error(std::string(car.spec().name)+(split?" split water":" wet crosswind")+
+                    " exceeded the wet stability limits, peak displacement "+std::to_string(peakOffset)+" m");
+            // A deliberate turn must take priority over the straight-line correction.
+            for (int i=0;i<hz/2;++i) tick({.30f,0.f,-side*.85f},wind);
+            require(-side*car.state.angularVelocity.y>.012f,"Straight-line assist fought a deliberate steering input");
+            world.remove(car.body);
+        }
+    }
+}
+void worldMapOrientation() {
+    using hud_detail::WorldMapProjection;
+    WorldMapProjection map{{432.f,0.f,385.f},{284.f,0.f,-517.f},.13f};
+    const auto pin=map.locate(583.f,247.f);
+    require(pin.x<map.center.x && pin.z>map.center.z,"The full map is mirrored relative to a north-facing car");
+    map.zoomAt(583.f,247.f,.43f);
+    require(rf::flatDistance(map(pin),{583.f,0.f,247.f})<.001f,"Cursor zoom moved the selected road");
+    map.drag(71.f,-34.f);
+    require(rf::flatDistance(map(pin),{654.f,0.f,213.f})<.001f &&
+        rf::flatDistance(map.locate(654.f,213.f),pin)<.001f,"Dragging changed the world point under the cursor");
+
+    // Compare the signed screen turn with the actual driver's right on both
+    // carriageways. This also covers arbitrary headings around the beltway.
+    const auto& ring=cityLayout().highway().sections().front();
+    unsigned left=0,right=0;
+    for (const float sign:{1.f,-1.f}) {
+        const auto lane=[&](float d){ return ring.at(d).at(-sign*Highway::laneCenter(1)); };
+        for (float station=70.f;station<ring.length()-70.f;station+=30.f) {
+            const auto car=lane(station),front=lane(station+sign*5.f),ahead=lane(station+sign*65.f);
+            const auto forward=rf::normalized(front-car);
+            const auto across=rf::normalized(rf::cross(forward,{0,1,0}));
+            const float turn=rf::dot(across,ahead-car);
+            if (std::abs(turn)<1.f) continue;
+            const auto arrow=rf::normalized(WorldMapProjection::direction(forward));
+            const auto bend=map(ahead)-map(car);
+            const float projected=arrow.x*bend.z-arrow.z*bend.x;
+            require(std::abs(projected-turn*map.scale)<.002f &&
+                rf::flatDistance(map.locate(map(car).x,map(car).z),car)<.002f,
+                "The full map reversed a highway turn or picked the opposite carriageway");
+            if (turn>0.f) ++right;
+            else ++left;
+        }
+    }
+    require(left>0 && right>0,"The full map needs both highway bend directions for verification");
+}
+void playerHeadlightAim() {
+    using namespace scene_detail;
+    const auto flat=lowBeamDirection(rf::compose({},{}),{0,-playerBeamDip,1},{{0,1,0},1.f});
+    require(std::abs(-flat.y/flat.z-.0088f)<.00001f && trafficLowBeamReach==118.f,
+        "Player low-beam throw or traffic headlamp range changed");
+    const auto slope=lowBeamDirection(rf::compose({},{}),{0,-playerBeamDip,1},{rf::normalized(V3{0,1,-.06f}),1.f});
+    require(std::abs(slope.y/slope.z-(.06f-.0088f))<.00001f,
+        "The extended player beam failed to follow the road grade");
+}
 std::string checkpointBeforePaint(std::string snapshot,std::size_t racers) {
     constexpr unsigned fieldsBeforeFitments=9;
     constexpr unsigned linesPerRacer=5;
@@ -2964,7 +3375,8 @@ void roadsideFurnitureBreakaway() {
         Fixture{RoadsideKind::Bench,{.97f,.46f,.33f},23.f},
         Fixture{RoadsideKind::BusShelter,{1.50f,1.32f,.64f},34.f},
         Fixture{RoadsideKind::StreetLight,{.14f,3.55f,.14f},29.f},
-        Fixture{RoadsideKind::TrafficLight,{.15f,2.55f,.15f},29.f}
+        Fixture{RoadsideKind::TrafficLight,{.15f,2.55f,.15f},29.f},
+        Fixture{RoadsideKind::Chevron,{.44f,.435f,.0475f},12.f}
     };
     constexpr float step=1.f/120.f;
     for (const auto& fixture:fixtures) {
@@ -2992,6 +3404,9 @@ void roadsideFurnitureBreakaway() {
             const auto body=race.roadsideState(race.roadsideSigns().front(),1.f);
             displacement=std::max(displacement,rf::distance(body.position,origin));
         }
+        if (fixture.kind==RoadsideKind::Chevron)
+            require(car.condition()>.999f && rf::dot(car.state.velocity,track.tangent)>fixture.speed*.80f,
+                "The island marker damaged the car or blocked its path");
         require(race.roadsideSigns().front().broken && breaks==1u && displacement>.25f,
             "A moving car failed to release and displace a breakaway fixture");
     }
@@ -4684,6 +5099,54 @@ void riverAndAirport() {
         "Runway approach flashes are not sequenced independently of steady edge lights");
 }
 
+void airportForkClearance() {
+    const auto& city=cityLayout();
+    const auto& roads=city.streets();
+    unsigned checked=0;
+    for (unsigned id=0;id<city.junctions().size();++id) {
+        const auto& node=city.junctions()[id];
+        if (!node.motorwayFork) continue;
+        const float gap=airport::medianSetback(city,node);
+        require(gap>=airport::forkTrim(node)+3.f,"The M3 divider occupies a flyover turning area");
+        for (const auto a:node.streets) for (const auto b:node.streets) {
+            const auto& in=roads[a];
+            const auto& out=roads[b];
+            if (a==b || in.rampDirection>0 || out.rampDirection<0) continue;
+            const bool arriving=in.junctions[1]==id,leaving=out.junctions[0]==id;
+            // Direct ramp-to-terminal and terminal-to-ramp movements, plus
+            // both directions through the junction. Exclude U-turns.
+            if ((in.rampDirection<0 || arriving)!=(out.airportExpress && leaving)) continue;
+            const auto start=in.at(arriving?in.length-72.f:72.f,in.laneCenter(arriving,0));
+            const float distance=leaving?72.f:out.length-72.f;
+            const auto end=out.at(distance,out.laneCenter(leaving,0));
+            Navigation route;
+            route.select(city,start,Waypoint{out.name,{b,distance},end});
+            const auto path=route.plannedPath();
+            require(!route.unavailable() && path.size()>20 && route.remaining()<190.f &&
+                rf::flatDistance(path.back(),end)<1.f,"An M3 fork connection is missing or takes a detour");
+            // Test a 5.4 x 2.24 m vehicle along each actual navigation curve.
+            // Sample the concrete starting at the same setback as its colliders.
+            for (const auto arm:node.streets) {
+                const auto& divider=roads[arm];
+                if (!divider.airportExpress) continue;
+                for (float d=gap;d<55.f;d+=.25f) {
+                    const auto median=divider.at(divider.junctions[0]==id?d:divider.length-d);
+                    for (std::size_t k=1;k+1<path.size();++k) {
+                        auto direction=path[k+1]-path[k-1];
+                        direction.y=0.f;
+                        const auto along=rf::normalized(direction);
+                        const auto offset=median-path[k];
+                        require(std::abs(rf::dot(offset,along))>3.1f ||
+                            std::abs(rf::dot(offset,rf::cross(along,{0,1,0})))>1.40f,
+                            "A vehicle following the airport route overlaps a solid lane separator");
+                    }
+                }
+            }
+            ++checked;
+        }
+    }
+    require(checked==6u,"Airport fork coverage lost a turn or through movement");
+}
 void airportFlightsAndParkway() {
     const auto& city=cityLayout();
     const auto& highway=city.highway();
@@ -5138,6 +5601,7 @@ int main() {
         terrainResponses();
         worldConnections();
         riverAndAirport();
+        airportForkClearance();
         airportFlightsAndParkway();
         metroNetwork();
         pairedAccessAndOuterDestinations();
@@ -5181,6 +5645,9 @@ int main() {
             test([](auto n) { return BenchmarkFrameTimes{42.+n,47.+n}; },0,30);
             test([](auto) { return BenchmarkFrameTimes{3.,5.}; },7,60);
         }
+        streetDetails();
+        motorwayLightingAndFinish();
+        pavementMaterials();
         weatherAndSignals();
         ambientTrafficFleet();
         cabinOccupancyAndParking();
@@ -5198,6 +5665,9 @@ int main() {
         speedSensitiveSteering();
         stabilityAndDrift();
         wetSteeringUnderPower();
+        wetHighSpeedStability();
+        playerHeadlightAim();
+        worldMapOrientation();
         mustangRosterMigration();
         rivalIntervals();
         tireContactForces();

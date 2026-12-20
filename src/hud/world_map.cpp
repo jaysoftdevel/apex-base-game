@@ -1,4 +1,5 @@
 #include "map_symbols.hpp"
+#include "world_map_projection.hpp"
 #include "career_access.hpp"
 #include "career_workshops.hpp"
 
@@ -48,28 +49,21 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
     const bool overMap=MapView::contains(input.x,input.y,12.f);
     const int zoom=input.mapZoom+(input.click && control(0)?1:input.click && control(1)?-1:0);
+    WorldMapProjection project{origin,view.center,fit*view.zoom};
     if (zoom && (!input.zoomAtCursor || overMap)) {
-        const float old=fit*view.zoom;
         view.zoom=std::clamp(view.zoom*std::pow(1.27f,float(std::clamp(zoom,-8,8))),1.f,6.8f);
-        if (input.zoomAtCursor && !overControls) {
-            const float shift=1.f/old-1.f/(fit*view.zoom);
-            view.center+=V3{input.x-origin.x,0,origin.z-input.y}*shift;
-        }
+        if (input.zoomAtCursor && !overControls) project.zoomAt(input.x,input.y,fit*view.zoom);
+        else project.scale=fit*view.zoom;
     }
-    const float scale=fit*view.zoom;
-    view.center+=V3{-input.mapPanX,0,input.mapPanY}/scale;
+    const float scale=project.scale;
+    project.drag(input.mapPanX,input.mapPanY);
     const auto limit=[](float value,float lo,float hi,float halfView) {
         if (2.f*halfView>=hi-lo) return (lo+hi)*.5f;
         return std::clamp(value,lo+halfView,hi-halfView);
     };
-    view.center.x=limit(view.center.x,bounds.lo.x,bounds.hi.x,outline.w*.47f/scale);
-    view.center.z=limit(view.center.z,bounds.lo.z,bounds.hi.z,outline.h*.45f/scale);
-    const auto project=[&](V3 p) {
-        return origin+V3{p.x-view.center.x,0,view.center.z-p.z}*scale;
-    };
-    const auto locate=[&](float x,float y) {
-        return view.center+V3{(x-origin.x)/scale,0,(origin.z-y)/scale};
-    };
+    project.center.x=limit(project.center.x,bounds.lo.x,bounds.hi.x,outline.w*.47f/scale);
+    project.center.z=limit(project.center.z,bounds.lo.z,bounds.hi.z,outline.h*.45f/scale);
+    view.center=project.center;
     const auto fill=[&](std::array<V3,4> quad,Color color) {
         std::array<std::array<float,2>,8> points{},scratch{};
         for (unsigned i=0;i<quad.size();++i) {
@@ -264,8 +258,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             line(street.at(d,-gap),street.at(tail,-gap),{.63f,.72f,.74f,.72f},.76f);
         }
     }
-    traceHighways(city.highway(),scale,locate(outline.x,outline.y+outline.h),
-        locate(outline.x+outline.w,outline.y),fill);
+    const V3 halfView{outline.w*.5f/scale,0.f,outline.h*.5f/scale};
+    traceHighways(city.highway(),scale,view.center-halfView,view.center+halfView,fill);
     const auto& rail=city.railway();
     const auto& metroLine=rail.mapLine();
     for (std::size_t i=1;i<metroLine.size();++i)
@@ -453,7 +447,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         }
         if (nearest!=pins.end() && (input.moved || input.click)) focus=nearest->index;
         if (navigation && input.click)
-            action.waypoint=nearest!=pins.end()?places[nearest->index]:world.roadWaypoint(locate(input.x,input.y));
+            action.waypoint=nearest!=pins.end()?places[nearest->index]:world.roadWaypoint(project.locate(input.x,input.y));
     }
     for (const auto& pin:pins) {
         const auto& place=places[pin.index];
@@ -479,7 +473,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         if (!flight.airborne()) continue;
         const auto screen=project(flight.position);
         if (!MapView::contains(screen.x,screen.z,19.f)) continue;
-        const auto direction=project(flight.position+flight.heading)-screen;
+        const auto direction=WorldMapProjection::direction(flight.heading)*scale;
         airRadarIcon(renderer_,screen,direction,7.3f,airContact);
         const float width=measure(flight.callsign(),10.f,Mono)+7.f;
         V3 tag{screen.x-width*.5f,0,screen.z+9.5f};
@@ -496,7 +490,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
 
     const float x=rf::clamp(car.x,outline.x+22.f,outline.x+outline.w-22.f);
     const float y=rf::clamp(car.z,outline.y+22.f,outline.y+outline.h-22.f);
-    const auto dir=rf::normalized(V3{heading.x,0,-heading.z});
+    const auto dir=rf::normalized(WorldMapProjection::direction(heading));
     disk(renderer_,x,y,14.f,{.30f,.78f,1.f,.27f});
     disk(renderer_,x,y,10.5f,{.09f,.26f,.38f,1});
     const std::array<std::array<float,2>,3> arrow{{{x+7.f*dir.x,y+7.f*dir.z},
@@ -531,7 +525,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     renderer_.line(ruler,604,ruler,611,routeColor,1.1f);
     label(std::to_string(rulerLength)+(imperial?" FT":" M"),75,615,9,muted,Mono);
     if (overMap && !overControls && view.zoom>=2.35f) {
-        const auto road=city.nearestRoad(locate(input.x,input.y));
+        const auto road=city.nearestRoad(project.locate(input.x,input.y));
         const auto& street=city.streets()[road.street];
         if (!street.rampDirection) {
             const auto name=upper(street.name);

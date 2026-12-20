@@ -154,7 +154,7 @@ struct FrameRow {
     std::string scenario;
     float speed{};
     unsigned dxrInstances{};
-    bool vsync{},dxrReflections{},dxrShadows{},dlssActive{},waveDepth{};
+    bool vsync{},dxrReflections{},dxrShadows{},dlssActive{},fsr2Active{},waveDepth{};
 };
 
 double frameTime(const FrameRow& row) {
@@ -274,19 +274,20 @@ struct PerformanceTrace::State {
               "gpu_base_lighting_ms,gpu_indirect_ms,gpu_probe_ms,mesh_resident_mib,texture_resident_mib,"
               "local_lights,light_cluster_references,local_shadow_updates,scene_draws,culled_draws,indirect_draws,"
               "gpu_driven_instances,light_clusters,process_peak_rss_mib,process_private_commit_mib,"
-              "process_anonymous_rss_mib,process_swap_mib,dxr_reflections,dxr_shadows,dlss_active,dxr_instances,dxr_bytes,wave_depth\n";
+              "process_anonymous_rss_mib,process_swap_mib,dxr_reflections,dxr_shadows,dlss_active,dxr_instances,dxr_bytes,wave_depth,fsr2_active\n";
         const bool dx11=driver.path==rf::GraphicsPath::Direct3D11;
         const bool dx12=driver.path==rf::GraphicsPath::Direct3D12;
         std::vector<double> times;
         times.reserve(rows.size());
         std::optional<double> firstRss,lastRss,peakRss;
         std::uint64_t dxrPeakBytes{},localPeakBytes{};
-        unsigned peakInstances{},reflectionFrames{},shadowFrames{},dlssFrames{};
+        unsigned peakInstances{},reflectionFrames{},shadowFrames{},dlssFrames{},fsr2Frames{};
         std::map<std::string,std::vector<double>> scenarios;
         for (std::size_t i=0;i<rows.size();++i) {
             const auto& row=rows[(rows.size()==historyLimit?(cursor+i)%rows.size():i)];
             const auto& p=row.phases;
-            frames<<row.atMs<<','<<row.frame<<','<<frameTime(row)<<','<<p.frameMs;
+            frames<<row.atMs<<','<<row.frame<<','<<std::setprecision(9)<<frameTime(row)
+                <<','<<std::setprecision(3)<<p.frameMs;
             field(frames,p.mainCpuMs);
             frames<<','<<p.simulationMs<<','<<p.renderMs<<','<<p.presentMs<<','<<p.cityMs;
             field(frames,dx12?std::optional(row.queueWaitMs):std::nullopt);
@@ -336,10 +337,11 @@ struct PerformanceTrace::State {
             field(frames,row.hardware.process.anonymousRssMiB);
             field(frames,row.hardware.process.swapMiB);
             frames<<','<<row.dxrReflections<<','<<row.dxrShadows<<','<<row.dlssActive
-                <<','<<row.dxrInstances<<','<<row.dxrBytes<<','<<row.waveDepth<<'\n';
+                <<','<<row.dxrInstances<<','<<row.dxrBytes<<','<<row.waveDepth<<','<<row.fsr2Active<<'\n';
             reflectionFrames+=row.dxrReflections;
             shadowFrames+=row.dxrShadows;
             dlssFrames+=row.dlssActive;
+            fsr2Frames+=row.fsr2Active;
             peakInstances=std::max(peakInstances,row.dxrInstances);
             dxrPeakBytes=std::max(dxrPeakBytes,row.dxrBytes);
             if (row.gpuBudgetBytes) localPeakBytes=std::max(localPeakBytes,row.gpuUsageBytes);
@@ -357,7 +359,7 @@ struct PerformanceTrace::State {
         summary<<rows.size()<<" recent driving frames. Blank fields are unavailable.\n";
         if (dx12 && !rows.empty()) {
             summary<<"Measured DXR reflection frames "<<reflectionFrames<<", DXR shadow frames "<<shadowFrames
-                <<", DLSS frames "<<dlssFrames<<".\n"
+                <<", DLSS frames "<<dlssFrames<<", FSR 2 frames "<<fsr2Frames<<".\n"
                 <<"Peak DXR instances "<<peakInstances<<", peak DXR allocation "<<dxrPeakBytes<<" bytes.\n";
             if (localPeakBytes)
                 summary<<"Local graphics memory peak "<<std::fixed<<std::setprecision(1)<<double(localPeakBytes)/mib
@@ -449,6 +451,7 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.dxrReflections=graphics.dxrReflections;
     row.dxrShadows=graphics.dxrShadows;
     row.dlssActive=graphics.dlssActive;
+    row.fsr2Active=graphics.fsr2Active;
     row.waveDepth=graphics.dxrReflections && graphics.screenReflectionPasses==3u;
     row.width=graphics.renderWidth;
     row.height=graphics.renderHeight;

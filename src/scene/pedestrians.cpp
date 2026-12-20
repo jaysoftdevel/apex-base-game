@@ -7,6 +7,10 @@ namespace relay {
 using namespace scene_detail;
 
 namespace {
+    constexpr std::array<Color,8> outerwear{{{.14f,.24f,.31f,1},{.39f,.12f,.094f,1},{.32f,.27f,.18f,1},
+        {.12f,.24f,.20f,1},{.40f,.42f,.37f,1},{.20f,.16f,.25f,1},{.45f,.31f,.116f,1},{.13f,.145f,.18f,1}}};
+    constexpr std::array<Color,4> skinTone{{{.38f,.21f,.146f,1},{.61f,.42f,.29f,1},{.22f,.123f,.083f,1},{.52f,.33f,.23f,1}}};
+
 const auto& pedestrianHair() {
     struct Groom {
         std::array<V3,96*3> points;
@@ -30,11 +34,63 @@ const auto& pedestrianHair() {
 }
 }
 
-void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,const WeatherFrame& weather) {
+// At street distances a single cut-paper silhouette replaces the articulated
+// mesh parts. All eight walk frames are local-space vector art. No sprite
+// atlas, per-frame vertex upload or transparent sorting is required.
+void Scene::prepareStreetWalkers() {
+    for (unsigned index=0;index<streetWalkers_.size();++index) {
+        const unsigned look=index/8u;
+        const float phase=float(index%8u)*rf::pi*.25f;
+        const float swing=.22f*std::sin(phase);
+        const float bob=.024f*std::cos(phase*2.f);
+        const Color ink{.018f,.014f,.028f,1},denim{.075f,.096f,.15f,1};
+        const Color jacket=outerwear[look],face=skinTone[look%skinTone.size()];
+        std::vector<gfx::Vertex> v;
+        v.reserve(240);
+        float z=0.f;
+        // Front-facing trapezoids in the local XY plane, layered back to front.
+        const auto band=[&](float x,float y,float a,float u,float t,float b,Color tint) {
+            const V3 n{0,0,1};
+            const gfx::Vertex left{{x-a,y,z},n,tint},right{{x+a,y,z},n,tint};
+            const gfx::Vertex top{{u-b,t,z},n,tint},end{{u+b,t,z},n,tint};
+            v.insert(v.end(),{left,right,end,end,top,left});
+            z+=.0016f;
+        };
+        for (const float dir:{-1.f,1.f}) {
+            const float hip=dir*.078f;
+            const float heel=hip+dir*swing;
+            const float lift=.106f*std::max(0.f,dir*std::cos(phase));
+            const float knee=(hip+heel)*.5f+.60f*lift;
+            const Color shade=dir<0.f?colored(denim,.61f):denim;
+            band(heel,.062f+lift,.068f,knee,.493f,.076f,ink);
+            band(knee,.478f,.079f,hip,1.00f+bob,.109f,ink);
+            band(heel,.089f+lift,.046f,knee,.50f,.055f,shade);
+            band(knee,.492f,.055f,hip,.966f+bob,.081f,shade);
+            band(heel+.035f,lift,.106f,heel,.121f+lift,.077f,ink);
+            band(heel+.038f,.011f+lift,.090f,heel+.040f,.037f+lift,.082f,{.88f,.84f,.72f,1});
+            const float hand=dir*.223f-dir*swing*.48f;
+            band(hand,.979f+bob,.058f,dir*.181f,1.447f+bob,.085f,ink);
+            band(hand,1.06f+bob,.04f,dir*.181f,1.422f+bob,.061f,colored(jacket,.75f));
+            band(hand,.985f+bob,.032f,hand,1.048f+bob,.038f,face);
+        }
+        band(0,.902f+bob,.195f,.009f,1.448f+bob,.219f,ink);
+        band(0,.94f+bob,.169f,.01f,1.427f+bob,.196f,jacket);
+        band(-.092f,.957f+bob,.064f,-.155f,1.376f+bob,.028f,colored(jacket,.54f));
+        band(.053f,1.391f+bob,.112f,.108f,1.43f+bob,.08f,colored(jacket,1.75f));
+        band(.015f,1.447f+bob,.19f,.018f,1.56f+bob,.094f,ink);
+        band(.026f,1.509f+bob,.057f,.032f,1.675f+bob,.122f,ink);
+        band(.032f,1.678f+bob,.122f,.024f,1.794f+bob,.07f,ink);
+        band(.045f,1.535f+bob,.049f,.059f,1.666f+bob,.081f,face);
+        band(.095f,1.617f+bob,.045f,.084f,1.645f+bob,.048f,ink);
+        if (look%2u) band(.066f,1.684f+bob,.159f,.022f,1.726f+bob,.094f,colored(jacket,1.23f));
+        streetWalkers_[index]=renderer_.createMesh(v);
+    }
+}
+
+void Scene::drawPedestrians(const WorldArt& world,const ViewBounds& bounds,const WeatherFrame& weather) {
     const float range=std::min(renderer_.settings().effective.viewDistance,
         std::array{0.f,44.f,78.f,107.f}[options_.clutter]);
     if (range<=0.f) return;
-    const ViewBounds bounds(camera,aspect_);
     struct Visible {
         const SidewalkWalk* walk;
         V3 position;
@@ -44,7 +100,7 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
     std::array<Visible,32> nearest;
     unsigned count=0;
     for (const auto& walk:world.sidewalkWalks) {
-        if (rf::flatDistance(walk.start,camera.position)>range+27.f) continue;
+        if (rf::flatDistance(walk.start,bounds.origin)>range+27.f) continue;
         const float length=rf::flatDistance(walk.start,walk.end);
         const float cruise=rf::mix(.94f,1.53f,random01(walk.seed+86u));
         constexpr float accelTime=.43f;
@@ -65,7 +121,7 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
             else if (stop<accelTime) along=length-.5f*cruise*stop*stop/accelTime;
             const V3 position=rf::mix(walk.start,walk.end,(back?length-along:along)/length)+
                 cross*(index==0u?-.24f:.24f);
-            const float distance=rf::flatDistance(position,camera.position);
+            const float distance=rf::flatDistance(position,bounds.origin);
             if (distance>=range || !bounds.sees(position+V3{0,1.05f,0},{.45f,1.19f,.45f},range,1.f)) continue;
             const auto end=nearest.begin()+count;
             const auto at=std::lower_bound(nearest.begin(),end,distance,
@@ -78,9 +134,6 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
             *at={&walk,position,distance,along,yaw+(float(back)+turn)*rf::pi,pace,walk.seed*2u+index};
         }
     }
-    constexpr std::array<Color,8> outerwear{{{.14f,.24f,.31f,1},{.39f,.12f,.094f,1},{.32f,.27f,.18f,1},
-        {.12f,.24f,.20f,1},{.40f,.42f,.37f,1},{.20f,.16f,.25f,1},{.45f,.31f,.116f,1},{.13f,.145f,.18f,1}}};
-    constexpr std::array<Color,4> skinTone{{{.38f,.21f,.146f,1},{.61f,.42f,.29f,1},{.22f,.123f,.083f,1},{.52f,.33f,.23f,1}}};
     for (const auto& person:std::span(nearest).first(count)) {
         const unsigned seed=person.seed;
         const auto& city=cityLayout();
@@ -92,21 +145,34 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
         const auto material=[&](Color tint,float roughness) {
             gfx::Material m{tint};
             m.roughness=roughness;
+            m.celShaded=true;
+            m.indirectSpecular=0.f;
             m.castShadow=person.distance<38.f;
             m.castLocalShadow=false;
             return m;
         };
+        if (person.distance>=34.f) {
+            const V3 toward=bounds.origin-foot;
+            const float yaw=std::atan2(toward.x,toward.z);
+            const float lateral=std::sin(person.yaw-yaw);
+            const float mirror=lateral<0.f?-1.f:1.f;
+            const float width=build*(.83f+.17f*std::abs(lateral));
+            const unsigned frame=person.pace<.1f?0u:unsigned(person.along*8.f/1.31f)%8u;
+            const auto card=streetWalkers_[((seed/19u)%outerwear.size())*8u+frame];
+            auto paper=material({1,1,1,1},.9f);
+            paper.doubleSided=true;
+            paper.castShadow=false;
+            submit(renderer_,card,paper,objectBasis(foot,yaw)*rf::compose({}, {},{width*mirror,height,1.f}),
+                6000000u+uint64_t(seed)*32u+31u);
+            continue;
+        }
         const auto coat=material(outerwear[(seed/19u)%outerwear.size()],.83f);
         const auto denim=material((seed%3u==0u)?Color{.117f,.154f,.194f,1}:Color{.093f,.095f,.096f,1},.88f);
         auto skin=material(skinTone[(seed/83u)%skinTone.size()],.66f);
         skin.diffuseWrap=.21f;
-        skin.subsurface=.28f;
-        skin.subsurfaceRadius=.012f;
-        skin.subsurfaceColor={.82f,.35f,.22f,1};
         const auto shoe=material(seed%4u==0u?Color{.36f,.35f,.31f,1}:Color{.048f,.048f,.054f,1},.75f);
         const auto hair=material(seed%5u==0u?Color{.20f,.139f,.069f,1}:Color{.056f,.042f,.033f,1},.88f);
-        const bool near=person.distance<37.f;
-        uint64_t id=6000000u+uint64_t(seed)*32u+(near?0u:19u);
+        uint64_t id=6000000u+uint64_t(seed)*32u;
         const auto part=[&](gfx::MeshId mesh,const gfx::Material& m,V3 center,V3 size,float tilt=0.f) {
             const auto rotation=rf::Quat{std::sin(tilt*.5f),0,0,std::cos(tilt*.5f)};
             submit(renderer_,mesh,m,pose*rf::compose(center,rotation,size),++id);
@@ -128,10 +194,8 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
             renderer_.hair(strands,pose*rf::compose({0,1.716f+bob,.013f}),
                 (uint64_t{1}<<35)+seed);
         }
-        if (near) {
-            part(pedestrianHead_,skin,{0,1.494f+bob,.026f},{.106f,.161f,.11f});
-            if (seed%5u<2u) part(pedestrianBody_,shoe,{0,1.233f+bob,-.167f},{.264f,.374f,.162f},.086f);
-        }
+        part(pedestrianHead_,skin,{0,1.494f+bob,.026f},{.106f,.161f,.11f});
+        if (seed%5u<2u) part(pedestrianBody_,shoe,{0,1.233f+bob,-.167f},{.264f,.374f,.162f},.086f);
         for (float side:{-1.f,1.f}) {
             const float phase=stride+(side>0.f?.5f:0.f);
             const float cycle=phase-std::floor(phase);
@@ -141,20 +205,16 @@ void Scene::drawPedestrians(const WorldArt& world,const gfx::Camera& camera,cons
             const V3 hip{side*.100f,.94f+bob,-.021f};
             const V3 knee{side*.104f,.53f+lift*.63f,reach*.57f+.084f};
             const V3 ankle{side*.110f,.102f+lift,reach};
-            if (near) {
-                limb(denim,knee,hip,.151f,.166f);
-                limb(denim,ankle,knee,.114f,.122f);
-            } else limb(denim,ankle,hip,.144f,.148f);
+            limb(denim,knee,hip,.151f,.166f);
+            limb(denim,ankle,knee,.114f,.122f);
             part(pedestrianBody_,shoe,ankle+V3{0,-.055f,.045f},{.118f,.091f,.216f},-.16f*lift);
             const float armSwing=-.172f*person.pace*std::cos(cycle*2.f*rf::pi);
             const V3 shoulder{side*.206f,1.435f+bob,.013f};
             const V3 elbow{side*.247f,1.192f+bob,armSwing*.37f-.032f};
             const V3 wrist{side*.250f,1.001f+bob,armSwing+.056f};
-            if (near) {
-                limb(coat,elbow,shoulder,.116f,.124f);
-                limb(coat,wrist,elbow,.095f,.101f);
-                part(pedestrianHead_,skin,wrist+V3{0,-.042f,.017f},{.082f,.115f,.080f});
-            } else limb(coat,wrist,shoulder,.114f,.118f);
+            limb(coat,elbow,shoulder,.116f,.124f);
+            limb(coat,wrist,elbow,.095f,.101f);
+            part(pedestrianHead_,skin,wrist+V3{0,-.042f,.017f},{.082f,.115f,.080f});
         }
     }
 }

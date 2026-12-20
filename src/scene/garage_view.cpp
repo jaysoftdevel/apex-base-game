@@ -1,5 +1,6 @@
 #include "scene.hpp"
 #include "draw_helpers.hpp"
+#include "view_bounds.hpp"
 #include "scenery/workshop_interiors.hpp"
 
 namespace relay {
@@ -69,20 +70,18 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
     auto& art=vehicleArt(model);
     const float distance=rf::distance(camera.position,pivot);
     const VehicleStructureView vehicleStructures(camera,aspect_);
+    renderer_.begin(camera,environment);
     if (garagePreviewModel_!=model || garagePreviewRoom_!=&room || garagePreviewDetail_!=options_.geometry) {
-        // Submit the selected car before presenting it. Its detail meshes are
-        // resident before the draw, even when it needs multiple normal upload budgets.
-        renderer_.begin(camera,environment);
+        // This preload drains the staged body mesh requests synchronously.
+        // Present the selected car and room together on the first frame.
         art.preloadParked(distance,options_.geometry);
-        art.park(distance,look,rideOffset,options_.geometry,&vehicleStructures);
-        renderer_.end();
         renderer_.resetHistory(false);
         garagePreviewModel_=model;
         garagePreviewRoom_=&room;
         garagePreviewDetail_=options_.geometry;
     }
-    renderer_.begin(camera,environment);
-    drawWorld(room,camera,environment.atmosphere.time,pivot);
+    drawWorld(room,camera,ViewBounds(camera,aspect_),environment.atmosphere.time,pivot);
+    if (!sceneSprites_.empty()) renderer_.particles(sceneSprites_);
     art.park(distance,look,rideOffset,options_.geometry,&vehicleStructures);
 }
 

@@ -1,5 +1,9 @@
 #include "game.hpp"
 #include "geometry.hpp"
+#include "road_markings.hpp"
+#include "verify_junction_lighting.hpp"
+#include <set>
+#include <tuple>
 
 #include <bit>
 #include <fstream>
@@ -255,6 +259,35 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         <<" mesh bytes, "<<nearby.textures.readyBytes<<" / "<<nearby.textures.targetBytes<<" texture bytes"<<std::endl;
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
+    std::cout<<verifyJunctionLighting(city,worldArt)<<" intersections verified for wet-night lighting"<<std::endl;
+    {
+        std::set<std::tuple<unsigned,unsigned,unsigned>> lanes;
+        for (const auto& head:worldArt.signalHeads) {
+            require(head.street<city.streets().size() && head.junction<city.junctions().size(),
+                "Signal head references a missing approach");
+            const auto& road=city.streets()[head.street];
+            const bool start=road.junctions[0]==head.junction;
+            const auto& marks=approachMarkings(city,head.street,start);
+            require((start || road.junctions[1]==head.junction) && marks.signalled &&
+                head.stage==marks.stage && head.stageCount==marks.stageCount &&
+                head.overnightFlash==marks.overnightFlash && head.lane<road.lanesPerDirection() &&
+                lanes.emplace(head.junction,head.street,head.lane).second,
+                "Repeated, misplaced or unsynchronised signal head");
+            const float distance=start?marks.signalStation:road.length-marks.signalStation;
+            require(rf::flatDistance(head.position,road.at(distance,road.laneCenter(!start,head.lane)))<.22f,
+                "An overhead head is misaligned with its receiving lane");
+        }
+        for (unsigned j=0;j<city.junctions().size();++j) {
+            const auto& node=city.junctions()[j];
+            for (auto id:node.streets) {
+                const auto& road=city.streets()[id];
+                if (!approachMarkings(city,id,road.junctions[0]==j).signalled) continue;
+                for (unsigned lane=0;lane<road.lanesPerDirection();++lane)
+                    require(lanes.contains({j,id,lane}),"A controlled approach has a missing lane head");
+            }
+        }
+        std::cout<<lanes.size()<<" synchronised lane heads verified\n";
+    }
     require(worldArt.airportGuideSigns>=10u && worldArt.airportSpots.size()>=60u &&
         std::ranges::all_of(worldArt.airportSpots,[](const gfx::Light& spot) {
             return spot.type==gfx::LightType::Spot && !spot.castShadow && spot.stableDirectLighting &&
@@ -305,11 +338,11 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     }
     require(fixtures.size()==matched.size(),"A breakaway city prop has no physics registration");
     constexpr std::array kinds{RoadsideKind::Sign,RoadsideKind::TrashBin,RoadsideKind::Bench,
-        RoadsideKind::BusShelter,RoadsideKind::TrafficLight,RoadsideKind::StreetLight};
+        RoadsideKind::BusShelter,RoadsideKind::TrafficLight,RoadsideKind::StreetLight,RoadsideKind::Chevron};
     for (const auto kind:kinds) require(std::ranges::any_of(fixtures,[kind](const RoadsideSign& fixture) {
         return fixture.kind==kind;
     }),"A destructible street fixture category is missing from the city");
-    std::cout<<fixtures.size()<<" breakaway fixtures across all six roadside categories\n";
+    std::cout<<fixtures.size()<<" breakaway fixtures across all seven roadside categories\n";
     const auto accessStreets=city.frontageStreets();
     require(!accessStreets.empty() && std::ranges::all_of(accessStreets,[&](const CityStreet& road) {
         return road.kind==StreetKind::Local && !road.rampDirection && road.sidewalk>=1.4f &&
@@ -710,7 +743,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             unsigned lowBeams{};
             float roadFilm{},paintFilm{};
             void lightSubmitted(const gfx::Light& light) override {
-                if (light.spotPattern==gfx::SpotPattern::LowBeam && light.intensity>0.f && light.direction.y<.03f)
+                if (light.spotPattern==gfx::SpotPattern::LowBeam && light.intensity>0.f && light.direction.y<.03f &&
+                    std::abs(light.radius-195.f)<.01f)
                     ++lowBeams;
             }
             void submitted(const gfx::Draw& draw) override {
@@ -739,7 +773,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         const auto [dry,dryOptics]=exposed(BenchmarkSurface::Dry);
         const auto [wet,wetOptics]=exposed(BenchmarkSurface::Wet);
         renderer_.observe(nullptr);
-        require(dryOptics.lowBeams==2 && wetOptics.lowBeams==2,"The road-facing player low beams did not stay visible");
+        require(dryOptics.lowBeams==2 && wetOptics.lowBeams==2,"The two player low beams did not retain their night range");
         require(wetOptics.roadFilm>dryOptics.roadFilm+.1f && wetOptics.paintFilm>dryOptics.paintFilm+.1f,
             "Wet weather did not reach the pavement and automotive paint finishes");
         require(dry.width==wet.width && dry.height==wet.height,"Weather changed the internal capture size");

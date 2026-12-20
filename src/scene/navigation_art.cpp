@@ -124,7 +124,7 @@ void Scene::drawNavigation(const Navigation& navigation) {
     submit(renderer_,navigationMesh_,ink,Mat4::identity(),29000001u,false);
 }
 
-void Scene::drawRoute(const Race& race,const gfx::Camera& camera) {
+void Scene::drawRoute(const Race& race,const ViewBounds& view) {
     const auto& player=race.racers.front();
     if (player.progress.done()) return;
     const auto& course=race.track;
@@ -133,14 +133,13 @@ void Scene::drawRoute(const Race& race,const gfx::Camera& camera) {
     const float width=course.gateHalfWidth(player.progress.passed);
     const auto gate=course.at(next);
     const float yaw=std::atan2(gate.tangent.x,gate.tangent.z);
-    const ViewBounds view(camera,aspect_);
     gfx::Material marker{accent};
     marker.roughness=.39f;
     marker.castShadow=false;
     marker.emissive=colored(accent,1.04f);
     if (airportRace(course.venue())) {
         const auto start=course.at(0.f);
-        if (rf::flatDistance(camera.position,start.position)<156.f &&
+        if (rf::flatDistance(view.origin,start.position)<156.f &&
             view.sees(start.position,{38.f,1.f,38.f},160.f,3.f)) {
             gfx::Material paint{{.84f,.90f,.85f,1.f}};
             paint.roughness=.83f;
@@ -163,7 +162,7 @@ void Scene::drawRoute(const Race& race,const gfx::Camera& camera) {
             }
         }
     }
-    if (rf::flatDistance(camera.position,gate.position)<187.f &&
+    if (rf::flatDistance(view.origin,gate.position)<187.f &&
         view.sees(gate.position+V3{0,2.f,0},{width+1.f,2.f,width+1.f},190.f,3.f)) {
         for (float side:{-1.f,1.f}) {
             const auto base=course.lane(next,(width-.24f)*side);

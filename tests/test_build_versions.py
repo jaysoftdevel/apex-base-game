@@ -38,7 +38,6 @@ class BuildVersions(unittest.TestCase):
                                           agility_sdk=None, build_tests=True, dlss_sdk=None,
                                           dlss_project_id=None, no_dlss=False)
                 with patch.dict(os.environ, {"RACE_BUILD_DIR": str(output), "CMAKE": ""}), \
-                     patch.object(windows, "detect_direct3d", return_value=12), \
                      patch.object(jsd, "select_toolchain", return_value=("cmake", jsd.GENERATORS[17], None)), \
                      contextlib.redirect_stdout(io.StringIO()) as log:
                     windows.build(ROOT, options, version)
@@ -114,7 +113,7 @@ class BuildVersions(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r"Rebuild with build\.bat for Apex Relay 1\.2\.4"):
                     windows.launch(root, args, windows.verify_source(root))
 
-    def test_windows_selects_the_direct3d11_build(self):
+    def test_windows_requires_the_direct3d12_build(self):
         release = read_version(ROOT / "VERSION")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -139,22 +138,18 @@ class BuildVersions(unittest.TestCase):
             with patch.dict(os.environ, {"RACE_D3D11_BUILD_DIR": "", "RACE_BUILD_DIR": ""}), \
                  patch.object(windows.subprocess, "run", side_effect=run) as probe, \
                  patch.object(windows.subprocess, "call", return_value=0) as execute:
-                windows.launch(root, ["--debug", "--gpu-info"], release)
-                execute.assert_called_with([str(fallback), "--gpu-info"])
+                with self.assertRaisesRegex(RuntimeError, r"build.bat --dx12"):
+                    windows.launch(root, ["--debug", "--gpu-info"], release)
+                execute.assert_not_called()
                 native.touch()
                 windows.launch(root, ["--debug", "--gpu-info"], release)
-                execute.assert_called_with([str(native), "--gpu-info"])
+                execute.assert_called_once_with([str(native), "--gpu-info"])
                 preferred_ready = False
-                windows.launch(root, ["--debug", "--gpu-info"], release)
-                execute.assert_called_with([str(fallback), "--gpu-info"])
-                fallback.unlink()
                 with self.assertRaisesRegex(RuntimeError, r"No eligible adapter"):
                     windows.launch(root, ["--debug", "--gpu-info"], release)
-                fallback.touch()
-                probe.reset_mock()
-                windows.launch(root, ["--dx11", "--debug", "--gpu-info"], release)
-                execute.assert_called_with([str(fallback), "--gpu-info"])
-                probe.assert_called_once_with([str(fallback), "--version"], check=True, capture_output=True, text=True)
+                with self.assertRaisesRegex(RuntimeError, "requires Direct3D 12"):
+                    windows.launch(root, ["--dx11", "--debug", "--gpu-info"], release)
+                execute.assert_called_once()
 
     def test_windows_optional_dlss_sdk(self):
         opts = SimpleNamespace(dlss_sdk=None, dlss_project_id=None, no_dlss=False)
@@ -182,12 +177,11 @@ class BuildVersions(unittest.TestCase):
             self.assertEqual(windows.dlss_arguments(opts, False),
                              ["-DJSD_DLSS_ROOT:PATH=", "-DJSD_DLSS_PROJECT_ID:STRING="])
 
-    def test_windows_build_selects_detected_renderer_and_allows_overrides(self):
-        for detected in (11, 12, None):
-            with self.subTest(detected=detected), patch.object(windows, "detect_direct3d", return_value=detected):
-                self.assertEqual(windows.build_api(SimpleNamespace()), detected or 12)
-                self.assertEqual(windows.build_api(SimpleNamespace(dx11=True)), 11)
-                self.assertEqual(windows.build_api(SimpleNamespace(dx12=True)), 12)
+    def test_windows_build_requires_dx12(self):
+        self.assertEqual(windows.build_api(SimpleNamespace()), 12)
+        with self.assertRaisesRegex(RuntimeError, "requires Direct3D 12"):
+            windows.build_api(SimpleNamespace(dx11=True))
+        self.assertEqual(windows.build_api(SimpleNamespace(dx12=True)), 12)
 
     def test_windows_build_honors_the_direct3d12_servicing_floor(self):
         from windows_graphics import _supports_dx12_os
@@ -220,7 +214,6 @@ class BuildVersions(unittest.TestCase):
                 (output / "apex-relay-runtime.txt").write_text("SDL2.dll\n", encoding="utf-8")
             options = SimpleNamespace(cmake=None, matrix=True, configuration="Release")
             with patch.dict(os.environ, {"RACE_BUILD_DIR": str(build)}), \
-                 patch.object(windows, "detect_direct3d", return_value=12), \
                  patch.object(windows.shutil, "which", return_value=str(build / "cmake.exe")), \
                  patch.object(windows.subprocess, "run") as run, \
                  patch.object(windows, "launch", return_value=0) as launch:

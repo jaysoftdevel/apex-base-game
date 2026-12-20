@@ -43,7 +43,7 @@ void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float p
         const float size=rf::mix(lensSize,std::max(lensSize,farSize),geometryHandoff);
         auto core=colored(rearRed,rf::mix(2.85f,3.54f,night)+1.28f*rear.brake);
         core.a=std::min(strength,1.f);
-        lightSprites_.push_back({surface+normal*.025f,{},core,size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
+        sceneSprites_.push_back({surface+normal*.025f,{},core,size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
     }
 }
 

@@ -32,7 +32,7 @@ void Scene::drawAircraft(const WorldArt& world,const scene_detail::ViewBounds& v
     const float night=scene_detail::smooth(.06f,.65f,outdoor.fixtures);
     const auto sprite=[&](const Mat4& basis,V3 local,Color color,float radius,float opacity) {
         color.a=opacity;
-        lightSprites_.push_back({rf::transformPoint(basis,local),{},color,radius,0,0,.12f,0,gfx::ParticleStyle::Light,{}});
+        sceneSprites_.push_back({rf::transformPoint(basis,local),{},color,radius,0,0,.12f,0,gfx::ParticleStyle::Light,{}});
     };
     for (const auto& plane:traffic.planes()) {
         const auto center=plane.position+V3{0,4.2f,0};

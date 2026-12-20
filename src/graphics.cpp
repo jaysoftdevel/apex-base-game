@@ -308,8 +308,8 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
 
     const bool max=preset==GraphicsPreset::Max;
     s=max?gfx::GraphicsSettings::max():gfx::GraphicsSettings::high();
-    // A native first frame preserves distant lane paint and bright subpixel fixtures.
-    // The D3D12 budget can still reconstruct from a smaller scene under sustained load.
+    // Keep native Max as the preset ceiling. The driving budget can select
+    // a lower first frame for high-resolution RTX displays at runtime.
     s.renderScale=max?1.f:.90f;
     s.viewDistance=max?gfx::maximumViewDistance:2100.f;
     s.tessellationBackend=gfx::TessellationBackend::Automatic;
@@ -454,7 +454,8 @@ std::string graphicsValue(F field,const GraphicsOptions& options,const gfx::Sett
     case F::FocusResponse: return fixed(s.focusAdaptation,"%.1f PER S");
     case F::BlurStrength: return number(s.motionBlurStrength*100,"%");
     case F::DofRadius: return number(s.maximumBlur," PX");
-    case F::GpuBudget: return s.gpuTargetHz?number(float(s.gpuTargetHz)," FPS"):"OFF";
+    case F::GpuBudget: return effective(s.gpuTargetHz?number(float(s.gpuTargetHz)," FPS"):"OFF",
+        a.gpuTargetHz?number(float(a.gpuTargetHz)," FPS"):"OFF");
     case F::Upscaling: {
         constexpr std::string_view names[]{"OFF","SPATIAL","TEMPORAL"};
         return effective(names[unsigned(s.upscaler)],names[a.renderScale<1.f?unsigned(a.upscaler):0]);

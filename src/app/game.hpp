@@ -16,13 +16,16 @@
 namespace relay::app {
 
 using Clock=std::chrono::steady_clock;
+inline constexpr unsigned drivingHz=240;
+inline constexpr unsigned maxDrivingSteps=drivingHz*2/15;
+inline constexpr double drivingStep=1./drivingHz;
 
 unsigned cycle(unsigned value,int direction,unsigned count);
 class PerformanceTrace;
 class LoadingScreen;
 class CityPreload;
 struct FramePhases;
-enum class RouteProfile { Standard, Minimal, Max, Raster, Rtx };
+enum class RouteProfile { Standard, Minimal, Max, Raster, Rtx, Max30 };
 
 class Game {
 public:
@@ -159,6 +162,8 @@ private:
     bool preloadUnavailable_{};
     MinimalFrameBudget minimalBudget_;
     TemporalScaleBudget temporalScale_;
+    SixtyHzBudget sixtyBudget_;
+    bool adaptiveSixty_{};
     bool interactiveTuning_{},adaptiveTemporalScale_{},adaptiveMinimal_{};
     std::array<Tune,carCount> garageTuning_{};
     std::array<WorkshopProgress,carCount> workshop_{};
@@ -205,7 +210,7 @@ private:
     std::string benchmarkTitle_;
     unsigned benchmarkLight_{},benchmarkFrame_{};
     bool benchmarkSync_{};
-    jsd::FixedStep step_{1./120.,16};
+    jsd::FixedStep step_{drivingStep,maxDrivingSteps};
     WorldWeather weather_{std::random_device{}()};
     double airTrafficTime_{};
     unsigned airTrafficSeed_=std::random_device{}();

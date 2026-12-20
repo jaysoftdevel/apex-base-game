@@ -58,7 +58,11 @@ struct WetSurfaceFilm {
             material.detail.roughness*=1.f-.34f*asphalt;
             material.wetness=std::min(.99f,material.wetness*(.81f+.25f*asphalt));
             material.clearcoatRoughness=rf::mix(material.clearcoatRoughness,
-                .192f+.059f*impacts+.094f*footprint,.68f*asphalt);
+                .156f+.076f*impacts+.137f*footprint,.72f*asphalt);
+            // Calm water resolves long neon streaks. Raindrops and distance
+            // widen the highlight while retaining its integrated energy.
+            material.indirectSpecular=rf::mix(material.indirectSpecular,1.f,
+                asphalt*(1.f-footprint)*.35f);
         } else {
             material.normalScale*=1.f-asphalt*(.42f+.18f*footprint);
             material.detail.relief*=1.f-.66f*asphalt;
@@ -111,6 +115,7 @@ struct WetSurfaceFilm {
             material.indirectSpecular=pools*(1.f-.18f*footprint);
             material.clearcoat=.96f*pools;
             material.wetness=.97f*pools;
+            material.clearcoatRoughness=rf::mix(.24f,.069f+.10f*impacts+.133f*footprint,pools);
         }
         material.albedo=blend({.15f,.158f,.169f,1},material.albedo,pools);
     }

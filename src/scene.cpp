@@ -78,6 +78,7 @@ Scene::Scene(gfx::Renderer& renderer,const OpenWorld& map)
     signalLens_=renderer_.createMesh(gfx::makeCylinder(16));
     pedestrianBody_=renderer_.createMesh(gfx::makeBeveledBox(.17f,2));
     pedestrianHead_=renderer_.createMesh(gfx::makeSphere(12,8));
+    prepareStreetWalkers();
     navigationMesh_=guideMesh(renderer_,Navigation::projectionRange);
     navigationInk_=guideInk(renderer_);
     raceLineMesh_=guideMesh(renderer_,RacingLine::displayRange);
@@ -159,6 +160,7 @@ Scene::~Scene() {
     if (signalLens_.value) renderer_.destroyMesh(signalLens_);
     renderer_.destroyMesh(pedestrianBody_);
     renderer_.destroyMesh(pedestrianHead_);
+    for (const auto mesh:streetWalkers_) renderer_.destroyMesh(mesh);
     renderer_.destroyMesh(raceLineMesh_);
     renderer_.destroyTexture(raceLineInk_);
     renderer_.destroyMesh(navigationMesh_);

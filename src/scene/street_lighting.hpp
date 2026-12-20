@@ -11,6 +11,8 @@ namespace relay { class Race; }
 
 namespace relay::scene_detail {
 
+inline constexpr float streetPoolScale=.63f,wetStreetTransmission=.88f;
+
 void balanceStreetLampPools(WorldArt& world);
 
 inline float lightDistanceSquared(rf::V3 a,rf::V3 b) {

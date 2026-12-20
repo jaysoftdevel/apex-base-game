@@ -2,6 +2,7 @@
 
 #include "draw_helpers.hpp"
 #include "world_weather.hpp"
+#include "frontier/detail/sky_clouds.hpp"
 
 #include <cmath>
 
@@ -21,7 +22,8 @@ inline float solarAirMass(float altitude) {
 inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const WeatherFrame& weather,
                                             const gfx::GraphicsSettings& graphics,gfx::EnvironmentId sunset,
                                             bool atmosphere,gfx::Quality clouds,bool distanceHaze,
-                                            bool refinedLighting=false) {
+                                            bool refinedLighting=false,V3 eye={}) {
+    environment.horizonGlow={0.f,0.f,0.f,1.f};
     const V3 sun=weather.sunDirection();
     const float altitude=sun.y;
     const float day=smooth(-.11f,.32f,altitude);
@@ -38,7 +40,9 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.sunColor={std::exp(-(.035f+aerosolDepth)*path),std::exp(-(.068f+aerosolDepth)*path),
         std::exp(-(.139f+aerosolDepth)*path),1.f};
     const float solarVisibility=smooth(-.010f,.041f,altitude);
-    const float cloudTransmission=std::exp(-2.60f*overcast);
+    // At total cover the irradiance is diffuse. Leaving even a weak point
+    // emitter produces a bright sun streak on glossy puddles in heavy rain.
+    const float cloudTransmission=std::exp(-2.60f*overcast)*(1.f-smooth(.64f,.89f,weather.cloud));
     const float mistTransmission=std::exp(-1.65f*seaMist-.46f*rain);
     environment.sunDirection=sun;
     environment.sunIntensity=2.64f*solarVisibility*cloudTransmission*mistTransmission;
@@ -50,16 +54,16 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
 
     // Diffuse sky light survives cloud cover. Wet ground absorbs more diffuse light
     // while the existing material pipeline handles the stronger grazing reflections.
-    const Color clearSky=blend({.031f,.050f,.092f,1.f},{.426f,.552f,.724f,1.f},day);
-    const Color cloudSky=blend({.021f,.046f,.064f,1.f},{.291f,.349f,.438f,1.f},day);
+    const Color clearSky=blend({.008f,.016f,.034f,1.f},{.426f,.552f,.724f,1.f},day);
+    const Color cloudSky=blend({.006f,.012f,.021f,1.f},{.291f,.349f,.438f,1.f},day);
     const float diffuseCloud=std::max(overcast,.70f*seaMist);
     const Color sky=blend(blend(clearSky,{.098f,.150f,.276f,1.f},twilight*.65f),cloudSky,diffuseCloud);
     const float cloudTwilight=diffuseCloud*smooth(-.32f,-.085f,altitude)*(1.f-smooth(.03f,.24f,altitude));
     environment.skyColor=blend(sky,{.088f,.109f,.138f,1.f},.67f*cloudTwilight);
-    const Color dryBounce=blend({.044f,.054f,.071f,1.f},{.229f,.210f,.188f,1.f},day);
-    const Color wetBounce=blend({.029f,.038f,.054f,1.f},{.120f,.124f,.133f,1.f},day);
+    const Color dryBounce=blend({.024f,.031f,.045f,1.f},{.229f,.210f,.188f,1.f},day);
+    const Color wetBounce=blend({.014f,.019f,.029f,1.f},{.120f,.124f,.133f,1.f},day);
     environment.groundColor=blend(dryBounce,wetBounce,wetGround);
-    environment.ambientIntensity=(rf::mix(.56f,.82f,day)+.11f*diffuseCloud*day+.076f*twilight)*
+    environment.ambientIntensity=(rf::mix(.47f,.82f,day)+.11f*diffuseCloud*day+.076f*twilight)*
         (1.f-.09f*std::max(rain,wetGround*overcast));
 
     // Each image fades to procedural sky at the exchange elevation. The analytical sun
@@ -70,12 +74,12 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         environment.image=sunset;
         const float weight=smooth(-.22f,-.024f,altitude)*
             (1.f-smooth(.09f,panoramaExchange,altitude))*panoramaVisibility;
-        environment.imageBackgroundWeight=atmosphere?.69f*weight:0.f;
+        environment.imageBackgroundWeight=atmosphere?.04f*weight:0.f;
         environment.imageLightingWeight=.56f*weight;
         environment.imageRotation=-std::atan2(sun.z,sun.x);
     } else {
         const float weight=smooth(panoramaExchange,.51f,altitude)*panoramaVisibility;
-        environment.imageBackgroundWeight=atmosphere?.68f*weight:0.f;
+        environment.imageBackgroundWeight=atmosphere?.12f*weight:0.f;
         environment.imageLightingWeight=.61f*weight;
         environment.imageRotation=.66f;
     }
@@ -95,9 +99,10 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     const Color cloudTint=blend({.19f,.42f,.49f,1.f},{.59f,.64f,.71f,1.f},day);
     environment.aerial={scattering?std::min(.25f,fogScale*(dryExtinction+weatherExtinction)):0.f,
         1.f,verticalScale,blend(clearAir,cloudTint,std::max(overcast,.86f*seaMist)),
-        rf::mix(.77f,.52f,day)*(1.f-.26f*twilight-.12f*rain)};
+        rf::mix(.96f,.52f,day)*(1.f-.26f*twilight-.12f*rain)};
     const float atmosphericGlow=std::max(.78f*seaMist,.64f*rain);
-    environment.bloomScale=rf::mix(.86f,.69f,day)*(1.f-.25f*atmosphericGlow);
+    environment.bloomScale=(refinedLighting?rf::mix(1.15f,1.05f,day)+.14f*twilight:
+        rf::mix(.94f,.82f,day))*(1.f-.25f*atmosphericGlow);
     environment.diffuseIrradiance.strength=rf::mix(.99f,.098f,day)*(1.f-.13f*wetGround)*
         (1.f+.17f*overcast+.09f*twilight);
 
@@ -105,31 +110,48 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.atmosphere.enabled=atmosphere;
     environment.atmosphere.clouds=atmosphere?clouds:gfx::Quality::Off;
     environment.atmosphere.cloudCoverage=weather.cloud;
-    environment.atmosphere.cloudDensity=rf::mix(.52f,1.31f,overcast)*(.46f+.54f*day+.24f*twilight);
+    environment.atmosphere.cloudDensity=rf::mix(.72f,1.38f,overcast);
     environment.atmosphere.cloudBase=rf::mix(225.f,95.f,overcast);
     environment.atmosphere.cloudThickness=rf::mix(55.f,101.f,overcast);
     environment.atmosphere.turbidity=1.85f+1.6f*seaMist+.50f*overcast+.46f*twilight;
-    environment.atmosphere.wind=weather.wind;
+    // Shaders use velocity times elapsed time to reconstruct cloud travel.
+    // Keep a steady prevailing flow and a bounded displacement from surface
+    // gusts, even several hours into a saved career or during a forecast change.
+    constexpr V3 prevailing{2.72f,0.f,-2.16f};
+    environment.atmosphere.wind=prevailing+(weather.wind-prevailing)*
+        (1.f/(1.f+.065f*environment.atmosphere.time));
     environment.rainIntensity=rain;
     // Let night streets keep their natural brightness relative to light sources.
     environment.exposureKey=rf::mix(.128f,.17f,day);
     const float clearSkyVisibility=(1.f-smooth(.22f,.65f,weather.cloud))*(1.f-smooth(.07f,.47f,weather.fog))*(1.f-rain);
     const float nightVisibility=1.f-smooth(-.32f,-.135f,altitude);
-    environment.stars.intensity=.36f*nightVisibility*clearSkyVisibility;
+    environment.stars.intensity=.90f*nightVisibility*clearSkyVisibility;
     environment.stars.enabled=environment.stars.intensity>.001f;
     if (environment.stars.enabled) environment.stars.orientation=weather.starOrientation();
     environment.moon.direction=weather.moonDirection();
     const float moonHeight=smooth(.008f,.13f,environment.moon.direction.y);
     const float lunarContrast=1.f-smooth(-.23f,-.075f,altitude);
-    environment.moon.intensity=1.26f*moonHeight*lunarContrast*clearSkyVisibility;
+    environment.moon.angularRadius=.0059f;
+    environment.moon.intensity=1.56f*moonHeight*lunarContrast*clearSkyVisibility;
+    // Evaluate the visible cloud field at the solar bearing once per frame.
+    // Direct light, specular, fog, shadows and flare all see the same sunlight.
+    if (environment.sunIntensity>0.f && environment.atmosphere.clouds!=gfx::Quality::Off)
+        environment.sunIntensity*=.12f+.88f*gfx::cloudTransmission(environment,sun,eye);
+    // Moon occlusion is spatial in the sky shader. Only use its transmittance for
+    // diffuse fill and star contrast so cloud edges can cross the lunar disc.
+    float moonlight=moonHeight*lunarContrast*clearSkyVisibility;
+    if (moonlight>0.f && environment.atmosphere.clouds!=gfx::Quality::Off)
+        moonlight*=gfx::cloudTransmission(environment,environment.moon.direction,eye);
+    environment.stars.intensity*=1.f-.14f*moonlight;
 
+    environment.diffuseIrradiance.skyMaskEnabled=refinedLighting && graphics.shadows!=gfx::Quality::Off;
     if (refinedLighting) {
         // A brighter direct component over cooler skylight separates sunlit faces
         // from the shadows. Keep the diffuse cover when the sun is obscured.
         const float clear=cloudTransmission*mistTransmission;
         const float directional=day*clear;
         const float lowSun=solarVisibility*(1.f-smooth(.06f,.46f,altitude))*clear;
-        environment.sunIntensity*=1.f+.115f*directional;
+        environment.sunIntensity*=1.f+.18f*directional+.095f*lowSun;
         environment.ambientIntensity*=1.f-.125f*directional;
         environment.skyColor=blend(environment.skyColor,{.32f,.48f,.735f,1.f},.33f*directional);
         environment.groundColor=blend(environment.groundColor,{.31f,.176f,.104f,1.f},
@@ -141,10 +163,22 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         // Fade reflected shop and lamp light later than the bright upper sky.
         const float night=1.f-smooth(-.23f,-.015f,altitude);
         environment.diffuseIrradiance.strength*=1.f+.21f*twilight+.105f*night;
-        environment.skyColor=blend(environment.skyColor,{.037f,.068f,.135f,1.f},
-            night*(.47f+.12f*clearSkyVisibility*moonHeight));
+        // Preserve the roof and the road shoulders in moonlight. Only the
+        // lighting hemisphere feeds material reflection and diffuse sky
+        // visibility. The night sky itself has its own much darker radiance.
+        const float phase=rf::clamp(.5f-.5f*rf::dot(sun,environment.moon.direction));
+        const float moonFill=moonlight*phase*(.63f+.37f*rf::clamp(environment.moon.direction.y));
+        environment.skyColor=blend(environment.skyColor,{.059f,.088f,.148f,1.f},
+            (atmosphere?.91f:.22f)*moonFill);
         environment.imageLightingWeight*=1.f+.12f*(1.f-overcast);
-        environment.exposureKey*=1.f+.052f*night;
+        // Preserve the luminous pools on a wet street. Reduce the uniform
+        // sky veil between lamps and let local highlights drive adaptation.
+        const float dampNight=night*wetGround;
+        environment.ambientIntensity*=1.f-.085f*night-.075f*dampNight;
+        environment.diffuseIrradiance.strength*=1.f-.10f*night-.115f*dampNight;
+        environment.exposureKey*=1.f+.034f*night-.033f*dampNight;
+        environment.bloomScale*=1.f+.075f*dampNight;
+        environment.skyColor=blend(environment.skyColor,{.009f,.020f,.030f,1.f},.29f*dampNight);
         // A thin layer of clear-air aerosols near the road separates distant
         // rooflines without flattening nearby asphalt. Leave fog-off at zero.
         if (scattering) {
@@ -168,6 +202,36 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         rf::mix(.005f,1.f,smooth(.10f,.88f,visibility)),
         .18f*std::max(seaMist,.52f*rain)
     };
+}
+
+// Artificial light removes contrast from the faintest stars first. Use the
+// existing lamp neighbourhood, independent of the visible-light list and camera
+// heading. The district mask has a discontinuity at the beltway (0.34 to zero),
+// so only the dense portion contributes on top of the continuous city dome.
+inline void applySkyPollution(gfx::Environment& environment,const WeatherFrame& weather,
+                              float urban,float lampEnergy,V3 toCentre,float waterfront=0.f) {
+    const float night=1.f-smooth(-.21f,-.025f,environment.sunDirection.y);
+    if (night<=0.f) return;
+    toCentre.y=0.f;
+    const float distance=rf::length(toCentre);
+    const float dome=1.f-smooth(285.f,1950.f,distance);
+    const float district=smooth(.34f,.93f,urban);
+    const float local=std::max(0.f,lampEnergy);
+    const float lamps=local/(local+2.35f);
+    const float pollution=1.f-(1.f-.69f*dome)*(1.f-.80f*district)*(1.f-.93f*lamps);
+    const float contrast=1.f-.975f*pollution;
+    environment.stars.intensity*=.015f+.985f*contrast*contrast;
+    environment.stars.enabled=environment.stars.enabled && environment.stars.intensity>.001f;
+    if (!environment.atmosphere.enabled) return;
+
+    // Cloud undersides return a little of the street lighting. A distant city
+    // leaves a low directional glow, never a uniform offshore wash of cyan.
+    const float returnLight=.83f+.66f*weather.cloud+.28f*weather.fog;
+    const float distant=1.f-smooth(900.f,4950.f,distance);
+    const float scatter=night*returnLight*(.86f*pollution+.14f*distant);
+    environment.horizonGlowDirection=distance>1.f?toCentre*(smooth(30.f,330.f,distance)/distance):V3{};
+    environment.horizonGlow=colored(blend({.015f,.0095f,.0072f,1.f},{.007f,.012f,.015f,1.f},
+        .65f*rf::clamp(waterfront)),scatter);
 }
 
 } // namespace relay::scene_detail

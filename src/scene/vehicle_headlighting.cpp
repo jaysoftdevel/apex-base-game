@@ -21,7 +21,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
     const auto& damage=*look.damage;
     const float power=look.headlight*(1.f-damage.engine*.61f);
     const float candela=11600.f*lighting.beamPower*power;
-    const float reach=rf::mix(105.f,156.f,lighting.beamPower);
+    const float reach=playerBeamThrow*rf::mix(105.f,156.f,lighting.beamPower);
     const auto road=candela>1.f?lowBeamSupport(wheels):LowBeamSupport{};
     const bool refined=options_.geometry>=3u && options_.localLights>=3u;
     float transmission=0.f;
@@ -33,10 +33,10 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         const auto deformed=art.deformedPoint(damage,lens.position);
         const auto position=rf::transformPoint(pose,deformed);
         const float yaw=(side==0u?-1.f:1.f)*(.009f+.065f*(1.f-intact));
-        const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-.011f-.10f*(1.f-intact),1.f});
+        const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-playerBeamDip-.10f*(1.f-intact),1.f});
         const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,intact);
         transmission+=.5f*intact*cover.transmission;
-        if (refined) bounceOffset+=.5f*intact*cover.transmission*(deformed.x+7.2f*aim.x);
+        if (refined) bounceOffset+=.5f*intact*cover.transmission*(deformed.x+playerBeamBounceDistance*aim.x);
         auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim,road),
             candela*intact*cover.transmission,reach,art.headlightTint());
         lamp.shadowId=vehicleLightBase+side;
@@ -49,7 +49,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
     }
 
     if (options_.localLights>=2u && candela*transmission>800.f) {
-        const auto footprint=rf::transformPoint(pose,{bounceOffset/transmission,0.f,7.2f});
+        const auto footprint=rf::transformPoint(pose,{bounceOffset/transmission,0.f,playerBeamBounceDistance});
         const float roadHeight=cityCameraSurface(footprint);
         if (std::abs(footprint.y-roadHeight)<1.9f) {
             const float reflected=candela*transmission*.0046f*(1.f-.47f*lighting.rearRoadFilm);
@@ -161,7 +161,7 @@ void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& p
         const float brightness=glow*intact*facing*upwardGlare*std::max(unresolved,farHandoff);
         if (brightness<=.003f) continue;
         const float separation=std::clamp(radius*.25f,.010f,.029f);
-        lightSprites_.push_back({position+normal*separation,{},
+        sceneSprites_.push_back({position+normal*separation,{},
             {tint.r*intensity,tint.g*intensity,tint.b*intensity,brightness},
             size,0.f,0.f,.17f,0.f,gfx::ParticleStyle::Light,{}});
     }

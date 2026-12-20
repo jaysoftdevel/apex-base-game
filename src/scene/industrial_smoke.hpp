@@ -4,7 +4,7 @@
 
 namespace relay::scene_detail {
 
-inline void drawIndustrialSmoke(gfx::Renderer& renderer,const ViewBounds& view,
+inline void appendIndustrialSmoke(std::vector<gfx::ParticleSprite>& sprites,const ViewBounds& view,
                                 std::span<const IndustrialChimney> chimneys,V3 wind,
                                 float time,float viewDistance,unsigned particleQuality) {
     if (particleQuality==0 || chimneys.empty()) return;
@@ -33,8 +33,6 @@ inline void drawIndustrialSmoke(gfx::Renderer& renderer,const ViewBounds& view,
         count=next;
     }
 
-    std::array<gfx::ParticleSprite,72> sprites{};
-    unsigned submitted=0;
     if (count==0) return;
     const float edge=count>budget?visible[budget].distance:range;
     const float falloff=std::min(64.f,(edge-visible.front().distance)*.82f);
@@ -48,7 +46,7 @@ inline void drawIndustrialSmoke(gfx::Renderer& renderer,const ViewBounds& view,
             const float age=phase-std::floor(phase);
             const float phaseAngle=float(puff)*2.39996f+source.phase*rf::pi*2.f;
             const auto displacement=V3{std::cos(phaseAngle),0,std::sin(phaseAngle)}*(age*1.65f);
-            auto& sprite=sprites[submitted++];
+            auto& sprite=sprites.emplace_back();
             sprite.position=source.outlet+breeze*(6.f*age*age)+displacement+
                 V3{0,(source.masonry?24.f:19.f)*age*(1.12f-.12f*age),0};
             sprite.velocity=breeze*(1.67f*age)+V3{0,source.masonry?3.3f:2.6f,0};
@@ -63,7 +61,6 @@ inline void drawIndustrialSmoke(gfx::Renderer& renderer,const ViewBounds& view,
             sprite.style=gfx::ParticleStyle::Smoke;
         }
     }
-    if (submitted) renderer.particles(std::span(sprites).first(submitted));
 }
 
 } // namespace relay::scene_detail

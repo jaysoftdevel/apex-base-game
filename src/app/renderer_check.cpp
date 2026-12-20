@@ -2,6 +2,7 @@
 #include "graphics.hpp"
 #include "scene/city_environment.hpp"
 #include "scene/view_bounds.hpp"
+#include "scene/minimal_rain.hpp"
 #include <frontier/detail/reflection_extent.hpp>
 
 #include <algorithm>
@@ -49,10 +50,12 @@ void reportGraphicsCapabilities(const rf::gfx::Capabilities& caps) {
             <<" | shader execution reordering "<<(caps.shaderExecutionReordering?"yes":"unconfirmed")<<'\n'
             <<"DXR tier "<<caps.rayTracingTier/10u<<'.'<<caps.rayTracingTier%10u
             <<" | hardware ray tracing available "<<yes(caps.hardwareRayTracing)
+            <<" | FSR 2 compiled "<<yes(caps.fsr2Available)
+            <<" | HDR10 output "<<yes(caps.hdr10Output)<<" | VRR presentation supported "<<yes(caps.variableRefreshPresentation)
             <<" | DLSS runtime available "<<yes(caps.vendorUpscaling)<<'\n'
             <<"Low-latency presentation "<<yes(caps.lowLatencyPresentation);
         if (caps.maximumFrameLatency) std::cout<<" | maximum queued frames "<<caps.maximumFrameLatency;
-        std::cout<<"\nSee frames.csv from a profile for actual DXR and DLSS activity.\n";
+        std::cout<<"\nSee frames.csv from a profile for actual DXR, DLSS and FSR 2 activity.\n";
     }
 }
 
@@ -266,7 +269,7 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.check();
         if (native && settings==maximum) {
             const auto& stats=renderer.statistics();
-            if (stats.dlssActive || stats.renderWidth!=stats.outputWidth || stats.renderHeight!=stats.outputHeight)
+            if (stats.dlssActive || stats.fsr2Active || stats.renderWidth!=stats.outputWidth || stats.renderHeight!=stats.outputHeight)
                 throw std::runtime_error("Native Max unexpectedly used a scaled render target");
             if ((stats.dxrShadows || stats.dxrReflections) && !renderer.capabilities().hardwareRayTracing)
                 throw std::runtime_error("DXR activity was reported on an unsupported adapter");
@@ -408,7 +411,97 @@ void verifyRenderer(rf::Platform& platform) {
         renderer.destroyMesh(sampleMesh);
         std::cout<<label<<" rendering, overlays and stationary textures and lighting passed\n";
     }
+    {
+        renderer.setSettings(minimal);
+        const gfx::Camera eye{{0,1,0},{0,0,1},48.f,.08f};
+        const scene_detail::ViewBounds view(eye,16.f/9.f);
+        gfx::Environment studio;
+        studio.sunIntensity=1.f;
+        studio.fogDensity=0.f;
+        studio.skyColor={.43f,.52f,.61f,1.f};
+        const auto rainFrame=[&](float intensity,float distance) {
+            renderer.resetHistory(false);
+            renderer.begin(eye,studio);
+            gfx::Material wall;
+            wall.albedo={.015f,.015f,.015f,1.f};
+            renderer.primitive(gfx::Primitive::Box,{{0,1,distance},{44.f,32.f,.10f},0.f},wall);
+            WeatherFrame weather;
+            weather.rain=intensity;
+            weather.seconds=14.75;
+            std::vector<gfx::ParticleSprite> drops;
+            scene_detail::appendMinimalRain(drops,view,weather,{},1.f,0.f);
+            if (!drops.empty()) renderer.particles(drops);
+            renderer.end();
+            renderer.check();
+            return renderer.captureRgba();
+        };
+        const auto dry=rainFrame(0.f,14.f);
+        const auto base=renderer.statistics();
+        const auto wet=rainFrame(1.f,14.f);
+        const auto stats=renderer.statistics();
+        unsigned changed=0;
+        for (std::size_t p=0;p<wet.rgba.size();p+=4)
+            changed+=std::abs(int(wet.rgba[p+1])-int(dry.rgba[p+1]))>=3;
+        if (changed<8 || !stats.particleSprites || stats.particleSprites>scene_detail::minimalRainLimit ||
+            stats.particleDrawCalls!=1 || base.particleSprites || stats.postPasses!=base.postPasses ||
+            stats.opaqueDepthPrepass || stats.opaqueDepthCopies || stats.ballisticParticleSprites)
+            throw std::runtime_error("Minimal rain visibility or draw budget failed");
+        const auto shelter=rainFrame(1.f,2.f);
+        if (shelter.rgba!=rainFrame(0.f,2.f).rgba)
+            throw std::runtime_error("Minimal rain passed through opaque foreground geometry");
+        std::cout<<"Minimal rain verified with "<<stats.particleSprites<<" streaks in one draw, "
+            <<changed<<" changed pixels and no extra post passes\n";
+    }
     if (renderer.capabilities().nativeDirect3D11) return;
+    {
+        auto checkSettings=minimal;
+        checkSettings.renderScale=1.f;
+        checkSettings.antiAliasing=gfx::AntiAliasing::Off;
+        renderer.setSettings(checkSettings);
+        gfx::Environment studio;
+        studio.sunIntensity=studio.fogDensity=0.f;
+        studio.sunIlluminanceLux=0.f;
+        studio.ambientIntensity=.32f;
+        const auto frame=[&](bool cel,bool ink,bool occluded) {
+            renderer.resetHistory(false);
+            renderer.begin({{}, {0,0,1},50.f,.08f},studio);
+            gfx::Material wall;
+            wall.albedo={.48f,.19f,.065f,1};
+            wall.celShaded=cel;
+            renderer.primitive(gfx::Primitive::Box,{{0,0,occluded?2.f:8.f},{24.f,16.f,.10f},0.f},wall);
+            if (ink) {
+                std::array<gfx::ParticleSprite,3> sprites{};
+                constexpr std::array styles{gfx::ParticleStyle::InkSmoke,gfx::ParticleStyle::InkFlame,
+                    gfx::ParticleStyle::InkTrail};
+                for (unsigned i=0;i<3u;++i) {
+                    auto& sprite=sprites[i];
+                    sprite.position={(float(i)-1.f)*2.1f,0,4.f};
+                    sprite.style=styles[i];
+                    sprite.size=1.1f;
+                    sprite.color={.05f,1.3f,1.8f,1.f};
+                    sprite.softness=0.f;
+                }
+                renderer.particles(sprites);
+            }
+            renderer.end();
+            renderer.check();
+            return renderer.captureRgba();
+        };
+        const auto plain=frame(false,false,false);
+        const auto cel=frame(true,false,false);
+        if (plain.rgba==cel.rgba) throw std::runtime_error("Cel material did not change surface shading");
+        const auto ink=frame(true,true,false);
+        const auto stats=renderer.statistics();
+        std::array<unsigned,3> coverage{};
+        for (int y=0;y<ink.height;++y) for (int x=0;x<ink.width;++x) {
+            const auto at=4u*(std::size_t(y)*ink.width+x)+1u;
+            if (int(ink.rgba[at])>int(cel.rgba[at])+10) ++coverage[unsigned(x*3/ink.width)];
+        }
+        if (*std::min_element(coverage.begin(),coverage.end())<6u || stats.particleSprites!=3 ||
+            stats.particleDrawCalls!=1 || frame(true,true,true).rgba!=frame(true,false,true).rgba)
+            throw std::runtime_error("Ink coverage, depth rejection or single batch regression");
+        std::cout<<"Cel material and three depth-tested ink styles verified in one particle draw\n";
+    }
     {
         auto skySettings=minimal;
         skySettings.antiAliasing=gfx::AntiAliasing::Off;

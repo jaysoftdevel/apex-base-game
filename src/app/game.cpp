@@ -4,8 +4,27 @@
 
 #include <algorithm>
 #include <iostream>
+#include <cstdlib>
+#include <string_view>
 
 namespace relay::app {
+namespace {
+FrameTarget requestedTarget() {
+#ifdef _MSC_VER
+    char value[24]{};
+    std::size_t length{};
+    if (getenv_s(&length,value,sizeof(value),"APEX_FRAME_TARGET")) return FrameTarget::Default;
+#else
+    const auto* value=std::getenv("APEX_FRAME_TARGET");
+    if (!value) return FrameTarget::Default;
+#endif
+    const std::string_view target(value);
+    if (target=="2160p60") return FrameTarget::P2160_60;
+    if (target=="1440p60") return FrameTarget::P1440_60;
+    return FrameTarget::Default;
+}
+}
+
 
 Game::Game(rf::Platform& platform,gfx::Renderer& renderer,RacingAudio& audio,Interface& ui,
            std::filesystem::path data,Preferences prefs)
@@ -66,11 +85,22 @@ void Game::setGraphics() {
     menu_.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,menu_.graphics.renderer.viewDistance);
     menu_.preset=matchGraphicsPreset(menu_.graphics,menu_.graphicsTier);
     auto settings=menu_.graphics.renderer;
-    const auto scaleMode=configureMaxBudget(settings,renderer_.capabilities(),menu_.preset,interactiveTuning_);
+    const auto& caps=renderer_.capabilities();
+    const auto scaleMode=configureMaxBudget(settings,caps,menu_.preset,interactiveTuning_);
     adaptiveTemporalScale_=scaleMode!=MaxScaleMode::Fixed;
     adaptiveMinimal_=interactiveTuning_ && menu_.preset==GraphicsPreset::Minimal;
     if (adaptiveMinimal_) settings.renderScale=minimalBudget_.reset(platform_.height);
-    temporalScale_.reset(settings.renderScale,scaleMode);
+    settings.renderScale=temporalScale_.reset(settings.renderScale,scaleMode,
+        unsigned(std::max(0,platform_.width)),unsigned(std::max(0,platform_.height)),caps.dedicatedVideoMemoryBytes);
+    const auto target=requestedTarget();
+    adaptiveSixty_=interactiveTuning_ && (menu_.preset==GraphicsPreset::High ||
+        (menu_.preset==GraphicsPreset::Max && target!=FrameTarget::Default));
+    if (adaptiveSixty_) {
+        settings.gpuProfiling=true;
+        settings.gpuTargetHz=60;
+        settings.renderScale=sixtyBudget_.reset(platform_.width,platform_.height,target);
+        adaptiveTemporalScale_=false;
+    }
     if (performanceTrace_) settings.gpuProfiling=true;
     renderer_.setSettings(settings);
     scene_.setGraphics(menu_.graphics);
@@ -79,15 +109,14 @@ void Game::setGraphics() {
 }
 
 void Game::updateDrivingScale(double frameMs) {
-    if (!adaptiveTemporalScale_ && !adaptiveMinimal_) return;
+    if (!adaptiveSixty_ && !adaptiveTemporalScale_ && !adaptiveMinimal_) return;
     float scale;
-    if (adaptiveMinimal_) scale=minimalBudget_.observe(platform_.height,frameMs);
-    else {
-        const auto& stats=renderer_.statistics();
-        scale=temporalScale_.observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds);
-    }
-    auto settings=renderer_.settings().requested;
-    if (scale==settings.renderScale) return;
+    if (adaptiveSixty_) scale=sixtyBudget_.observe(platform_.width,platform_.height,renderer_.statistics(),frameMs);
+    else if (adaptiveMinimal_) scale=minimalBudget_.observe(platform_.height,frameMs);
+    else scale=temporalScale_.observe(renderer_.statistics(),frameMs);
+    const auto& active=renderer_.settings().requested;
+    if (scale==active.renderScale) return;
+    auto settings=active;
     settings.renderScale=scale;
     renderer_.setSettings(settings);
 }
