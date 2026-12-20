@@ -1,5 +1,6 @@
 #include "race_effects.hpp"
 #include "surface_maps.hpp"
+#include "rain_streak.hpp"
 #include "view_bounds.hpp"
 #include "draw_helpers.hpp"
 #include "vehicle_fitment.hpp"
@@ -637,7 +638,13 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
     }
     rainParticles(player.state.position,player.state.velocity,race.weather(),dt);
 }
-void RaceEffects::draw(gfx::Renderer& renderer,const ViewBounds& view,std::vector<gfx::ParticleSprite>& sprites) {
+void RaceEffects::draw(gfx::Renderer& renderer,const ViewBounds& view,std::vector<gfx::ParticleSprite>& sprites,
+                       const RainCover& cover) {
+    // Drop impacted particles permanently. Hiding them for one frame only
+    // would allow wind to carry a dead drop out from under the roof again.
+    std::erase_if(particles_,[&](const Particle& p) {
+        return p.sprite.style==gfx::ParticleStyle::Rain && rainStreakBlocked(cover,p.sprite);
+    });
     for (const auto& p:particles_) {
         auto s=p.sprite;
         if (!s.flight) {

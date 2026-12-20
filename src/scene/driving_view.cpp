@@ -246,21 +246,20 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const VehicleStructureView vehicleStructures(camera,aspect_);
     auto& world=*city_;
     const auto& weather=race.weather();
-    const auto rainExposure=[](V3 center) {
-        const auto& road=cityLayout().highway();
-        float exposure=1.f;
-        if (const auto deck=road.contact(center+V3{0.f,34.f,0.f},0.f)) {
-            const auto& section=road.sections()[deck->section];
-            const float edge=deck->offset>=0.f?1.f:-1.f;
-            const float inset=edge*(section.edge(section.at(deck->distance),edge)-deck->offset);
-            exposure-=smooth(1.7f,4.f,deck->height-center.y)*smooth(0.f,2.4f,inset);
-        }
-        return exposure;
-    };
-    const float rainAccess=minimalRain_ && weather.rain>.001f && !preloadView?rainExposure(eye):1.f;
+    const auto rainExposure=[&](V3 center) { return world.rainCover.blocks(center)?0.f:1.f; };
     if (!filmCamera) {
-        windshieldWeather_.advance(weather.rain*rainAccess,planarSpeed,dt);
         const auto& windshield=playerArt.windshieldCorners();
+        if (!preloadView) {
+            // The chase camera can already be in the open while the glass
+            // remains under a span, or vice versa. Test the actual car.
+            V3 glass=car;
+            if (windshield) {
+                const auto& corners=*windshield;
+                glass=rf::transformPoint(body,(corners[0]+corners[1]+corners[2]+corners[3])*.25f);
+            }
+            const float incident=weather.rain>.001f?weather.rain*rainExposure(glass):0.f;
+            windshieldWeather_.advance(incident,planarSpeed,dt);
+        }
         if (drivingCamera && cockpit && windshield && !player.damage.missing(CrashPart::Windshield))
             camera.windshield=projectGlassRain(windshieldWeather_,viewBounds,*windshield,body,camera.nearPlane,
                                                weather.wind-planarVelocity);
@@ -623,8 +622,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     }
     drawCityWeather(weather,car,ahead);
     if (minimalRain_ && !preloadView)
-        appendMinimalRain(sceneSprites_,viewBounds,weather,planarVelocity,rainAccess,lighting.night);
-    vfx.draw(renderer_,viewBounds,sceneSprites_);
+        appendMinimalRain(sceneSprites_,viewBounds,weather,planarVelocity,1.f,lighting.night,&world.rainCover);
+    vfx.draw(renderer_,viewBounds,sceneSprites_,world.rainCover);
     if (!sceneSprites_.empty()) renderer_.particles(sceneSprites_);
     return camera;
 }

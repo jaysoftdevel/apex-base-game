@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "metro_lift.hpp"
 #include "draw_helpers.hpp"
 #include "view_bounds.hpp"
 
@@ -9,6 +10,45 @@ void Scene::drawMetro(const WorldArt& world,const scene_detail::ViewBounds& view
     constexpr V3 up{0,1,0};
     constexpr float mid=float(Railway::carriageCount-1u)*.5f;
     const float range=std::min(limit,options_.geometry>=2u?1250.f:780.f);
+    for (unsigned index=0;index<world.metroAccess.size();++index) {
+        const auto& stop=world.metroAccess[index];
+        const float rise=stop.liftTop.y-stop.lift.y;
+        if (!view.sees((stop.lift+stop.liftTop)*.5f+up*1.35f,{1.9f,rise*.5f+1.6f,1.9f},
+                       std::min(limit,185.f),1.2f)) continue;
+        const auto lift=scene_detail::liftPose(weather.weather.seconds,rise,index);
+        const auto frame=objectBasis(stop.lift,std::atan2(stop.axis.x,stop.axis.z));
+        auto id=(1ull<<53)+0x10000ull+index*32u;
+        gfx::Material steel;
+        steel.albedo={.46f,.53f,.58f,1.f};
+        steel.metallic=.67f;
+        steel.roughness=.29f;
+        steel.castLocalShadow=false;
+        auto light=steel;
+        light.emissive={1.6f,1.31f,.96f,1};
+        auto glass=steel;
+        glass.alphaMode=gfx::AlphaMode::Blend;
+        glass.albedo={.17f,.36f,.42f,.31f};
+        glass.castShadow=false;
+        const auto box=[&](V3 p,V3 size,const gfx::Material& finish) {
+            scene_detail::submit(renderer_,markerMesh_,finish,frame*rf::compose(p,{},size),id++,false);
+        };
+        box({0,lift.height-.046f,0},{1.87f,.092f,2.19f},steel);
+        box({0,lift.height+2.40f,0},{1.87f,.14f,2.19f},steel);
+        box({0,lift.height+2.31f,0},{1.69f,.04f,1.94f},light);
+        for (const float side:{-1.f,1.f}) {
+            box({side*.93f,lift.height+1.16f,0},{.028f,2.32f,2.19f},glass);
+            box({side*.87f,lift.height+1.04f,0},{.064f,.052f,2.14f},steel);
+            for (float end:{-1.f,1.f}) {
+                const float level=end>0.f?0.f:rise;
+                const float opening=end>0.f?lift.streetDoor:lift.platformDoor;
+                // The two landing doors only follow the cab at their own floor.
+                const float x=side*(.359f+.52f*opening);
+                box({x,level+1.12f,end*1.18f},{.707f,2.24f,.043f},steel);
+                box({x,lift.height+1.13f,end*1.079f},{.707f,2.26f,.038f},glass);
+                box({side*.84f,lift.height+1.16f,end*1.088f},{.17f,2.32f,.048f},steel);
+            }
+        }
+    }
     // A single shared tread mesh. The two belts run in opposite directions
     // and telescope into the comb plates without protruding over the landing.
     gfx::Material tread;

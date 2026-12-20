@@ -294,16 +294,24 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
                 stationScreens!=world.metroAccess.size() || world.plazaScreens.size()<=stationScreens)
                 throw std::runtime_error("Incomplete station or plaza coverage");
             std::size_t next=0;
-            for (const auto& lobby:world.metroAccess) {
-                if (lobby.stairWidth<2.4f || lobby.flights<2u || lobby.flights%2u ||
-                    lobby.run<1.7f*lobby.rise || lobby.rise>3.32f || lobby.bridge.y<lobby.platform.y+4.f)
-                    throw std::runtime_error("Invalid transfer geometry");
-                if (std::abs(lobby.bridge.y-lobby.entrance.y-lobby.rise*float(lobby.flights))>.01f)
-                    throw std::runtime_error("Top landing misses the overbridge");
+            for (std::size_t n=0;n<world.metroAccess.size();++n) {
+                const auto& lobby=world.metroAccess[n];
+                const auto& stop=city.railway().stations()[n];
+                if (lobby.stairWidth<1.65f || !lobby.flights || lobby.run<1.85f*lobby.rise ||
+                    lobby.rise>3.17f || std::abs(rf::dot(lobby.axis,stop.forward))<.999f ||
+                    rf::length(lobby.platform-stop.access.top)>.012f ||
+                    std::abs(lobby.platform.y-lobby.entrance.y-lobby.rise*float(lobby.flights))>.01f ||
+                    rf::flatDistance(lobby.lift,lobby.liftTop)>.01f ||
+                    std::abs(lobby.liftTop.y-lobby.platform.y)>.01f ||
+                    std::abs(lobby.lift.y-lobby.entrance.y)>.01f)
+                    throw std::runtime_error("Metro transfer misses the island or street landing");
                 for (unsigned i=0;i<lobby.flights;++i) for (unsigned j=0;j<2;++j) {
                     const auto& belt=world.escalators.at(next++);
                     const float y=lobby.entrance.y+float(i)*lobby.rise;
+                    const float start=float(i)*(lobby.run+RailAccess::landing);
                     if (std::abs(belt.bottom.y-y)>.01f || std::abs(belt.top.y-(y+lobby.rise))>.01f ||
+                        std::abs(rf::dot(belt.bottom-lobby.entrance,lobby.axis)-start)>.01f ||
+                        std::abs(rf::dot(belt.top-belt.bottom,lobby.axis)-lobby.run)>.01f ||
                         std::abs(rf::flatDistance(belt.bottom,belt.top)-lobby.run)>.01f ||
                         !belt.steps || belt.ascending!=(j==0u)) throw std::runtime_error("Disconnected escalator");
                 }
@@ -315,8 +323,19 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
             for (unsigned index:{0u,2u}) {
                 const auto& stop=city.railway().stations()[index];
                 const auto toRoad=rf::normalized(V3{stop.approach.x-stop.entrance.x,0.f,stop.approach.z-stop.entrance.z});
-                const auto eye=stop.entrance+toRoad*17.f+V3{0,3.8f,0};
-                shot(index?"airport":"central",eye,stop.entrance+V3{0,7.6f,0},false,59.f);
+                const auto side=rf::cross(V3{0,1,0},stop.forward);
+                const auto eye=stop.center+side*std::copysign(43.f,rf::dot(side,stop.entrance-stop.center))-
+                    stop.access.axis*26.f-V3{0,4.8f,0};
+                shot(index?"airport":"central",eye,stop.center-V3{0,2.4f,0},false,51.f);
+                if (index) {
+                    const auto& entry=stop.access;
+                    // Keep the inspection camera across the track from the street pavilion.
+                    const auto sideAxis=rf::cross(V3{0,1,0},entry.axis);
+                    const auto away=sideAxis*std::copysign(1.f,rf::dot(sideAxis,entry.foot-stop.entrance));
+                    const auto closeEye=entry.foot+away*14.f+entry.axis*2.f;
+                    shot("airport-access",{closeEye.x,city.elevation(closeEye.x,closeEye.z)+1.85f,closeEye.z},
+                        entry.foot+entry.axis*5.f+V3{0,3.55f,0},false,60.f);
+                }
                 if (!index) shot("transfer",stop.entrance+toRoad*10.f+V3{0,1.67f,0},stop.entrance+V3{0,2.1f,0},true,65.f);
             }
             shot("river",{-280.f,108.f,437.f},{68.f,58.f,-25.f},false,54.f);

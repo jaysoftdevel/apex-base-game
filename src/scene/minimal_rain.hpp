@@ -1,6 +1,7 @@
 #pragma once
 
 #include "draw_helpers.hpp"
+#include "rain_streak.hpp"
 #include "view_bounds.hpp"
 #include "world_weather.hpp"
 
@@ -10,9 +11,10 @@ inline constexpr unsigned minimalRainLimit=48;
 
 // Three shallow layers share the existing depth-tested sprite stream. Each
 // drop's path is a function of simulation time, including on paused frames.
-// No particle lifetime, collision queries or per-drop frame history.
+// Check static cover per sprite without physics rays or per-drop frame history.
 inline void appendMinimalRain(std::vector<gfx::ParticleSprite>& sprites,const ViewBounds& view,
-                              const WeatherFrame& weather,V3 velocity,float exposure,float night) {
+                              const WeatherFrame& weather,V3 velocity,float exposure,float night,
+                              const RainCover* cover=nullptr) {
     const float rain=rf::clamp(weather.rain)*rf::clamp(exposure);
     if (rain<=.001f) return;
     const float density=rain*float(minimalRainLimit);
@@ -45,8 +47,9 @@ inline void appendMinimalRain(std::vector<gfx::ParticleSprite>& sprites,const Vi
         // A little extra fill toward the illuminated road keeps night
         // streaks readable without evaluating the lights for each pixel.
         const float energy=fill*(.75f+.47f*random01(i+149u))+.14f*night*age;
-        sprites.push_back({position,fall,{.81f*energy,.89f*energy,energy,alpha},size,0.f,.70f,.085f,0.f,
-                           gfx::ParticleStyle::PrelitRain,{}});
+        const gfx::ParticleSprite drop{position,fall,{.81f*energy,.89f*energy,energy,alpha},size,0.f,.70f,.085f,0.f,
+                                       gfx::ParticleStyle::PrelitRain,{}};
+        if (!cover || !rainStreakBlocked(*cover,drop)) sprites.push_back(drop);
     }
 }
 

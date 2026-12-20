@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.149 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.150 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -380,7 +380,7 @@ Downtown towers cluster around seven centres. Glass curtain walls and architectu
 
 Look for planted islands at converging routes with enough clear space. Through streets and compact T junctions keep direct lanes. Follow the traffic signals at junctions with four or more arms. On an approach without lights, a row of white triangles marks where to yield.
 
-Each of the six elevated stations has a lit entrance, a staircase and paired up and down escalators. An overbridge leads to stairs on the island platform. The stairs and escalators are scenery viewed from the car. Use the station marker for travel.
+All six stations have a lit entrance with a local route board. From street level the stairs and paired escalators rise in a straight line along the tracks, with level landings between flights. A glass lift beside the lower landing opens on the island platform. This is animated scenery viewed from the car. Use the station marker for travel. The airport line now follows the public side of the perimeter, avoiding the ridge south of the terminal. The route height follows local road and motorway clearance with a maximum grade of 2.8% and level platforms.
 
 Glassport uses metre-scaled rolled asphalt and staggered concrete paving. Intersections, Civic Square, driveways and adjoining sidewalks use the same terrain mesh, including their kerb transitions. Scanned brick and concrete, cut-stone kerbs, chipped paint, roof coverings, timber, and weathered glass have their own surface detail. The texture streamer prioritizes the highest mips for nearby surfaces. [Scan credits](game-assets/assets/glassport/CREDITS.md)
 

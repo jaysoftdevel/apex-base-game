@@ -144,6 +144,54 @@ inline constexpr float buildingExitScale=1.13f;
 inline constexpr float cityNearRange=640.f;
 inline constexpr float fineLayerExitScale=1.09f;
 
+// A tower still fills a sizeable part of the screen at the ordinary
+// handoff distance. Move its switch out by up to 20%, without expanding
+// every low-rise tile or changing the camera's drawing distance.
+inline constexpr float buildingDetailReach(float base,float halfHeight) {
+    return base+std::min(base*.20f,std::max(0.f,halfHeight-12.f)*1.5f);
+}
+
+// Only preparation gets expanded bounds. A road crest can pitch the
+// camera above a building, even with a wide horizontal texture guard.
+inline rf::VisibilityBounds buildingGuardBounds(rf::VisibilityBounds bounds,float speed) {
+    const float sweep=std::clamp(speed*.30f,0.f,30.f);
+    bounds.halfExtent+=V3{sweep,16.f+sweep,sweep};
+    return bounds;
+}
+
+// A momentary loss of the frustum or a quick reversal must not cancel a
+// nearly complete group. Expire the hold on leaving the hysteresis band.
+inline bool wantsBuildingDetail(BuildingLod& tile,float distanceSquared,float reach,bool ahead,
+                                float turnHold,float dt) {
+    const float exit=reach*buildingExitScale;
+    if (distanceSquared>=exit*exit) {
+        tile.detailHoldSeconds=0.f;
+        return false;
+    }
+    const bool retained=tile.detailed || tile.detailHoldSeconds>0.f;
+    if ((ahead || distanceSquared<95.f*95.f) && (retained || distanceSquared<reach*reach)) {
+        tile.detailHoldSeconds=.65f;
+        return true;
+    }
+    tile.detailHoldSeconds=std::max(tile.detailed?turnHold:0.f,tile.detailHoldSeconds-dt);
+    return tile.detailHoldSeconds>0.f;
+}
+
+// Request every part, including parts already resident so the renderer
+// keeps them through submission. Publish the choice only after the group
+// has been checked. Draws and occluders must choose the same silhouette.
+template<class Request>
+inline void resolveBuildingDetail(BuildingLod& tile,bool wanted,Request&& request) {
+    bool ready=wanted;
+    if (wanted) for (auto mesh:tile.streamedMeshes)
+        if (!request(mesh)) ready=false;
+    tile.detailed=ready;
+}
+
+inline bool selectedBuildingLayer(const BuildingLod* tile,bool skyline) {
+    return !tile || tile->detailed!=skyline;
+}
+
 // At the switch, a 15 cm lamp column spans about 0.15 pixels. Use the
 // output resolution so dynamic render-scale changes cannot toggle props.
 // Navigation signs, lamp sprites and light sources use independent paths.
@@ -177,8 +225,8 @@ inline bool distantCityBatch(const WorldArt& world,const StaticBatch& batch) {
         const V3 offset=tile.center-batch.center;
         const float x=std::max(0.f,std::abs(offset.x)+tile.halfExtent.x-batch.halfExtent.x);
         const float z=std::max(0.f,std::abs(offset.z)+tile.halfExtent.z-batch.halfExtent.z);
-        constexpr float margin=cityNearRange-richBuildingRanges.back()*buildingExitScale;
-        static_assert(margin>0.f);
+        const float margin=cityNearRange-buildingDetailReach(richBuildingRanges.back(),tile.halfExtent.y)*buildingExitScale;
+        static_assert(cityNearRange>richBuildingRanges.back()*1.20f*buildingExitScale);
         if (x*x+z*z<margin*margin) return false;
     }
     return true;

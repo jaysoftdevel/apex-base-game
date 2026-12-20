@@ -19,6 +19,9 @@
 #include "scene/window_light.hpp"
 #include "scenery/skyline_windows.hpp"
 #include "scene/city_detail.hpp"
+#include "city_lod_tests.hpp"
+#include "scene/metro_lift.hpp"
+#include "rain_cover.hpp"
 #include "scene/city_preparation.hpp"
 #include "scene/city_shadows.hpp"
 #include "scene/street_lighting.hpp"
@@ -5564,6 +5567,32 @@ void metroNetwork() {
             airport::vehicleAccess(station.approach,false) &&
             metro.reserves(station.entrance) && metro.reserves(station.center),
             "A metro station is outside its district or has no public entrance");
+        const auto& access=station.access;
+        const float height=access.top.y-access.foot.y;
+        require(height>0.f && height<12.f && access.flights>0u &&
+            std::abs(rf::dot(access.axis,station.forward))>.9999f &&
+            std::abs(access.top.y-station.center.y-1.006f)<.012f &&
+            std::abs(height-float(access.flights)*access.rise)<.01f &&
+            std::abs(rf::dot(access.top-access.foot,access.axis)-access.length())<.005f &&
+            access.run>=1.85f*access.rise && access.rise<3.17f,
+            "Metro transfer must climb directly along the platform at a walkable slope");
+        require(rf::length(access.lift-access.foot+access.axis*4.f)<.01f &&
+            std::abs(rf::dot(access.top-station.center,access.axis))<Railway::platformHalfLength-3.98f,
+            "A station lift or stair falls beyond the island");
+        for (float j=-RailAccess::rear;j<=access.length();j+=.5f) {
+            const auto p=access.foot+access.axis*j;
+            require(city.roadClearance(p)>RailAccess::halfWidth+.38f && metro.reserves(p),
+                "A train station blocks a road or lost its public access reservation");
+        }
+        bool lower=false,upper=false;
+        for (int tick=-10;tick<820;++tick) {
+            const auto lift=scene_detail::liftPose(tick*.05,height,i);
+            require(lift.height>=0.f && lift.height<=height && (!lift.streetDoor || lift.height==0.f) &&
+                (!lift.platformDoor || lift.height==height),"Metro lift opened doors away from its landing");
+            lower|=lift.streetDoor>.99f;
+            upper|=lift.platformDoor>.99f;
+        }
+        require(lower && upper,"Metro lift does not reach both levels");
         // The entrance was often a concrete step standing in grass. Check
         // the tire contact on both sides of the new paved approach.
         auto direction=station.approach-station.entrance;
@@ -5831,6 +5860,8 @@ int main() {
             for (int i=0;i<5;++i) warm.step(1,0,false,false,0);
             require(warm.step(1,0,false,false,0)==Warm::State::Stalled,"Unresolvable loading must terminate");
         }
+        relay::testCityLod();
+        relay::testRainCover();
         suburbanYardsAndTrafficLights();
         temporalScaleUnderLoad();
         sceneryVisibility();

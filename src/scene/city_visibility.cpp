@@ -275,7 +275,7 @@ void traceRoadAhead(std::span<V3> output,V3 car,V3 heading,float reach,const Nav
     output.front()=car;
     const auto sample=[&](auto&& pointAt) {
         for (std::size_t i=1;i<output.size();++i)
-            output[i]=pointAt(reach*float(i)/float(output.size()-1u));
+            output[i]=pointAt(forecastStation(reach,float(i)/float(output.size()-1u)));
     };
     if (navigation && navigation->target() && navigation->remaining()>2.f) {
         const auto points=navigation->plannedPath();
@@ -511,10 +511,16 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
     }
     const float speed=forecast.momentum.update(measured,dt,continuous);
     if (!city_ || speed<=0.f) {
+        // Once stopped, discard the moving prediction but keep the legal
+        // exits warm. Parked frames reuse the same tile intersections.
+        if (!city_) forecast.junctions={};
+        else if (forecast.speed>0.f || !forecast.junctions.current(car)) {
+            forecast.junctions.reset(cityLayout(),car,{});
+            forecast.buildingArrival.clear();
+        }
         forecast.speed=0.f;
         forecast.delay=0.f;
         forecast.meshCount=forecast.surfaceCount=0;
-        forecast.buildingArrival.clear();
         return;
     }
     forecast.delay-=std::clamp(dt,0.f,.10f);
@@ -531,6 +537,7 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
         const float reach=extended?std::clamp(460.f+speed*15.f,1400.f,2150.f):
             std::clamp(speed*12.f+320.f,1000.f,1600.f);
         traceRoadAhead(forecast.points,car,heading,reach,navigation);
+        forecast.junctions.reset(cityLayout(),car,forecast.points);
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
         const auto path=forecastSegments(forecast.points,segments);
         const float corridor=extended?std::clamp(48.f+speed*.32f,48.f,84.f):
@@ -748,19 +755,20 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             std::clamp(48.f+speed*3.25f,48.f,271.f);
         const float preparationLead=extended?std::clamp(184.f+speed*10.4f,184.f,1100.f):
             std::clamp(128.f+speed*7.6f,128.f,630.f);
-        const float prepareDistance=std::min(buildingLimit,std::max(extended?1720.f:1000.f,detailDistance+lead));
+        const float prepareDistance=std::min(buildingLimit,std::max(extended?1720.f:1000.f,detailDistance*1.20f+lead));
         const float routeCorridor=extended?std::clamp(detailDistance*.58f,82.f,190.f):
             std::clamp(detailDistance*.45f,64.f,140.f);
         cityStreamingStats_.cpuLeadMetres=preparationLead;
         cityStreamingStats_.uploadLeadMetres=uploadLead;
         constexpr float unreachable=std::numeric_limits<float>::max();
         auto& arrivalByTile=roadReadAhead_.buildingArrival;
-        const bool updateArrivals=speed>0.f && !outdoor->preloadView &&
+        const bool predictBuildings=(speed>0.f || roadReadAhead_.junctions.count) && !outdoor->preloadView;
+        const bool updateArrivals=predictBuildings &&
             (arrivalByTile.size()!=world.buildingLods.size() || roadReadAhead_.buildingCorridor!=routeCorridor);
         std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
-        const auto route=updateArrivals || (maximum && speed>0.f && !outdoor->preloadView)?
+        const auto route=speed>0.f && (updateArrivals || (maximum && !outdoor->preloadView))?
             forecastSegments(roadReadAhead_.points,segments):std::span<const ForecastSegment>{};
-        const ForecastBounds envelope(updateArrivals?std::span<const V3>(roadReadAhead_.points):
+        const ForecastBounds envelope(updateArrivals && !route.empty()?std::span<const V3>(roadReadAhead_.points):
             std::span<const V3>{},routeCorridor);
         std::size_t firstArrival=world.buildingLods.size();
         if (updateArrivals) {
@@ -777,8 +785,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         struct ApproachingTile { const BuildingLod* tile; float uploadDistance,prepareDistance,rank; };
         std::array<ApproachingTile,72> approachingMaterials{};
         std::array<ApproachingTile,72> approachingMeshes{};
+        std::array<ApproachingTile,72> residentGroups{};
         const auto tileLimit=extended?approachingMaterials.size():sweeping?48u:32u;
-        unsigned materialCount=0,meshCount=0;
+        unsigned materialCount=0,meshCount=0,residentCount=0;
         const auto queueTile=[tileLimit](auto& queue,unsigned& count,ApproachingTile candidate) {
             const auto where=std::upper_bound(queue.begin(),queue.begin()+count,candidate.rank,
                 [](float value,const ApproachingTile& item) { return value<item.rank; });
@@ -792,12 +801,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         prep.tiles.resize(world.buildingLods.size());
         const auto classifyTile=[&](std::size_t n) {
             auto& tile=world.buildingLods[n];
-            if (n>=firstArrival)
-                arrivalByTile[n]=envelope.overlaps(tile.center,tile.halfExtent)?
+            if (n>=firstArrival) {
+                const float primary=!route.empty() && envelope.overlaps(tile.center,tile.halfExtent)?
                     forecastArrival(route,tile.center,tile.halfExtent,routeCorridor,0.f).value_or(unreachable):unreachable;
+                arrivalByTile[n]=std::min(primary,roadReadAhead_.junctions.arrival(tile.center,tile.halfExtent));
+            }
             const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
             const float distanceSquared=bounds.distanceSquared(eye);
-            const float reach=detailDistance*(tile.detailed?buildingExitScale:1.f);
             if (distanceSquared>=prepareDistance*prepareDistance) {
                 tile.detailed=false;
                 tile.detailHoldSeconds=0.f;
@@ -805,21 +815,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 return;
             }
             const bool ahead=view.frustum.intersects(bounds);
-            const bool inGuard=ahead || (cityStreamGuard_ && cityStreamGuard_->intersects(bounds));
+            const bool inGuard=ahead || (cityStreamGuard_ &&
+                cityStreamGuard_->intersects(buildingGuardBounds(bounds,speed)));
             const float carDistanceSquared=buildingStreetDistanceSquared(reflectionAnchor,bounds);
             const bool aroundCar=carDistanceSquared<neighborhood*neighborhood;
-            const bool wantsGeometry=distanceSquared<reach*reach &&
-                (distanceSquared<95.f*95.f || ahead);
-            // Hold an already detailed tile through a brief look away. Only
-            // resident geometry within range is retained, and normal camera
-            // culling still decides whether it needs any draw this frame.
-            const auto& turn=roadReadAhead_.corner;
-            const float reserve=aroundCar && tile.detailed?turn.remaining:0.f;
-            tile.detailHoldSeconds=std::max(reserve,wantsGeometry?.65f:
-                std::max(0.f,tile.detailHoldSeconds-outdoor->deltaSeconds));
-            const bool requestGeometry=wantsGeometry ||
-                (tile.detailed && distanceSquared<reach*reach && tile.detailHoldSeconds>0.f);
-            tile.detailed=requestGeometry;
+            const float reach=buildingDetailReach(detailDistance,tile.halfExtent.y);
+            const bool wantsGeometry=wantsBuildingDetail(tile,distanceSquared,reach,ahead,
+                aroundCar?roadReadAhead_.corner.remaining:0.f,outdoor->deltaSeconds);
             prep.tiles[n]={distanceSquared,carDistanceSquared,ahead,inGuard,wantsGeometry};
         };
         cityStreamingStats_.tileWorkers=pool.parallelFor(prep.tiles.size(),768,[&](std::size_t first,std::size_t end) {
@@ -829,32 +831,26 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const auto [distanceSquared,carDistanceSquared,ahead,inGuard,wantsGeometry]=prep.tiles[n];
             if (distanceSquared>=prepareDistance*prepareDistance) continue;
             auto& tile=world.buildingLods[n];
-            const bool requestGeometry=tile.detailed;
             const bool aroundCar=carDistanceSquared<neighborhood*neighborhood;
             const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
-            if (requestGeometry) {
-                // Every finish has resident color and window emission. Swap in
-                // the detailed geometry as soon as its meshes are ready and
-                // refine the facade textures independently.
-                const float distance=std::sqrt(distanceSquared);
-                // A waiting façade means the entire visible tile still uses
-                // its proxy. Prioritize a close tile over optional scenery.
-                const float rank=std::max(0.f,distance-(wantsGeometry?44.f:0.f));
-                for (const auto mesh:tile.streamedMeshes) {
-                    if (!renderer_.requestMesh(mesh,rank)) tile.detailed=false;
-                }
+            const float distance=std::sqrt(distanceSquared);
+            const float rankBias=ahead || distance<95.f?44.f:0.f;
+            resolveBuildingDetail(tile,wantsGeometry,[&](auto mesh) {
+                return renderer_.requestMesh(mesh,std::max(0.f,distance-rankBias));
+            });
+            if (wantsGeometry) {
                 if (tile.detailed) ++cityStreamingStats_.buildingTilesDetailed;
                 else ++cityStreamingStats_.buildingTilesWaiting;
             }
             if (outdoor->preloadView) continue;
-            const float arrival=speed>0.f?arrivalByTile[n]:unreachable;
+            const float arrival=predictBuildings?arrivalByTile[n]:unreachable;
             const bool alongRoute=arrival<unreachable;
             if (!inGuard && !alongRoute && !aroundCar) continue;
-            const float distance=std::sqrt(distanceSquared);
+            const float reach=buildingDetailReach(detailDistance,tile.halfExtent.y);
             // A navigation turn can bring an off-axis tile into view before
             // the nearest tile down a straight sightline will need detail.
-            const float untilDetail=std::max(0.f,distance-detailDistance);
-            const float routeLead=alongRoute?std::max(0.f,arrival-.75f*detailDistance):1.e6f;
+            const float untilDetail=std::max(0.f,distance-reach);
+            const float routeLead=alongRoute?std::max(0.f,arrival-.75f*reach):1.e6f;
             const float aroundRank=aroundCar?28.f+.24f*std::sqrt(carDistanceSquared):1.e6f;
             const float rank=std::min({inGuard?untilDetail+(ahead?0.f:53.f):1.e6f,routeLead,aroundRank})+
                 .09f*distance;
@@ -880,16 +876,19 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const bool texturesAhead=candidate && prefetchFacades &&
                 (needsMip(tile.colorTextures,desiredEdge) ||
                  (outdoor->fixtures>.01f && needsMip(tile.emissionTextures,emissionMip(cpuTextureDistance,desiredEdge))) ||
-                 (options_.materialDetail>=2u && cpuTextureDistance<detailDistance &&
+                 (options_.materialDetail>=2u && cpuTextureDistance<reach &&
                   needsMip(tile.surfaceTextures,facadeSurfaceEdge(cpuTextureDistance,desiredEdge,screenScale))));
             if (texturesAhead) queueTile(approachingMaterials,materialCount,
                 {&tile,textureDistance(uploadDistance,uploadLead),cpuTextureDistance,rank});
-            // Resident groups and textures have independent queues. A tile
-            // outside the render range can already have every mesh it needs.
-            if (!requestGeometry && uploadDistance<detailDistance+lead*.55f && !tile.streamedMeshes.empty() &&
-                ((alongRoute && uploadDistance<detailDistance) ||
-                 std::ranges::any_of(tile.streamedMeshes,[&](auto mesh) { return !renderer_.meshResident(mesh); })))
-                queueTile(approachingMeshes,meshCount,{&tile,uploadDistance,cpuDistance,rank});
+            // Resident groups should not crowd out pending uploads. Keep
+            // imminent off-axis groups warm even when no GPS route is set.
+            if (!wantsGeometry && uploadDistance<reach+lead*.55f && !tile.streamedMeshes.empty()) {
+                const ApproachingTile entry{&tile,uploadDistance,cpuDistance,rank};
+                if (std::ranges::any_of(tile.streamedMeshes,[&](auto mesh) { return !renderer_.meshResident(mesh); }))
+                    queueTile(approachingMeshes,meshCount,entry);
+                else if (uploadDistance<reach)
+                    queueTile(residentGroups,residentCount,entry);
+            }
         }
         const unsigned lookAheadMeshBudget=sweeping?(extended?72u:44u):
             extended?std::clamp(28u+unsigned(speed*.55f),28u,72u):
@@ -897,27 +896,33 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         unsigned missingMeshes=0;
         std::size_t keepBytes=(extended?24u:6u)*1024u*1024u;
         unsigned keepCount=extended?64u:24u;
+        const auto retain=[&](gfx::MeshId mesh,float rank) {
+            if (!keepCount) return;
+            const auto bytes=renderer_.meshFootprint(mesh).readyBytes;
+            if (bytes && bytes<=keepBytes) {
+                renderer_.requestMesh(mesh,30.f+rank);
+                keepBytes-=bytes;
+                --keepCount;
+                ++cityStreamingStats_.routeBuildingMeshesRetained;
+            }
+        };
         for (const auto& item:std::span(approachingMeshes).first(meshCount)) {
             if (missingMeshes>=lookAheadMeshBudget) break;
+            const float reach=buildingDetailReach(detailDistance,item.tile->halfExtent.y);
             for (const auto mesh:item.tile->streamedMeshes) {
-                if (missingMeshes>=lookAheadMeshBudget) break;
                 if (renderer_.meshResident(mesh)) {
-                    // Protect partially uploaded tiles through a turn. Never
-                    // let speculative retention consume the full mesh pool.
-                    if (keepCount && item.uploadDistance<detailDistance) {
-                        const auto bytes=renderer_.meshFootprint(mesh).readyBytes;
-                        if (bytes && bytes<=keepBytes) {
-                            renderer_.requestMesh(mesh,30.f+item.rank);
-                            keepBytes-=bytes;
-                            --keepCount;
-                            ++cityStreamingStats_.routeBuildingMeshesRetained;
-                        }
-                    }
-                    continue;
+                    // Protect partially uploaded tiles through a turn, including
+                    // the resident parts after the last requested missing mesh.
+                    if (item.uploadDistance<reach) retain(mesh,item.rank);
+                } else if (missingMeshes<lookAheadMeshBudget) {
+                    renderer_.requestMesh(mesh,30.f+item.rank);
+                    ++missingMeshes;
                 }
-                renderer_.requestMesh(mesh,30.f+item.rank);
-                ++missingMeshes;
             }
+        }
+        for (const auto& item:std::span(residentGroups).first(residentCount)) {
+            if (!keepCount || !keepBytes) break;
+            for (const auto mesh:item.tile->streamedMeshes) retain(mesh,item.rank);
         }
         // Give continuous color and window lighting their own request slots.
         // Finest mips and normal maps can prepare on the CPU in parallel.
@@ -1175,7 +1180,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const auto& face=world.opaqueFacades[index];
         // A detailed wall is not an occluder while its simpler skyline shell
         // is on screen. The two representations can have different outlines.
-        if (face.buildingLod==~0u || world.buildingLods[face.buildingLod].detailed!=face.skyline)
+        if (face.buildingLod==~0u || selectedBuildingLayer(&world.buildingLods[face.buildingLod],face.skyline))
             occlusion.add(face,eye,limit,bounds.center,rf::length(bounds.halfExtent));
     });
     const uint64_t drawId=outdoor?200000u:700000u;
@@ -1301,7 +1306,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         auto& batch=world.batches[i];
         const bool skyline=batch.layer==SceneryLayer::Skyline;
         const auto* tile=outdoor && batch.buildingLod!=~0u?&world.buildingLods[batch.buildingLod]:nullptr;
-        if (tile && skyline==tile->detailed) return;
+        if (!selectedBuildingLayer(tile,skyline)) return;
         if (!displaced && broken(batch.roadsideSign)) return;
         bool furniture=outdoor && !displaced && smallStreetPart(world,batch);
         if (outdoor && batch.roadsideSign!=~0u) {

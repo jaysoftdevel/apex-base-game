@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scene/city_detail.hpp"
+#include "scene/junction_forecast.hpp"
 #include "scene/city_preparation.hpp"
 
 #include "race.hpp"
@@ -192,7 +193,7 @@ private:
         V3 position{}, direction{};
     } cityTextureScan_;
     struct RoadReadAhead {
-        static constexpr std::size_t sampleCount=33;
+        static constexpr std::size_t sampleCount=49;
         struct MeshRequest { unsigned batch; float arrival,rank; };
         std::array<V3,sampleCount> points{};
         std::array<MeshRequest,112> meshes{};
@@ -203,6 +204,7 @@ private:
         V3 heading{};
         scene_detail::RouteMomentum momentum{};
         scene_detail::CornerRetention corner{};
+        scene_detail::JunctionForecast junctions{};
         float speed{}, delay{},buildingCorridor{};
         uint64_t routeRevision{};
         unsigned meshCount{}, surfaceCount{};
