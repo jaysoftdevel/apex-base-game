@@ -836,6 +836,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
             for (unsigned wheel=0;wheel<vehicle.wheels.size();++wheel)
                 vehicle.wheels[wheel].omega=speed/vehicle.spec().radius(wheel<2);
             vehicle.restoreMotion(world,motion);
+            vehicle.settleWheelContacts(terrain);
             planTime_=0.f;
         }
     }

@@ -82,6 +82,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
                 const V3 right=rf::cross(forward,up);
                 auto& car=actor.racers.front().vehicle;
                 car.place(actor.world(),base,forward);
+                car.settleWheelContacts(actor.terrain());
                 car.state.velocity=forward*18.f;car.speed=18.f;car.rpm=car.spec().redline*.58f;car.gear=3;
                 for (unsigned i=0;i<car.wheels.size();++i)
                     car.wheels[i].angle=station/car.spec().radius(i<2);

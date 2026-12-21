@@ -135,6 +135,74 @@ inline constexpr int facadeSurfaceEdge(float metres,int colorEdge,float screenSc
 static_assert(buildingTextureEdge(20.f,4096,1.f)==4096 && buildingTextureEdge(190.f,4096,1.f)==512);
 static_assert(buildingTextureEdge(1000.f,4096,1.42f)==128 && windowTextureEdge(340.f,1024,1.f)==128);
 
+struct ForecastSegment {
+    V3 origin, direction;
+    float start, length;
+};
+
+// A wide forecast corridor is useful for missing geometry but is a poor
+// estimate of texture footprint. A tower 130 m beside the car is still
+// 130 m away when we draw level with it. Measure the closest approach to
+// a tile separately for each horizon and leave room for a camera orbit.
+inline float routeTextureDistance(std::span<const ForecastSegment> path,const rf::VisibilityBounds& tile,
+                           float current,float horizon,float margin) {
+    float closest=current;
+    for (const auto& segment:path) {
+        const float reach=std::min(segment.length,horizon-segment.start);
+        if (reach<=0.f || closest<=margin) break;
+        const auto d=segment.direction;
+        const auto offset=tile.center-segment.origin-d*(reach*.5f);
+        const float x=std::abs(d.x),z=std::abs(d.z);
+        const auto half=tile.halfExtent;
+        // Project both footprints onto X, Z, the segment and its normal.
+        // The largest separating gap underestimates corner distances, so
+        // bends can request a finer level early but never a coarser one.
+        const float gap=std::max({std::abs(offset.x)-half.x-x*reach*.5f,
+            std::abs(offset.z)-half.z-z*reach*.5f,
+            std::abs(offset.x*d.x+offset.z*d.z)-half.x*x-half.z*z-reach*.5f,
+            std::abs(offset.x*d.z-offset.z*d.x)-half.x*z-half.z*x});
+        closest=std::min(closest,gap);
+    }
+    return std::max(0.f,closest-margin);
+}
+
+// A legal turn can take us off the current spline. Keep these alternate
+// sight lines at preview resolution until the driver actually commits.
+// The branch lead includes the junction cost and ignores roads on other decks.
+inline float approachTextureDistance(std::span<const ForecastSegment> path,
+        const rf::VisibilityBounds& tile,float current,float horizon,float margin,
+        float branchArrival,float scale) {
+    const float primary=routeTextureDistance(path,tile,current,horizon,margin);
+    const float alternate=std::max(150.f*scale,branchArrival-horizon);
+    return std::min(primary,alternate);
+}
+
+inline constexpr int skylineTextureEdge(float metres,int fullEdge,float scale,bool rich) {
+    const float d=metres/scale;
+    return std::min(fullEdge,rich && d<545.f?512:d<1040.f?256:128);
+}
+
+// A 256px room covers a single opening, not an entire wall. Use the same
+// size for colour and light to keep silhouettes aligned through mip changes.
+inline constexpr int interiorTextureEdge(float metres,int fullEdge,float scale) {
+    const float d=metres/scale;
+    return std::min(fullEdge,d<48.f?256:d<128.f?128:64);
+}
+
+inline constexpr unsigned scanVisits(unsigned budget,float speed,float dt) {
+    const float extra=std::clamp(dt*30.f-1.f,0.f,1.f)*std::clamp(speed/50.f,0.f,1.f);
+    return budget+unsigned(float(budget)*extra+.5f);
+}
+static_assert(scanVisits(96,100.f,1.f/15.f)==192 && scanVisits(96,100.f,1.f/30.f)==96 &&
+              scanVisits(96,0.f,.1f)==96 && scanVisits(96,100.f,.1f)==192);
+
+enum class ScanChange { Continue, Reorient, Restart };
+inline ScanChange textureScanChange(bool differentWorld,V3 delta,float facing) {
+    if (differentWorld || rf::dot(delta,delta)>320.f*320.f) return ScanChange::Restart;
+    if (facing<.34f) return ScanChange::Reorient;
+    return ScanChange::Continue;
+}
+
 inline constexpr float architectureDetailRange(unsigned geometry) {
     return std::array{64.f,98.f,145.f,145.f}[std::min(geometry,3u)];
 }

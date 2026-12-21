@@ -223,8 +223,12 @@ list(TRANSFORM retired_assets PREPEND "$<TARGET_FILE_DIR:apex-relay>/assets/")
 set(relay_stage_facades)
 if(TARGET relay-facades)
     get_target_property(facade_mips relay-facades RELAY_COMPILED_OUTPUTS)
-    set(relay_stage_facades COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${facade_mips}
-        "$<TARGET_FILE_DIR:apex-relay>/assets/glassport/materials")
+    # Keep long lists of material paths out of cmd.exe and copy only the
+    # active catalog. file(COPY) preserves timestamps for incremental builds.
+    set(stage_script "${CMAKE_CURRENT_BINARY_DIR}/stage-facades-$<CONFIG>.cmake")
+    file(GENERATE OUTPUT "${stage_script}" CONTENT
+        "set(mips [==[${facade_mips}]==])\nfile(COPY \${mips} DESTINATION [==[$<TARGET_FILE_DIR:apex-relay>/assets/glassport/materials]==])\n")
+    set(relay_stage_facades COMMAND "${CMAKE_COMMAND}" -P "${stage_script}")
 endif()
 add_custom_target(relay-assets
     COMMAND "${CMAKE_COMMAND}" -E rm -f ${retired_assets}

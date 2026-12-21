@@ -1,5 +1,6 @@
 #include "game.hpp"
 #include "geometry.hpp"
+#include "northstar.hpp"
 #include "road_markings.hpp"
 #include "verify_junction_lighting.hpp"
 #include <set>
@@ -23,48 +24,51 @@ const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const W
     std::vector<std::array<unsigned,2>> guides(sections.size());
     std::vector<unsigned> entries(sections.size()),departures(sections.size());
     require(art.highwaySignLightOwners.size()==art.highwaySignLights.size(),"A motorway spotlight has no damage owner entry");
-    unsigned earlyGuides=0,confirmations=0,entranceGates=0;
+    unsigned earlyGuides=0,confirmations=0,entrancePanels=0;
     for (const auto& board:art.countdowns) {
         const auto& warning=board.plan;
         const auto& source=sections.at(warning.section);
         const auto at=source.at(warning.station);
         const float direction=Highway::travelSign(warning.side);
         const auto& exit=sections.at(warning.exitRamp);
-        const float distance=(departureOpening(exit)-warning.station)*direction;
-        if (warning.via==~0u)
-            require(std::abs((source.ring()?std::remainder(distance,source.length()):distance)-warning.metres)<.05f,
-                "Incorrect warning distance on the motorway");
+        require(exit.hasDeparture() && !source.entryRamp(),"A countdown points at or stands on an entrance");
+        const auto along=[&](float end) {
+            const float distance=(end-warning.station)*direction;
+            return source.ring() && distance<0.f?distance+source.length():distance;
+        };
+        float distance=along(departureOpening(exit));
+        if (warning.via!=~0u) {
+            const auto& link=sections.at(warning.via);
+            distance=(departureOpening(exit)-link.mergeDistance)*Highway::travelSign(link.mergeSide);
+            distance+=link.length()+(warning.section==warning.via?-warning.station:along(link.sourceMergeDistance));
+        }
+        require(std::abs(distance-warning.metres)<.05f,"Incorrect warning distance on the motorway");
         require(rf::dot(rf::cross(at.right,V3{0,1,0})*direction,board.normal)<-.99f &&
             (board.median?source.mainline() && rf::flatDistance(board.support,at.center)<.05f:
             highway.hasBarrier(warning.section,warning.station,warning.side)),
             "Unprotected countdown or reverse-facing motorway sign");
-        guides[warning.exitRamp][0]|=warning.metres==1000u?4u:warning.metres==500u?2u:warning.metres==200u?1u:0u;
-        earlyGuides+=warning.metres>200u;
+        const auto nearMark=[&](int mark) {
+            return std::abs(int(warning.metres)-mark)<=(warning.via==~0u?0:60);
+        };
+        guides[warning.exitRamp][0]|=nearMark(1000)?4u:nearMark(500)?2u:nearMark(200)?1u:0u;
+        earlyGuides+=!nearMark(200);
     }
     require(art.distanceBoards.size()>=6u,"Missing route distance boards");
-    const HighwayGuideSign* firstGate=nullptr;
+    const HighwayGuideSign* firstEntry=nullptr;
     for (const auto& sign:art.highwayGuideSigns) {
         require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
         const auto& ramp=sections[sign.exitRamp];
-        if (sign.kind==HighwayGuideKind::Entrance || sign.kind==HighwayGuideKind::EntranceGate) {
-            const bool gate=sign.kind==HighwayGuideKind::EntranceGate;
-            const auto at=ramp.at(sign.station);
-            const float anchor=rf::dot(sign.rightSupport-at.center,at.right);
-            const float ledge=ramp.edge(at,-1.f)-Highway::barrierCenterOffset;
-            require(!ramp.mainline() && ramp.entrance && !ramp.connector() && sign.station<=(gate?57.f:20.f) &&
-                std::abs(anchor-ledge)<.04f && highway.hasBarrier(sign.exitRamp,sign.station,-1.f) &&
-                rf::dot(rf::cross(at.right,V3{0,1,0}),sign.normal)<-.99f,
-                "A motorway entrance marker misses its barrier or faces away from the ramp");
-            if (gate) {
-                require(sign.clearance>=5.60f && highway.hasBarrier(sign.exitRamp,sign.station,1.f),
-                    "A motorway entrance gate lacks clearance or an opposing shoulder");
-                if (!firstGate) firstGate=&sign;
-                ++entranceGates;
-            }
+        if (sign.kind==HighwayGuideKind::Entrance) {
+            const auto planned=motorwayEntryBoard(highway,sign.exitRamp,sign.station);
+            require(planned && rf::distance(planned->support,sign.rightSupport)<.02f &&
+                rf::dot(planned->normal,sign.normal)>.99f && sign.clearance>2.f && sign.clearance<2.5f,
+                "A motorway entrance panel is off its ramp verge or faces away from the ramp");
+            if (!firstEntry) firstEntry=&sign;
+            ++entrancePanels;
             ++entries[sign.exitRamp];
             continue;
         }
-        require(!ramp.mainline() && (!ramp.entrance || ramp.connector()) && ramp.interchange>0u,
+        require(ramp.hasDeparture() && ramp.interchange>0u,
             "A motorway guide lacks a numbered departure");
         if (sign.kind==HighwayGuideKind::Confirmation) {
             const float travel=ramp.connector()?1.f:-1.f;
@@ -99,9 +103,10 @@ const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const W
             "A motorway exit sign faces the wrong traffic or obstructs its right shoulder");
         if (sign.kind==HighwayGuideKind::Departure) {
             const float minimum=host==0u?30.f:24.f;
-            require(sign.clearance>=5.60f && advance+.01f>=minimum && advance<=160.f &&
+            require(!atMotorwayEntry(highway,host,sign.station,side) &&
+                sign.clearance>=5.60f && advance+.01f>=minimum && advance<=160.f &&
                 highway.hasBarrier(host,sign.station,-side),
-                "A motorway overhead sign lacks lane clearance or an opposing shoulder");
+                "A departure gantry intrudes on an entrance, a driving lane or an unprotected shoulder");
             ++guides[sign.exitRamp][1];
         }
     }
@@ -109,7 +114,8 @@ const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const W
         const auto& road=sections[index];
         if (road.mainline()) continue;
         if (road.entrance && !road.connector()) {
-            require(entries[index]==1u,"A surface entrance is missing its start sign");
+            require(entries[index]==1u && !guides[index][0] && !guides[index][1] && !departures[index],
+                "A surface entrance needs one verge panel and no exit signs");
             continue;
         }
         if (guides[index][0]==7u && guides[index][1]==1u && departures[index]==1u) continue;
@@ -117,13 +123,13 @@ const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const W
             std::string(sections[index].name));
     }
     require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");
-    require(entranceGates==std::ranges::count_if(sections,[](const auto& road) {
-        return !road.mainline() && road.entrance && !road.connector();
-    }),"Motorway entrances lack illuminated gates");
+    require(entrancePanels==std::ranges::count_if(sections,[](const auto& road) {
+        return road.entryRamp();
+    }),"Motorway entrances lack verge direction panels");
     std::cout<<art.highwayGuideSigns.size()+art.countdowns.size()<<" motorway guides, including "<<earlyGuides<<
-        " early warnings, "<<confirmations<<" numbered exit confirmations and "<<entranceGates<<" entrance gates\n";
-    require(firstGate!=nullptr,"Missing entrance gate");
-    return firstGate;
+        " early warnings, "<<confirmations<<" numbered exit confirmations and "<<entrancePanels<<" ramp-side direction panels\n";
+    require(firstEntry!=nullptr,"Missing ramp-side direction panel");
+    return firstEntry;
 }
 
 void Game::verifyAdvanceSigns(const CityLayout& city,const WorldArt& art) {
@@ -166,6 +172,186 @@ void Game::verifyAdvanceSigns(const CityLayout& city,const WorldArt& art) {
     require(signs.size()>=150u && interchanges>=12 && serviceGuides>=8u && upstreamGuides>=35u &&
         std::ranges::all_of(suburbanGuides,[](unsigned count) { return count>0u; }),
         "The advance guides miss important suburban, service or motorway approaches");
+}
+
+// Test the *placed* hardware against the same banked surface used by tyres.
+// Placement reservations alone cannot detect an omitted or mis-sized fixture.
+static void verifyMotorwayLights(const Highway& motorway,const WorldArt& world) {
+    if (!world.fixtureAudit.checked || world.fixtureAudit.conflicts)
+        throw std::runtime_error("Roadside fixture placement audit failed");
+    const auto check=[&](V3 center,float halfHeight,bool support,unsigned owner) {
+        const auto deck=motorway.contact(center,halfHeight);
+        if (!deck || center.y-halfHeight>=deck->height+Highway::streetClearance) return;
+        if (support) {
+            // Supports may stand on a barrier or median, but never inside
+            // a travel lane. Include widening auxiliary lanes at merges.
+            const auto& road=motorway.sections().at(deck->section);
+            const float across=std::abs(deck->offset);
+            if (road.mainline() && across<Highway::innerLaneEdge) return;
+            const float extra=road.at(deck->distance).auxiliary(deck->offset);
+            if (across>road.laneHalfWidth()+extra+Highway::auxiliaryBuffer(extra)) return;
+        }
+        throw std::runtime_error("Light fixture "+std::to_string(owner)+" obstructs motorway "+
+            std::to_string(deck->section)+" at "+std::to_string(deck->distance)+" m");
+    };
+    for (const auto& head:world.signalHeads)
+        check(head.position,head.horizontal?.23f:.52f,false,head.roadsideSign);
+    for (const auto& post:world.obstacles)
+        if (post.roadsideKind==RoadsideKind::TrafficLight || post.roadsideKind==RoadsideKind::StreetLight)
+            check(post.position,post.halfExtent.y,true,post.roadsideSign);
+    for (unsigned i=0;i<world.roadsideLightOwners.size();++i) {
+        const auto owner=world.roadsideLightOwners[i];
+        if (owner!=~0u) check(world.lights.at(i).position,0.f,false,owner);
+    }
+}
+
+static void verifyNorthstar(const CityLayout& city,const WorldArt& world) {
+    using northstar::Route;
+    constexpr auto origin=northstar::origin;
+    const auto fail=[](std::string_view route,V3 p,std::string_view problem) {
+        std::ostringstream error;
+        error<<"Northstar "<<route<<" at ("<<p.x<<", "<<p.z<<") "<<problem;
+        throw std::runtime_error(error.str());
+    };
+    // Test the actual collision boxes, including long walls whose centres can
+    // be well outside the lane. Project pitched boxes onto the driving plane.
+    struct Footprint {
+        V3 center,across,along;
+        float width,depth;
+        float reach(V3 axis) const {
+            return std::abs(rf::dot(axis,across))*width+std::abs(rf::dot(axis,along))*depth;
+        }
+        bool overlaps(const Footprint& other) const {
+            for (auto axis:{across,along,other.across,other.along})
+                if (std::abs(rf::dot(other.center-center,axis))>reach(axis)+other.reach(axis)) return false;
+            return true;
+        }
+        bool contains(V3 p) const {
+            return std::abs(rf::dot(p-center,across))<=width && std::abs(rf::dot(p-center,along))<=depth;
+        }
+    };
+    std::vector<Footprint> solids;
+    for (const auto& ob:world.obstacles) {
+        const auto h=ob.halfExtent;
+        if (!northstar::reserved(ob.position,65.f+h.x+h.y+h.z)) continue;
+        const float c=std::abs(std::cos(ob.pitch)),s=std::abs(std::sin(ob.pitch));
+        const float vertical=c*h.y+s*h.z;
+        if (ob.position.y+vertical<origin.y+.04f || ob.position.y-vertical>origin.y+2.6f) continue;
+        solids.push_back({ob.position,rf::rotate({1,0,0},ob.yaw),rf::rotate({0,0,1},ob.yaw),h.x,c*h.z+s*h.y});
+    }
+    // Catch scenery-only parcels too, including a rear wing with no separate
+    // collider. Do not rely on the same rejection logic as the parcel planner.
+    const auto plot=[&](V3 p,V3 right,V3 front,float w,float d) {
+        if (northstar::reserved(p,65.f+w+d)) solids.push_back({p,right,front,w,d});
+    };
+    for (const auto& b:world.mapBuildings) {
+        plot(b.center,b.right,b.front,b.halfWidth,b.halfDepth);
+        if (b.rearWing) plot(b.rearWing->center,b.right,b.front,b.rearWing->halfWidth,b.rearWing->halfDepth);
+    }
+    for (const auto& park:world.mapRecreation)
+        plot(park.center,park.right,park.front,park.halfWidth,park.halfDepth);
+
+    unsigned guards=0,contacts=0;
+    float metres=0.f;
+    const auto corridor=[&](std::string_view name,V3 a,V3 b,float half,bool oval) {
+        const float span=rf::flatDistance(a,b);
+        if (!(span>.001f)) fail(name,a,"has an invalid station");
+        const V3 forward=rf::normalized({b.x-a.x,0.f,b.z-a.z}),side=rf::cross(forward,{0,1,0});
+        const auto mid=(a+b)*.5f;
+        const Footprint lane{mid,side,forward,half-.1f,span*.5f};
+        for (const auto& box:solids) {
+            if (!lane.overlaps(box)) continue;
+            std::ostringstream problem;
+            problem<<"is obstructed by a "<<2.f*box.width<<" x "<<2.f*box.depth<<" m footprint at ("
+                <<box.center.x<<", "<<box.center.y<<", "<<box.center.z<<")";
+            fail(name,mid,problem.str());
+        }
+        if (oval) {
+            const auto rail=mid+side*22.f;
+            if (northstar::edge(rail,Route::Access)>8.f) {
+                if (std::ranges::none_of(solids,[&](const Footprint& box) { return box.contains(rail); }))
+                    fail(name,rail,"has a gap in its perimeter guard");
+                ++guards;
+            }
+        }
+        // Check the tyre footprint itself down the centre and on both driving
+        // lines, leaving rumble strips and the edges of merge tapers alone.
+        const int steps=int(std::ceil(span/1.5f));
+        for (int i=0;i<=steps;++i) {
+            const auto center=rf::mix(a,b,float(i)/steps);
+            for (float lateral:{0.f,half-.95f,.95f-half}) {
+                const auto p=center+side*lateral;
+                const auto hit=city.tirePatch(p,forward,.34f,.23f);
+                if (!(hit.material.surface==Surface::Asphalt &&
+                      hit.material.grip>=.99f*surfaceSpec(Surface::Asphalt).grip &&
+                      std::abs(hit.height-origin.y)<.07f && hit.normal.y>.99f))
+                    fail(name,p,"has a gap or step in the driveable asphalt");
+                ++contacts;
+            }
+        }
+        metres+=span;
+    };
+    constexpr std::array names{"oval","infield","pit lane","access"};
+    for (const auto route:northstar::routes) {
+        const auto& path=northstar::path(route);
+        const auto name=names[unsigned(route)];
+        if (path.size()<2u) fail(name,origin,"has no route");
+        const auto onOval=[](V3 p) {
+            return northstar::edge(p,Route::Oval)+northstar::halfWidth(Route::Oval)<.05f;
+        };
+        if (!onOval(path.back()) || (route!=Route::Access && !onOval(path.front())) ||
+            (route==Route::Oval && rf::distance(path.front(),path.back())>.01f))
+            fail(name,path.back(),"does not connect to the oval");
+        for (std::size_t i=1;i<path.size();++i)
+            corridor(name,path[i-1],path[i],northstar::halfWidth(route),route==Route::Oval);
+    }
+    const auto gate=northstar::path(Route::Access).front();
+    const auto road=std::ranges::find(city.streets(),northstar::gateName,&CityStreet::name);
+    if (road==city.streets().end() || road->access!=CityStreet::AirportAccess::Public ||
+        road->travelDirection() || rf::flatDistance(road->at(road->length),gate)>.05f ||
+        city.junctions().at(road->junctions.front()).streets.size()<2u)
+        fail("gate",gate,"lacks a two-way connection to the public network");
+    corridor("gate",road->start,gate,road->halfWidth,false);
+    if (guards<400u || metres<3500.f) fail("circuit",origin,"has incomplete perimeter or route coverage");
+    std::cout<<"Northstar verified "<<metres<<" m across the oval, infield, pit and gate, "
+        <<guards<<" guard sections and "<<contacts<<" tyre contacts\n";
+}
+
+void verifyJunctionFixtures(const CityLayout& city,const WorldArt& worldArt) {
+    const auto require=[](bool ok,const char* message) { if (!ok) throw std::runtime_error(message); };
+    verifyMotorwayLights(city.highway(),worldArt);
+    verifyNorthstar(city,worldArt);
+    std::cout<<verifyJunctionLighting(city,worldArt)<<" intersections verified for wet-night lighting"<<std::endl;
+    {
+        std::set<std::tuple<unsigned,unsigned,unsigned>> lanes;
+        for (const auto& head:worldArt.signalHeads) {
+            require(head.street<city.streets().size() && head.junction<city.junctions().size(),
+                "Signal head references a missing approach");
+            const auto& road=city.streets()[head.street];
+            const bool start=road.junctions[0]==head.junction;
+            const auto& marks=approachMarkings(city,head.street,start);
+            require((start || road.junctions[1]==head.junction) && marks.signalled &&
+                head.stage==marks.stage && head.stageCount==marks.stageCount &&
+                head.overnightFlash==marks.overnightFlash && head.lane<road.lanesPerDirection() &&
+                lanes.emplace(head.junction,head.street,head.lane).second,
+                "Repeated, misplaced or unsynchronised signal head");
+            const float distance=start?head.station:road.length-head.station;
+            require(head.station>0.f && head.station<marks.stop &&
+                std::abs(head.station-marks.signalStation)<8.01f &&
+                rf::flatDistance(head.position,road.at(distance,road.laneCenter(!start,head.lane)))<.22f,
+                "An overhead head is misaligned with its receiving lane");
+        }
+        for (unsigned j=0;j<city.junctions().size();++j) {
+            const auto& node=city.junctions()[j];
+            for (auto id:node.streets) {
+                const auto& road=city.streets()[id];
+                if (!approachMarkings(city,id,road.junctions[0]==j).signalled) continue;
+                for (unsigned lane=0;lane<road.lanesPerDirection();++lane)
+                    require(lanes.contains({j,id,lane}),"A controlled approach has a missing lane head");
+            }
+        }
+        std::cout<<lanes.size()<<" synchronised lane heads verified\n";
+    }
 }
 
 void Game::verifyCityUpdate(const std::filesystem::path& out) {
@@ -259,35 +445,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         <<" mesh bytes, "<<nearby.textures.readyBytes<<" / "<<nearby.textures.targetBytes<<" texture bytes"<<std::endl;
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
-    std::cout<<verifyJunctionLighting(city,worldArt)<<" intersections verified for wet-night lighting"<<std::endl;
-    {
-        std::set<std::tuple<unsigned,unsigned,unsigned>> lanes;
-        for (const auto& head:worldArt.signalHeads) {
-            require(head.street<city.streets().size() && head.junction<city.junctions().size(),
-                "Signal head references a missing approach");
-            const auto& road=city.streets()[head.street];
-            const bool start=road.junctions[0]==head.junction;
-            const auto& marks=approachMarkings(city,head.street,start);
-            require((start || road.junctions[1]==head.junction) && marks.signalled &&
-                head.stage==marks.stage && head.stageCount==marks.stageCount &&
-                head.overnightFlash==marks.overnightFlash && head.lane<road.lanesPerDirection() &&
-                lanes.emplace(head.junction,head.street,head.lane).second,
-                "Repeated, misplaced or unsynchronised signal head");
-            const float distance=start?marks.signalStation:road.length-marks.signalStation;
-            require(rf::flatDistance(head.position,road.at(distance,road.laneCenter(!start,head.lane)))<.22f,
-                "An overhead head is misaligned with its receiving lane");
-        }
-        for (unsigned j=0;j<city.junctions().size();++j) {
-            const auto& node=city.junctions()[j];
-            for (auto id:node.streets) {
-                const auto& road=city.streets()[id];
-                if (!approachMarkings(city,id,road.junctions[0]==j).signalled) continue;
-                for (unsigned lane=0;lane<road.lanesPerDirection();++lane)
-                    require(lanes.contains({j,id,lane}),"A controlled approach has a missing lane head");
-            }
-        }
-        std::cout<<lanes.size()<<" synchronised lane heads verified\n";
-    }
+    verifyJunctionFixtures(city,worldArt);
     require(worldArt.airportGuideSigns>=10u && worldArt.airportSpots.size()>=60u &&
         std::ranges::all_of(worldArt.airportSpots,[](const gfx::Light& spot) {
             return spot.type==gfx::LightType::Spot && !spot.castShadow && spot.stableDirectLighting &&
@@ -529,9 +687,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         std::cout<<facades<<" registered building facade materials, "<<countTextures(visibleFacadeTextures)
             <<" represented in startup batches, with "<<occupied<<" occupied and "<<unoccupied
             <<" dark room styles\n";
-        require(facades==60,"Glassport did not load all 60 facade material sets");
+        require(facades==120,"Glassport did not load all 120 facade material sets");
         require(!visibleFacadeTextures.empty(),"The starting district is missing building facade batches");
-        require(occupied==12 && unoccupied==12,
+        require(occupied==36 && unoccupied==36,
             "Glassport room interiors are missing occupied or dark windows");
     }
     auto weather=race_->weather();
@@ -541,16 +699,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     race_->setWeather(weather);
     {
         const auto& art=scene_.cityArt();
-        const auto* firstGate=verifyMotorwaySigns(city,art);
-        const auto& sections=city.highway().sections();
-        const auto& gateRamp=sections[firstGate->exitRamp];
-        const auto gateStation=gateRamp.at(firstGate->station);
-        const auto gatePosition=gateStation.center+V3{0,6.1f,0};
+        const auto* firstEntry=verifyMotorwaySigns(city,art);
+        const auto board=motorwayEntryBoard(city.highway(),firstEntry->exitRamp,firstEntry->station).value();
         const auto fixture=std::ranges::min(art.highwaySignLights,{},[&](const auto& light) {
-            return rf::distance(light.position,gatePosition);
+            return rf::distance(light.position,board.center);
         });
-        require(rf::distance(fixture.position,gatePosition)<3.5f,
-            "The entrance gate is missing its lighting fixtures");
+        require(rf::distance(fixture.position,board.center)<1.70f &&
+            rf::dot(rf::normalized(board.center-fixture.position),fixture.direction)>.99f,
+            "The ramp direction panel is missing its lighting fixture");
         struct SignLight final : gfx::SceneObserver {
             V3 position;
             bool lit{};
@@ -561,8 +717,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         } lights;
         lights.position=fixture.position;
         const auto forward=rf::normalized(V3{fixture.direction.x,0.f,fixture.direction.z});
-        const auto position=fixture.position-forward*22.f-V3{0,3.8f,0};
-        const auto target=fixture.position+fixture.direction*1.9f;
+        const auto position=board.support-forward*18.f-rf::cross(V3{0,1,0},board.normal)*3.75f+V3{0,1.65f,0};
+        const auto target=board.center;
         const gfx::Camera signView{position,rf::normalized(target-position),42.f,.075f,std::nullopt};
         renderer_.observe(&lights);
         const auto captureSign=[&](WeatherFrame conditions,std::string_view filename) {
@@ -800,8 +956,18 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         return camera;
     };
     scene_.cameraCut();
-    const auto base=renderBoostView();
+    const auto parkedCamera=renderBoostView();
     require(!renderer_.statistics().speedEffectsApplied,"Nitrous post-processing ran at rest");
+    // Keep the position fixed to compare identical scenery through the
+    // ordinary and boosted lenses at the same motorway velocity.
+    const auto savedVelocity=boostCar.state.velocity;
+    const auto savedSpeed=boostCar.speed;
+    const auto nose=rf::transformVector(boostCar.pose(1.f),{0,0,1});
+    boostCar.speed=64.f;
+    boostCar.state.velocity=rf::normalized(V3{nose.x,0.f,nose.z})*boostCar.speed;
+    scene_.cameraCut();
+    const auto base=renderBoostView();
+    require(base.fovDegrees<parkedCamera.fovDegrees-1.f,"Motorway speed did not narrow the chase lens");
     boostCar.overdrive=boostCar.nitrousFlow=1.f;
     const auto stock=renderBoostView();
     require(std::abs(stock.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
@@ -812,7 +978,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     boostCar.overdrive=1.f;
     renderBoostView();
     const auto powered=renderBoostView();
-    require(!renderer_.statistics().speedEffectsApplied,"Overdrive alone animated the nitrous streaks");
+    require(std::abs(powered.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
+        "Overdrive without injection altered the speed lens");
     renderer_.screenshot(out/"nitrous-before.ppm");
     boostCar.nitrousFlow=1.f;
     renderBoostView();
@@ -823,8 +990,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         return rf::dot(subject-shot.position,shot.direction)*std::tan(shot.fovDegrees*rf::pi/360.f);
     };
     const float framing=projectedScale(nitrous)/projectedScale(powered);
-    require(rf::distance(nitrous.position,subject)>rf::distance(powered.position,subject)+.35f &&
-        framing>1.12f && framing<1.70f,"Nitrous did not pull back while keeping the car in frame");
+    require(rf::distance(nitrous.position,subject)<rf::distance(powered.position,subject)+.05f &&
+        framing>.78f && framing<.97f,"Nitrous did not magnify the motorway scene in place");
     const auto& spec=boostCar.spec();
     const auto boostUp=rf::normalized(rf::cross(nitrous.direction,rf::cross(V3{0,1,0},nitrous.direction)));
     const auto rearCorner=rf::transformPoint(boostCar.pose(1.f),{0.f,-spec.ride+.035f,-spec.length*.49f-spec.massCenter()});
@@ -834,9 +1001,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     renderer_.screenshot(out/"nitrous-boost.ppm");
     boostCar.overdrive=boostCar.nitrousFlow=0.f;
     const auto easing=renderBoostView();
-    require(powered.fovDegrees>base.fovDegrees+3.f && nitrous.fovDegrees>powered.fovDegrees+4.f &&
-        nitrous.fovDegrees<base.fovDegrees+18.f && easing.fovDegrees>base.fovDegrees+1.f &&
-        easing.fovDegrees<nitrous.fovDegrees && renderer_.statistics().speedEffectsApplied,
+    require(nitrous.fovDegrees<powered.fovDegrees-2.f && nitrous.fovDegrees>base.fovDegrees-12.f &&
+        easing.fovDegrees<base.fovDegrees-.5f && easing.fovDegrees>nitrous.fovDegrees &&
+        renderer_.statistics().speedEffectsApplied,
         "Boost camera and post-processing do not ease in and out");
     scene_.race(*race_,effects_,CameraView::Chase,1.f,.10f,{},&base);
     renderer_.end();
@@ -846,8 +1013,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         const auto ordinary=renderBoostView(view);
         boostCar.nitrousFlow=1.f;
         const auto boosted=renderBoostView(view);
-        require(boosted.fovDegrees>ordinary.fovDegrees+3.f && renderer_.statistics().speedEffectsApplied,
-            "Nitrous did not widen the first-person view");
+        require(boosted.fovDegrees<ordinary.fovDegrees-.8f && renderer_.statistics().speedEffectsApplied,
+            "Nitrous did not tighten the first-person lens");
         boostCar.nitrousFlow=0.f;
     }
     scene_.cameraCut();
@@ -859,6 +1026,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         "The camera retained boost effects after removing the nitrous kit");
     boostCar.applyTune(activeTune_);
     boostCar.nitrousKg=savedNitrous;
+    boostCar.state.velocity=savedVelocity;
+    boostCar.speed=savedSpeed;
     scene_.cameraCut();
     unsigned mergeCaptures=0;
     for (const auto& ramp:city.highway().sections()) {

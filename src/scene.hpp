@@ -3,6 +3,7 @@
 #include "scene/city_detail.hpp"
 #include "scene/junction_forecast.hpp"
 #include "scene/city_preparation.hpp"
+#include "scene/steam_budget.hpp"
 
 #include "race.hpp"
 
@@ -169,6 +170,7 @@ private:
     float navigationProgress_{};
     unsigned navigationArrowCount_{};
     std::vector<gfx::ParticleSprite> sceneSprites_;
+    scene_detail::SteamBudget steamBudget_;
     struct WorldTextureDemand {
         int edge{};
         float distance{};
@@ -200,7 +202,8 @@ private:
         // Asphalt is normally resident. Keep its texture forecast independent
         // of the queue of missing terrain, props and architectural meshes.
         std::array<MeshRequest,24> roadSurfaces{};
-        std::vector<float> buildingArrival;
+        struct Arrival { float nearest{},branch{}; };
+        std::vector<Arrival> buildingArrival;
         V3 heading{};
         scene_detail::RouteMomentum momentum{};
         scene_detail::CornerRetention corner{};
@@ -210,8 +213,8 @@ private:
         unsigned meshCount{}, surfaceCount{};
     } roadReadAhead_;
     V3 cameraPosition_{},cameraTarget_{},cameraAnchor_{};
-    float focusDistance_{},cameraClearance_=1.f,followSpeed_{},followYaw_{},boostView_{};
-    float nitrousView_{},nitrousLag_{},nitrousPhase_{};
+    float focusDistance_{},cameraClearance_=1.f,followSpeed_{},followYaw_{};
+    float nitrousView_{},nitrousLag_{};
     scene_detail::WindshieldWeather windshieldWeather_;
     float garageYaw_{},garagePitch_{};
     struct PreviewFraming {

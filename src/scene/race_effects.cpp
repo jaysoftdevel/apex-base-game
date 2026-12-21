@@ -4,6 +4,7 @@
 #include "view_bounds.hpp"
 #include "draw_helpers.hpp"
 #include "vehicle_fitment.hpp"
+#include "wall_embers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -56,9 +57,10 @@ void RaceEffects::emit(unsigned count,V3 position,V3 velocity,gfx::ParticleStyle
         sprite.color=color;
         sprite.style=style;
         sprite.size=size*(.81f+r*.49f);
-        sprite.rotation=rain?0.f:r*rf::pi*2.f;
-        sprite.stretch=stretch;
-        sprite.softness=rain?.145f:spark?.2f:.66f;
+        sprite.rotation=rain || spark?0.f:r*rf::pi*2.f;
+        if (spark) sprite.size*=.54f;
+        sprite.stretch=spark?.010f/std::max(.004f,sprite.size):stretch;
+        sprite.softness=rain?.145f:spark?.015f:.66f;
         if (floor || spark || style==gfx::ParticleStyle::Smoke)
             sprite.flight=gfx::ParticleFlight{{},floor?V3{0,1,0}:V3{},0.f,gravity,drag,floor.value_or(0.f)};
         particles_.push_back({sprite,life*(.72f+.56f*rnd()),0,gravity,drag});
@@ -186,6 +188,8 @@ void RaceEffects::clearMarks() {
 }
 void RaceEffects::clear() {
     particles_.clear();
+    grind_={};
+    contactLumens_=0.f;
     sprays_={};
     trafficWakes_={};
     clearMarks();
@@ -205,6 +209,8 @@ void RaceEffects::configure(unsigned density,bool markings) {
     density=std::min(density,3u);
     if (density_!=density) {
         density_=density;
+        grind_={};
+        contactLumens_=0.f;
         particles_.clear();
         sprays_={};
         trafficWakes_={};
@@ -214,8 +220,14 @@ void RaceEffects::configure(unsigned density,bool markings) {
     dustTrails_=markings;
 }
 void RaceEffects::ageParticles(float dt) {
+    contactLumens_*=std::exp(-43.f*dt);
     for (auto& p:particles_) {
         p.time+=dt;
+        if (p.sprite.style==gfx::ParticleStyle::Spark && !p.sprite.flight) {
+            wall::integrate(p.sprite.position,p.sprite.velocity,dt,p.drag,p.emberFloor,p.time);
+            p.sprite.age=rf::clamp(p.time/p.lifetime);
+            continue;
+        }
         p.sprite.age=rf::clamp(p.time/p.lifetime);
         if (p.sprite.flight) {
             p.sprite.flight->time=p.time;
@@ -549,12 +561,100 @@ void RaceEffects::roadsideParticles(const RoadsideImpact& hit,std::optional<floa
         emit(2u+unsigned(8.f*strength),{hit.position.x,*floor+.09f,hit.position.z},drift*.32f+V3{0,.38f,0},
             gfx::ParticleStyle::Dust,{.48f,.44f,.38f,.46f},.16f+.15f*strength,.75f,1.5f,.09f,2.5f,0,.065f,floor);
 }
+void RaceEffects::wallParticles(const Race& race,const WallContact& hit,float dt,float strike) {
+    const bool burst=strike>0.f;
+    const float wet=rf::clamp(race.weather().wetness);
+    const auto normal=hit.normal;
+    const float speed=hit.speed;
+    const auto along=rf::normalized(hit.tangent);
+    float intensity=0.f;
+    unsigned count=0;
+    float sweepSeconds=0.f;
+    const float quality=std::array{0.f,.31f,.65f,1.f}[density_];
+    if (burst) {
+        // A direct blow gives a short, wide burst. A light push into a
+        // wall sheds paint or dust without an explosion of sparks.
+        intensity=smooth(.08f,.84f,strike)*(.70f+.30f*hit.metal)*(1.f-.38f*wet);
+        count=unsigned(quality*intensity*(25.f+15.f*hit.metal));
+    } else {
+        if (speed<.55f) {
+            grind_={};
+            return;
+        }
+        const auto predicted=grind_.point+hit.tangent*dt;
+        if (rf::dot(normal,grind_.normal)<.86f || rf::distance(predicted,hit.point)>1.85f)
+            grind_={};
+        else sweepSeconds=dt;
+        grind_.point=hit.point;
+        grind_.normal=normal;
+        grind_.distance+=dt*speed;
+        const float heat=wall::heat(hit,wet,grind_.distance);
+        if (heat<=.001f) return;
+        // Small discontinuities in the wall feed irregular showers. Tie
+        // the modulation to metres travelled instead of render frames.
+        const float grain=.80f+.30f*std::sin(2.94f*grind_.distance)+.18f*std::sin(7.21f*grind_.distance);
+        intensity=heat*grain;
+        const float rate=intensity*(247.f+107.f*hit.metal);
+        count=wall::emitted(rate*quality,dt,grind_.remaining);
+        if (!count) return;
+    }
+
+    const auto origin=hit.point+normal*.042f;
+    const auto floor=impactFloor(race,hit.point+normal*.28f);
+    const float floorY=floor?*floor+.016f:-1.e6f;
+    if (burst && strike>.055f) {
+        const float grit=rf::clamp(strike*1.52f)*(1.f-.63f*hit.metal);
+        const auto throwVelocity=normal*(.62f+strike*1.25f)+hit.tangent*.12f;
+        emit(1u+unsigned(quality*grit*11.f),origin,throwVelocity,gfx::ParticleStyle::Chip,
+            {.37f,.33f,.27f,.87f},.018f+.013f*grit,.42f,2.1f+grit*3.2f,-9.81f,1.56f,.2f,.055f,floor);
+        if (wet<.72f)
+            emit(1u+unsigned(quality*grit*4.f),origin,throwVelocity*.61f,gfx::ParticleStyle::Dust,
+                {.60f,.53f,.45f,.34f*grit*(1.f-wet)},.18f+.13f*grit,.53f,1.25f,.12f,2.75f,0,.086f,floor);
+    }
+    if (!count) return;
+    const auto limit=std::array{0u,290u,740u,1410u}[density_];
+    const auto rnd=[&](){return random01(++sequence_);};
+    const auto up=rf::normalized(rf::projectOnPlane({0,1,0},normal));
+    const auto lateral=rf::cross(normal,up);
+    const float scatter=burst?1.8f+5.25f*intensity:.54f+1.79f*intensity;
+    for (unsigned i=0;i<count && particles_.size()<limit;++i) {
+        // Stagger launch times along the contact line so a low frame rate
+        // cannot turn a continuous grind into regularly spaced clusters.
+        float age=sweepSeconds*(float(i)+rnd())/float(count);
+        const float mass=rnd();
+        const float scale=.57f+.74f*mass;
+        const float speedShare=.09f+.58f*rnd();
+        const auto kick=normal*(.24f+scatter*rnd())+up*((rnd()-.55f)*scatter*2.35f)+
+            lateral*((rnd()-.5f)*scatter*(burst?3.15f:.83f));
+        gfx::ParticleSprite s;
+        s.style=gfx::ParticleStyle::Spark;
+        s.position=origin-hit.tangent*age+up*((rnd()-.5f)*.075f);
+        s.velocity=along*(std::min(speed,72.f)*speedShare)+kick;
+        s.size=(.0075f+.006f*intensity)*scale;
+        s.stretch=(.008f+.007f*rnd())/s.size;
+        s.softness=.014f;
+        const float life=(.106f+.133f*mass+.119f*rnd())*(1.f-.34f*wet);
+        const float drag=1.38f+3.74f*(1.f-mass);
+        wall::integrate(s.position,s.velocity,age,drag,floorY,age);
+        s.age=rf::clamp(age/life);
+        particles_.push_back({s,life,age,-9.81f,drag,{},floorY});
+    }
+    // One light at the hottest contact illuminates the nearby bodywork
+    // and road. Individual fragments never allocate lights or shadow maps.
+    const float lumens=(burst?108.f:52.f)*intensity;
+    if (lumens>contactLumens_) {
+        contactLight_=origin+normal*.074f;
+        contactLumens_=lumens;
+    }
+}
+
 void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,float dt,
         std::span<const RoadsideImpact> roadside) {
     if (!density_) return;
     dt=std::min(.06f,dt);
     const auto& player=race.racers.front().vehicle;
     ageParticles(dt);
+    wallParticles(race,race.wallContact(),dt,0.f);
     for (const auto& event:roadside) {
         if (rf::flatDistance(player.state.position,event.position)<75.f)
             roadsideParticles(event,impactFloor(race,event.position));
@@ -562,7 +662,13 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
     for (const auto& event:impacts) {
         const auto& impact=event.impact;
         if (event.racer && rf::flatDistance(player.state.position,impact.point)>70.f) continue;
-        if (impact.scrape>0.f) {
+        if (!event.racer && event.wallMetal>=0.f) {
+            // Paint damage has a cooldown. Sustained abrasion is driven
+            // independently above by every physics contact, never by scars.
+            if (impact.scrape>0.f) continue;
+            wallParticles(race,{impact.point,impact.normal,impact.tangent,rf::length(impact.tangent),
+                1.f,event.wallMetal},dt,impact.severity);
+        } else if (impact.scrape>0.f) {
             emit(2+unsigned(float(density_)*5.f*impact.scrape),impact.point,
                 impact.tangent*.29f+impact.normal*1.85f,gfx::ParticleStyle::Spark,
                 {2.85f,1.21f,.29f,.84f},.027f,.275f,3.7f,-13.f,.83f,4.1f);
@@ -639,7 +745,15 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
     rainParticles(player.state.position,player.state.velocity,race.weather(),dt);
 }
 void RaceEffects::draw(gfx::Renderer& renderer,const ViewBounds& view,std::vector<gfx::ParticleSprite>& sprites,
-                       const RainCover& cover) {
+                       const RainCover& cover,bool localLights,V3 trackingVelocity) {
+    if (localLights && density_>=2u && contactLumens_>1.f &&
+        view.sees(contactLight_,{1.8f,1.8f,1.8f},28.f)) {
+        auto spill=gfx::pointLightLumens(contactLight_,contactLumens_,1.8f,{1.f,.32f,.068f,1.f});
+        spill.sourceRadiusMetres=.11f;
+        spill.contactShadowReach=0.f;
+        spill.fogScattering=.06f;
+        renderer.light(spill);
+    }
     // Drop impacted particles permanently. Hiding them for one frame only
     // would allow wind to carry a dead drop out from under the roof again.
     std::erase_if(particles_,[&](const Particle& p) {
@@ -652,6 +766,11 @@ void RaceEffects::draw(gfx::Renderer& renderer,const ViewBounds& view,std::vecto
             if (rf::dot(delta,delta)>125.f*125.f) continue;
             const bool spark=s.style==gfx::ParticleStyle::Spark;
             const bool rain=s.style==gfx::ParticleStyle::Rain;
+            if (spark) {
+                s.color=wall::temperature(s.age,.63f+.57f*rf::clamp(s.size/.016f));
+                s.stretch=std::min(s.stretch,.5f*p.time/s.size);
+                s.velocity=s.velocity-trackingVelocity;
+            }
             if (!spark && !rain && s.style!=gfx::ParticleStyle::Chip) s.size*=1.f+s.age*1.55f;
             const float fade=1.f-s.age;
             s.color.a*=std::sqrt(fade)*(spark || rain?1.f:fade);

@@ -13,6 +13,8 @@
 
 namespace relay::app {
 
+void verifyJunctionFixtures(const CityLayout&,const WorldArt&);
+
 // Full-power, wet-night estimate at the pavement. Ignore occlusion and light
 // from traffic, buildings and ordinary street lamps so they cannot mask a gap.
 inline unsigned verifyJunctionLighting(const CityLayout& city,const WorldArt& world) {

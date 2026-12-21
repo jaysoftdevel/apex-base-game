@@ -9,21 +9,23 @@ function(relay_compile_facades materials)
     endif()
     # Loose assets and world packs consume the same native BC7/BC5 output.
     file(GLOB facade_inputs CONFIGURE_DEPENDS "${materials}/facade-hd-*.png" "${materials}/facade-urban-*.png"
-        "${materials}/facade-core-*.png")
+        "${materials}/facade-core-*.png" "${materials}/facade-quay-*.png" "${materials}/room-*.png")
     set(cache "${CMAKE_BINARY_DIR}/compiled-facades/$<CONFIG>")
     set(outputs)
     foreach(facade IN LISTS facade_inputs)
         get_filename_component(name "${facade}" NAME_WE)
+        # A changed pane or room should rebuild only its own chain. Publish
+        # complete files so an interrupted cook cannot leave a partial mip.
+        add_custom_command(OUTPUT "${cache}/${name}.mip"
+            COMMAND "$<TARGET_FILE:jsd-cook-materials>" "${facade}" "${cache}/pending" --compact-facades
+            COMMAND "${CMAKE_COMMAND}" -E rename "${cache}/pending/${name}.mip" "${cache}/${name}.mip"
+            DEPENDS jsd-cook-materials "${facade}"
+            VERBATIM)
         list(APPEND outputs "${cache}/${name}.mip")
     endforeach()
     if(NOT outputs)
         return()
     endif()
-    add_custom_command(OUTPUT ${outputs}
-        COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" cook-facades
-            --cooker "$<TARGET_FILE:jsd-cook-materials>" --out "${cache}"
-        DEPENDS jsd-cook-materials ${facade_inputs} "${RELAY_PACK_TOOL}" "${RELAY_ASSET_CHECK}"
-        VERBATIM)
     add_custom_target(relay-facades DEPENDS ${outputs})
     set_target_properties(relay-facades PROPERTIES RELAY_CACHE_DIRECTORY "${cache}" RELAY_COMPILED_OUTPUTS "${outputs}")
 endfunction()

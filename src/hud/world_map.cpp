@@ -1,5 +1,6 @@
 #include "map_symbols.hpp"
 #include "world_map_projection.hpp"
+#include "city/southern_ridge.hpp"
 #include "career_access.hpp"
 #include "career_workshops.hpp"
 
@@ -217,11 +218,16 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             ribbon(street,street.halfWidth+street.sidewalk,mapFootway);
         }
     }
+    std::vector<const CityStreet*> motorwayLinks;
     for (const auto kind:streetOrder) {
         for (const auto& street:city.streets()) {
             if (street.kind!=kind || !streetVisible(street)) continue;
             if (street.access!=CityStreet::AirportAccess::Public) {
                 if (streetDetail) ribbon(street,street.halfWidth,{.24f,.30f,.32f,.58f});
+                continue;
+            }
+            if (motorwayLink(street)) {
+                motorwayLinks.push_back(&street);
                 continue;
             }
             if (streetDetail) {
@@ -247,7 +253,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     }
     if (streetDetail) for (const auto& street:city.streets()) {
         const unsigned lanes=street.lanesPerDirection();
-        if (lanes<2 || !streetVisible(street)) continue;
+        if (lanes<2 || motorwayLink(street) || !streetVisible(street)) continue;
         const float first=city.junctions()[street.junctions[0]].radius+5.f;
         const float last=street.length-city.junctions()[street.junctions[1]].radius-5.f;
         if (first>=last) continue;
@@ -259,7 +265,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         }
     }
     const V3 halfView{outline.w*.5f/scale,0.f,outline.h*.5f/scale};
-    traceHighways(city.highway(),scale,view.center-halfView,view.center+halfView,fill);
+    traceHighways(city.highway(),scale,view.center-halfView,view.center+halfView,motorwayLinks,fill);
+    traceMotorPark(scale,view.center-halfView,view.center+halfView,fill);
     const auto& rail=city.railway();
     const auto& metroLine=rail.mapLine();
     for (std::size_t i=1;i<metroLine.size();++i)
@@ -386,7 +393,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         }
     }
 
-    std::array<Rect,mapDistricts.size()+3u> labelBounds{};
+    std::array<Rect,mapDistricts.size()+5u> labelBounds{};
     std::size_t labelsDrawn=0;
     const auto districtLabel=[&](std::string_view name,V3 anchor,Color ink) {
         const auto at=project(anchor);
@@ -407,6 +414,10 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             return;
         }
     };
+    // At overview the track is smaller than the text. Leave its gate marker
+    // visible and fit the name between the back straight and the infield on zoom.
+    if (scale>=.16f) districtLabel("NORTHSTAR",northstar::origin+V3{0,0,169},circuitMapColor);
+    if (scale>=.10f) districtLabel("GLASSPORT RIDGE",{southern::summitX,0,southern::summitZ},landmarkMapColor);
     if (art.industrialDistrict) districtLabel("FOUNDRY WORKS",*art.industrialDistrict,{.92f,.72f,.45f,1});
     if (art.palisadeCenter) districtLabel("PALISADE ROW",*art.palisadeCenter,{.80f,.83f,.69f,1});
     for (const auto& feature:mapDistricts) districtLabel(feature.name,feature.position,{.58f,.76f,.87f,1});
@@ -499,6 +510,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
 
     renderer_.roundedRect(63,138,48,54,9,{.027f,.06f,.109f,.95f});
     label("N",83,142,11,routeColor,Mono);
+    label("W",69,161,10,muted,Mono);
+    label("E",98,161,10,muted,Mono);
     const std::array<std::array<float,2>,3> north{{{87.f,158.f},{81.7f,176.5f},{92.3f,176.5f}}};
     renderer_.convexPolygon(north,routeColor);
     for (int i=0;i<3;++i) {
@@ -547,8 +560,8 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         else renderer_.rect(x,613.f,15.f,8.f,color);
         label(text,x+22.f,610.f,10.2f,muted,Mono);
     };
-    legend(168.f,"BELTWAY",beltwayMapColor,true);
-    legend(257.f,"MOTORWAY",crossTownMapColor,true);
+    legend(168.f,"CIRCUIT",circuitMapColor,true);
+    legend(257.f,"MOTORWAY",motorwayMapColor,true);
     legend(364.f,"STREET",streetColor(StreetKind::Avenue),true);
     legend(449.f,"METRO",railMapColor,true);
     legend(533.f,"WATER",mapWater,false);

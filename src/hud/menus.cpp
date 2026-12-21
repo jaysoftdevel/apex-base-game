@@ -109,7 +109,7 @@ Choice Interface::debugWeatherMenu(const WorldWeather& weather,const UiInput& in
     renderer_.rect(0,0,1280,720,{.015f,.021f,.029f,.26f});
     panel({43,76,520,260},ink,lime);
     label("World conditions",63,117,43,white,Display);
-    const auto condition=weather.debugWeather();
+    const auto condition=weather.weatherOverride();
     const std::array<Button,3> rows{{
         {"Time of day",std::string(debugTimeName(weather.debugTime())),true},
         {"Weather",condition?std::string(weatherName(*condition)):"Automatic",true},
@@ -119,6 +119,60 @@ Choice Interface::debugWeatherMenu(const WorldWeather& weather,const UiInput& in
     return buttons(rows,{63,191,480,34},39.f,input,focus);
 }
 #endif
+
+Choice Interface::pauseWeather(const WeatherFrame& frame,const UiInput& input,int& focus) {
+    constexpr float left=884.f,width=353.f,x=left+20.f,w=width-40.f;
+    constexpr float first=219.f,pitch=51.f,h=46.f;
+    const int active=frame.secondsUntilChange<0.f?1+int(frame.kind):0;
+    const bool daylight=frame.hours>=6.f && frame.hours<18.f;
+    const auto rowY=[](int i) { return first+pitch*float(i); };
+    bool click=false;
+    // Keep the action list and its existing shortcuts independent from this
+    // radio group. Hover and navigation move focus without changing weather.
+    if (focus>=PauseWeatherFirst) {
+        if (input.tab || input.adjust<0) focus=0;
+        else if (input.navigate)
+            focus=PauseWeatherFirst+(focus-PauseWeatherFirst+input.navigate+PauseWeatherCount)%PauseWeatherCount;
+    } else if (input.tab || (input.adjust>0 && focus!=PauseTraffic)) {
+        focus=PauseWeatherFirst+active;
+    }
+    if (input.moved || input.click) {
+        for (int i=0;i<PauseWeatherCount;++i) {
+            if (!pointsAt(input,x,rowY(i),w,h)) continue;
+            focus=PauseWeatherFirst+i;
+            click=input.click;
+            break;
+        }
+    }
+    panel({left,76,width,579},ink,lime);
+    label("WORLD CONDITIONS",x,122,14,lime,Mono);
+    label("Weather",x-3.f,154,47,white,Display);
+    right(active?"MANUAL":"LIVE",x+w,180,13,lime,Mono);
+    for (int i=0;i<PauseWeatherCount;++i) {
+        const float y=rowY(i),center=y+h*.5f;
+        const bool current=i==active,focused=focus==PauseWeatherFirst+i;
+        const auto color=current?lime:focused?white:muted;
+        const auto name=i?weatherName(Weather(i-1)):std::string_view{"Automatic"};
+        renderer_.roundedRect(x,y,w,h,6.f,focused?Color{.132f,.179f,.101f,.98f}:slate);
+        if (focused) renderer_.roundedRect(x+4.f,y+8.f,3.f,h-16.f,1.5f,lime);
+        renderer_.arc(x+26.f,center,8.f,0.f,2.f*rf::pi,1.75f,color,color);
+        if (current) disk(renderer_,x+26.f,center,4.6f,lime);
+        label(name,x+48.f,center-12.f,19.f,current || focused?white:muted);
+        if (i) weatherIcon(renderer_,Weather(i-1),daylight,x+w-24.f,center,color);
+        else if (!active) right(upper(weatherName(frame.kind)),x+w-15.f,center-8.f,12.f,lime,Mono);
+    }
+    // Report the film used by the tires instead of inferring it from the sky.
+    const float wet=rf::clamp(frame.wetness);
+    const bool drying=frame.rain==0.f && wet>.01f;
+    label("ROAD WETNESS",x,550,13,muted,Mono);
+    right(std::to_string(int(std::lround(100.f*wet)))+"%",x+w,550,13,white,Mono);
+    renderer_.roundedRect(x,580,w,4,2,rule);
+    if (wet>0.f) renderer_.roundedRect(x,580,w*wet,4,2,{.37f,.8f,.98f,1});
+    label(drying?"Roads dry gradually after rain.":active?"Select Automatic to resume the forecast.":
+        "Weather changes as you drive.",x,605,15,muted);
+    if (focus>=PauseWeatherFirst && (click || input.accept)) return {focus};
+    return {};
+}
 
 Choice Interface::menu(Screen screen,const MenuState& m,const Championship& series,const Race* race,
                        const UiInput& input,int& focus,const EventLeaderboard* records,const RecordedRun* result,
@@ -294,7 +348,13 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         step=29.5f;
 #endif
         if (!m.status.empty()) label(m.status,62,609,14,warning);
-        footer("ESC  RESUME      UP / DOWN  SELECT      ENTER  CONFIRM");
+        footer("ESC  RESUME      TAB / LB / RB  SWITCH PANEL      UP / DOWN  SELECT      ENTER / A  CONFIRM");
+        if (focus>=PauseWeatherFirst && (input.moved || input.click) &&
+            pointsAt(input,list.x,list.y,list.w,step*float(rows.size()))) focus=0;
+        const auto weather=pauseWeather(race->weather(),input,focus);
+        const bool main=focus<PauseWeatherFirst;
+        const auto action=buttons(rows,list,step,input,focus,main);
+        return main?action:weather;
     } else if (screen==Screen::Results && race) {
         const bool solo=race->racers.size()==1;
         header(m.careerMode?"CAREER RACING":m.tournamentRace?"CHAMPIONSHIP ROUND "+std::to_string(series.round):m.worldReturn?"CITY EVENT":solo?"TIME TRIAL":"RACE","Results");

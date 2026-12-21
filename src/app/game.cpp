@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "career_autosave.hpp"
 #include "city_preload.hpp"
 #include "display.hpp"
 
@@ -54,6 +55,13 @@ Game::Game(rf::Platform& platform,gfx::Renderer& renderer,RacingAudio& audio,Int
         } catch (const std::exception& error) {
             careerSaveBlocked_=true;
             std::cerr<<"Apex Relay could not load career.txt: "<<error.what()<<'\n';
+        }
+        try {
+            careerAutosave_=std::make_unique<CareerAutosave>(
+                [path=persistence_/"career.txt"](const Career& snapshot) { snapshot.save(path); });
+        } catch (const std::system_error& error) {
+            // Preserve saves even if the OS cannot create another thread.
+            std::cerr<<"Apex Relay will save careers synchronously: "<<error.what()<<'\n';
         }
     }
     refreshSaveActions();

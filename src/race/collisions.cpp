@@ -1,4 +1,5 @@
 #include "race.hpp"
+#include "wall_contact.hpp"
 #include "legacy_vehicle_limits.hpp"
 
 #include <jsd/project.hpp>
@@ -10,9 +11,17 @@ namespace relay {
 
 void Race::addPromenade(const PromenadeGround& promenade) {
     if (promenade.triangles().empty()) return;
-    world_.staticTriangleMesh(promenade.triangles(),.64f);
+    wallBodies_.insert(world_.staticTriangleMesh(promenade.triangles(),.64f).value);
     promenade_=&promenade;
     weatherSurface_.setPromenade(promenade);
+}
+float Race::wallMetal(jsd::Body solid,V3 normal) const {
+    // Do not turn the top of a deck or the underside of an overpass into a
+    // wall. Only permanent structure IDs participate, so deferred audio can
+    // classify a cached contact even after the other body was destroyed.
+    if (solid==jsd::Body{} || std::abs(normal.y)>.55f) return -1.f;
+    if (motorwayBarrier(solid)) return .54f; // Cast parapet, galvanized fittings.
+    return wallBodies_.contains(solid.value)?.20f:-1.f;
 }
 
 namespace {
@@ -151,12 +160,14 @@ void Race::collisions(float dt) {
         float equivalentSpeed{};
         bool twoCars=false;
         unsigned roadsideAppearance=~0u;
+        float wallMetal=-1.f;
     };
     struct Scuff {
         Participant actor;
         V3 point{}, normal{}, tangent{};
         float strength{};
         std::optional<V3> localPoint;
+        float wallMetal=-1.f;
     };
     constexpr std::size_t participants=fieldSize+AmbientTraffic::maxCars;
     std::array<Crash,participants> crashes{};
@@ -216,11 +227,22 @@ void Race::collisions(float dt) {
             if (equivalentSpeed<std::max(2.45f,crash.equivalentSpeed)) continue;
             const float sign=first?-1.f:1.f;
             crash={hit,event.position,event.normal*sign,event.tangent*(-sign),
-                first?event.localPointA:event.localPointB,equivalentSpeed,twoCars,post?post->appearance:~0u};
+                first?event.localPointA:event.localPointB,equivalentSpeed,twoCars,post?post->appearance:~0u,
+                wallMetal(solid,event.normal)};
         }
     }
     for (auto& racer:racers) racer.scrapeCooldown=std::max(0.f,racer.scrapeCooldown-dt);
+    WallContact sliding;
+    auto& player=racers.front().vehicle;
     for (const auto& contact:world_.contactMotion()) {
+        if (contact.slidingSpeedMps<.55f) continue;
+        const bool playerFirst=contact.a==player.body;
+        const bool playerContact=playerFirst || contact.b==player.body;
+        const float metal=playerContact?wallMetal(playerFirst?contact.b:contact.a,contact.normal):-1.f;
+        if (metal>=0.f) {
+            const auto candidate=wall::sample(player,contact,playerFirst,metal);
+            if (candidate.load*candidate.speed>sliding.load*sliding.speed) sliding=candidate;
+        }
         if (contact.slidingSpeedMps<2.25f || contact.normalImpulseNs>2200.f) continue;
         const auto a=actor(contact.a),b=actor(contact.b);
         if ((!a.vehicle && !b.vehicle) || isTrafficCone(a.vehicle?contact.b:contact.a)) continue;
@@ -234,9 +256,10 @@ void Race::collisions(float dt) {
             const float strength=scrapeStrength(contact.slidingSpeedMps);
             const float sign=first?-1.f:1.f;
             if (strength>scuffs[index].strength)
-                scuffs[index]={hit,contact.position,contact.normal*sign,contact.tangent*(-sign),strength,{}};
+                scuffs[index]={hit,contact.position,contact.normal*sign,contact.tangent*(-sign),strength,{},metal};
         }
     }
+    wall::advance(wallContact_,wallGap_,sliding,player.state.position,dt);
     const auto useTerrainContact=[&](Participant hit) {
         const auto i=slot(hit);
         const float impactCooldown=hit.racer?hit.racer->impactCooldown:hit.traffic->impactCooldown;
@@ -266,7 +289,7 @@ void Race::collisions(float dt) {
             hit.traffic->respondToImpact(impact.severity);
             if (crash.twoCars && impact.severity>.14f) hit.traffic->requestHorn();
         }
-        impacts_.push_back({hit.racerIndex,impact,crash.roadsideAppearance});
+        impacts_.push_back({hit.racerIndex,impact,crash.roadsideAppearance,crash.wallMetal});
         constexpr uint32_t solids=(crashPart(CrashPart::RightSkirt)*2u-1u)|wheelCrashParts;
         for (unsigned i=0;i<unsigned(CrashPart::Count);++i) {
             const auto panel=static_cast<CrashPart>(i);
@@ -278,7 +301,8 @@ void Race::collisions(float dt) {
         const auto& hit=scuff.actor;
         if (!hit.vehicle || crashes[i].equivalentSpeed>7.f) continue;
         impacts_.push_back({hit.racerIndex,
-            hit.vehicle->scrape(scuff.point,scuff.normal,scuff.tangent,scuff.strength,scuff.localPoint)});
+            hit.vehicle->scrape(scuff.point,scuff.normal,scuff.tangent,scuff.strength,scuff.localPoint),
+            ~0u,scuff.wallMetal});
         auto& cooldown=hit.racer?hit.racer->scrapeCooldown:hit.traffic->scrapeCooldown;
         cooldown=rf::mix(.17f,.083f,scuff.strength);
     }

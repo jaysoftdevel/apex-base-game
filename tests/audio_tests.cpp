@@ -734,6 +734,68 @@ void tiresScrapesAndHits() {
     }
 }
 
+void wallContactAudio() {
+    // Omit all PCM recordings. Only the contact-driven layer should sound.
+    const auto render=[](float speed,float load,float metal,bool wet=false,bool cabin=false,unsigned hz=rate) {
+        VehicleAudio mixer({},VehicleAudioMode::Preview);
+        mixer.setSampleRate(hz);
+        VehicleAudioFrame frame{};
+        frame.cabin=cabin;
+        frame.wall={{-4,0,0},speed,load,metal,wet?1.f:0.f};
+        mixer.updateVehicleAudio(1.f/60.f,frame);
+        return hear(mixer,hz/2u);
+    };
+    const auto roughness=[](std::span<const float> audio) {
+        double energy=0.;
+        for (std::size_t i=2;i<audio.size();i+=2) {
+            const double delta=audio[i]-audio[i-2];
+            energy+=delta*delta;
+        }
+        return std::sqrt(energy/double(audio.size()/2));
+    };
+    const auto hard=render(31.f,.8f,.2f);
+    require(rms(hard)>.03f && rms(hard,1)==0.f,"Wall grind ignored the contact position");
+    require(rms(render(.3f,1.f,.5f))==0.f && rms(render(44.f,0.f,.5f))==0.f,
+        "A stopped vehicle or unloaded wall contact produced friction audio");
+    require(rms(hard)>rms(render(5.f,.8f,.2f))*1.4f &&
+        rms(hard)>rms(render(31.f,.09f,.2f))*1.4f,
+        "Tangential speed and wall pressure did not drive scrape energy");
+    require(roughness(hard)>roughness(render(31.f,.8f,.2f,true))*1.3 &&
+        roughness(hard)>roughness(render(31.f,.8f,.2f,false,true))*1.5 &&
+        roughness(render(31.f,.8f,.54f))>roughness(hard)*1.04,
+        "Wetness, cabin filtering or the barrier material did not shape wall sound");
+    for (auto hz:{8000u,44100u,96000u,192000u}) {
+        const auto rendered=render(37.f,.95f,.54f,false,false,hz);
+        const float gain=rms(rendered);
+        require(std::isfinite(gain) && gain>.035f && gain<.24f,"Wall resonance is unstable at this device rate");
+    }
+
+    VehicleAudio mixer({},VehicleAudioMode::Preview);
+    VehicleAudioFrame frame{};
+    frame.wall={{-4,0,0},27.f,.67f,.54f};
+    mixer.updateVehicleAudio(1.f/60.f,frame);
+    hear(mixer,6000);
+    const auto first=hear(mixer,rate);
+    const auto second=hear(mixer,rate);
+    double correlation=0.;
+    for (unsigned i=0;i<rate;++i) correlation+=first[2*i]*second[2*i];
+    require(std::abs(correlation)<.15*rms(first)*rms(second)*rate,"A sustained slide replayed the same noise");
+    frame.wall={};
+    mixer.updateVehicleAudio(1.f/60.f,frame);
+    const auto release=hear(mixer,rate/4u);
+    require(rms(std::span(release).first(1200))>.005f && rms(std::span(release).last(2400))==0.f,
+        "A wall scrape cut off abruptly or leaked after separation");
+
+    const ImpactAudioPhysics strike{{4,0,0},4900.f,.54f};
+    frame.impacts=std::span(&strike,1);
+    mixer.updateVehicleAudio(1.f/60.f,frame);
+    frame.impacts={};
+    mixer.updateVehicleAudio(1.f/60.f,frame);
+    const auto crack=hear(mixer,rate/2u);
+    require(rms(std::span(crack).first(3600),1)>.03f && rms(crack)==0.f &&
+        rms(std::span(crack).last(4800),1)==0.f,"The wall strike lost its position or played continuously");
+}
+
 void physicsContacts() {
     jsd::WorldSettings settings;
     settings.gravityMps2={};
@@ -942,6 +1004,7 @@ int main() {
         virtualEngineAndRoad();
         trafficRoadAudio();
         tiresScrapesAndHits();
+        wallContactAudio();
         w16AndSupercharger();
         trafficHorns();
         playerHorns();

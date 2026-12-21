@@ -12,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace relay {
 struct WorldArt;
@@ -94,10 +95,17 @@ enum class GarageAccess { Away, Stop, Ready };
 GarageAccess garageAccess(const Vehicle&);
 GarageAccess garageAccess(const Vehicle&,const GarageSite&);
 bool fuelBayReady(const Vehicle&,const FuelSite&);
+// Player sliding along an immovable side face. Normal points away from
+// the wall. Tangent and speed are metres per second, load and metal 0..1.
+struct WallContact {
+    V3 point{},normal{},tangent{};
+    float speed{},load{},metal{};
+};
 struct RaceImpact {
     unsigned racer{}; // fieldSize identifies an ambient traffic impact.
     Impact impact;
     unsigned roadsideAppearance=~0u;
+    float wallMetal=-1.f; // Negative for contacts other than a fixed wall.
 };
 struct RoadsideImpact {
     unsigned appearance{};
@@ -182,6 +190,9 @@ public:
     std::array<bool,fieldSize> classified() const;
     jsd::PhysicsWorld& world() { return world_; }
     const jsd::PhysicsWorld& world() const { return world_; }
+    const WallContact& wallContact() const { return wallContact_; }
+    bool motorwayBarrier(jsd::Body body) const { return body==motorwayStructure_; }
+    float wallMetal(jsd::Body solid,V3 normal) const;
     bool finished() const { return finished_; }
     bool skipFinishSequence();
     float elapsed() const { return float(elapsed_); }
@@ -247,6 +258,9 @@ private:
     static float roadsideStrikeSpeed(const RoadsideSign&,float closingSpeed);
     jsd::PhysicsWorld world_;
     jsd::Body motorwayStructure_{};
+    std::unordered_set<uint32_t> wallBodies_;
+    WallContact wallContact_{};
+    float wallGap_{};
     AmbientTraffic traffic_;
     bool trafficEnabled_=true;
     ParkedTraffic parking_;

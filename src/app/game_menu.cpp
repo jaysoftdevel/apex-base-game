@@ -377,6 +377,15 @@ void Game::act(Choice choice) {
             // Re-evaluate the sky, exposure and reflections in the same paused view.
             renderer_.resetHistory();
         }
+        if (row>=PauseWeatherFirst && row<PauseWeatherFirst+PauseWeatherCount && race_) {
+            const int index=row-PauseWeatherFirst;
+            const auto next=index?std::optional(Weather(index-1)):std::nullopt;
+            if (next!=weather_.weatherOverride()) {
+                weather_.setWeatherOverride(next);
+                race_->setWeather(weather_.sample());
+                renderer_.resetHistory();
+            }
+        }
 #ifndef NDEBUG
         if (row==PauseWorldConditions && race_) show(Screen::DebugWeather);
 #endif
@@ -388,9 +397,9 @@ void Game::act(Choice choice) {
             const auto time=cycle(unsigned(weather_.debugTime()),choice.direction,unsigned(DebugTimeOfDay::Count));
             weather_.setDebugTime(DebugTimeOfDay(time));
         } else if (row==DebugWeatherCondition) {
-            const auto preset=weather_.debugWeather();
+            const auto preset=weather_.weatherOverride();
             const auto index=cycle(preset?unsigned(*preset)+1u:0u,choice.direction,1u+unsigned(Weather::Count));
-            weather_.setDebugWeather(index?std::optional(Weather(index-1u)):std::nullopt);
+            weather_.setWeatherOverride(index?std::optional(Weather(index-1u)):std::nullopt);
         } else break;
         race_->setWeather(weather_.sample());
         scene_.cameraCut();

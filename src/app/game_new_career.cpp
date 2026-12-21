@@ -45,6 +45,7 @@ void Game::startNewCareer() {
     WorldWeather firstMorning(std::random_device{}(),6.+34./60.);
     prepareDrivingView(*next,firstMorning.sample(),lightsOn_,character);
 
+    checkCareerAutosave(true);
     try { archiveCareer(); }
     catch (const std::exception& error) {
         std::cerr<<"Apex Relay could not archive the previous career: "<<error.what()<<'\n';

@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "career_autosave.hpp"
 #include "career_workshops.hpp"
 #include <cstdio>
 #include <iostream>
@@ -68,6 +69,7 @@ void Game::leaveGarage() {
     if (navigation_.target() && !routeAvailable(*navigation_.target())) navigation_.clear();
     player.bodyStyle=bodyPartsForCar().installed;
     player.place(race_->world(),garage.stall(),garage.outward);
+    player.settleWheelContacts(race_->terrain());
     race_->racers.front().progress.relocate(race_->track,player.state.position);
     prepareDrivingView(*race_,weather_.sample(),lightsOn_,
         menu_.careerMode?std::optional(career_.character()):std::nullopt);
@@ -90,7 +92,7 @@ WorkshopProgress& Game::performanceParts() {
 BodyProgress& Game::bodyPartsForCar() {
     return menu_.careerMode?career_.car().body:body_[unsigned(menu_.model)];
 }
-void Game::recordCareerCar() {
+void Game::recordCareerCar(bool updatePosition) {
     if (menu_.careerMode && screen_!=Screen::Results && race_ && race_->racers.front().vehicle.model==career_.active()) {
         career_.car().record(race_->racers.front().vehicle);
         if (finishCondition_ && !race_->freeDrive()) {
@@ -99,7 +101,7 @@ void Game::recordCareerCar() {
             owned.fuel=finishCondition_->fuel;
             owned.nitrous=finishCondition_->nitrous;
         }
-        if (race_->openWorld()) {
+        if (updatePosition && race_->openWorld()) {
             const auto& player=race_->racers.front().vehicle;
             if (const auto* site=cityLayout().parkedGarage(player.state.position))
                 careerPosition_={{site->stall(),site->outward}};
@@ -136,9 +138,29 @@ void Game::refuel(const FuelSite& site) {
         savePrefs();
     }
 }
-void Game::saveCareer() {
+void Game::checkCareerAutosave(bool flush) {
+    if (!careerAutosave_) return;
+    if (flush) careerAutosave_->flush();
+    if (auto failure=careerAutosave_->takeError()) {
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception& error) {
+            std::cerr<<"Apex Relay could not autosave career.txt: "<<error.what()<<'\n';
+        } catch (...) {
+            std::cerr<<"Apex Relay could not autosave career.txt\n";
+        }
+        menu_.status="Career could not be saved. The previous save is still available.";
+    }
+}
+void Game::saveCareer(bool periodic) {
     if (!careerSaveReady_ || persistence_.empty() || careerSaveBlocked_) return;
     try {
+        if (periodic && careerAutosave_) {
+            careerAutosave_->submit(career_);
+            return;
+        }
+        // The last write before a transition or quit must win.
+        checkCareerAutosave(true);
         career_.save(persistence_/"career.txt");
     } catch (const std::exception& error) {
         std::cerr<<"Apex Relay could not save career.txt: "<<error.what()<<'\n';

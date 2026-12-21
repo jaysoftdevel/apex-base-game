@@ -331,8 +331,16 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
     const auto indexFor=[&](jsd::Body body) {
         return std::size_t(std::ranges::find(bodies,body)-bodies.begin());
     };
+    const auto playerWall=[&](const jsd::ContactMotion& hit) {
+        if (hit.a==player.body) return physics.wallMetal(hit.b,hit.normal);
+        if (hit.b==player.body) return physics.wallMetal(hit.a,hit.normal);
+        return -1.f;
+    };
     for (const auto& motion:motions) {
         if (motion.slidingSpeedMps<.55f) continue;
+        // Wall friction has a continuous, load-driven voice. Leave the old
+        // chassis loop for underbody and vehicle-to-vehicle scrapes only.
+        if (playerWall(motion)>=0.f) continue;
         auto recipient=indexFor(motion.a);
         const auto other=indexFor(motion.b);
         // Use one positional scrape for a car-to-car contact.
@@ -361,7 +369,7 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
             return event.body!=jsd::Body{} && (event.body==hit.a || event.body==hit.b);
         });
         if (!propSound && (onset || hit.normalImpulseNs>std::max(recent->impulse*1.65f,recent->impulse+680.f)))
-            impacts[impactCount++]={hit.position,hit.normalImpulseNs};
+            impacts[impactCount++]={hit.position,hit.normalImpulseNs,playerWall(hit)};
         const float peak=onset?hit.normalImpulseNs:std::max(hit.normalImpulseNs,recent->impulse*.89f);
         *recent={hit.a,hit.b,peak,contactTime_};
     }
@@ -377,10 +385,11 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
         const auto& spec=player.spec();
         horn=rf::transformPoint(player.pose(1.f),{0,.23f,spec.length*.44f-spec.massCenter()});
     }
+    const auto& wall=physics.wallContact();
     mixer_->updateVehicleAudio(interval,{listener,right_,activeSources,
         std::span(impacts).first(impactCount),weather.rain,wind,volume,generation_,listenerValid_ && cabin_,
         listenerValid_?listenerVelocity_:player.state.velocity,std::span(pendingHorns_).first(pendingHornCount_),
-        horn,activePropSounds,enclosure_});
+        horn,activePropSounds,enclosure_,{wall.point,wall.speed,wall.load,wall.metal,weather.wetness}});
     pendingCount_=0;
     pendingHornCount_=pendingRoadsideCount_=0;
 }

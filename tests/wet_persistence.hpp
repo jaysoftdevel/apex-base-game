@@ -54,15 +54,21 @@ void verifyWetPersistence(Check check,WeatherSurface& ground) {
     const auto damp=ground.outdoorContact({});
     check(wet.waterDepth==damp.waterDepth && damp.waterDepth>.00014f && wet.grip==damp.grip,
         "Tire depth and grip must follow retained water after rain");
-#ifndef NDEBUG
     WorldWeather preview(56u,12.),live=preview;
-    preview.setDebugWeather(Weather::HeavyRain);
-    preview.setDebugWeather(Weather::Clear);
+    for (unsigned i=0;i<unsigned(Weather::Count);++i) {
+        preview.setWeatherOverride(Weather(i));
+        const auto frame=preview.sample();
+        check(frame.kind==Weather(i) && frame.nextKind==Weather(i) &&
+            frame.secondsUntilChange<0.f && frame.seconds==0. && frame.hours==12.f,
+            "A pause weather preset changed the clock or exposed a live forecast");
+    }
+    preview.setWeatherOverride(Weather::HeavyRain);
+    preview.setWeatherOverride(Weather::Clear);
     check(preview.sample().rain==0.f && preview.sample().wetness==1.f,
         "Changing the preview to clear skies instantly dried the street");
     preview.advance(15.);
     const auto residual=preview.sample().wetness;
-    preview.setDebugWeather(std::nullopt);
+    preview.setWeatherOverride(std::nullopt);
     check(residual<1.f && residual>.8f && preview.sample().wetness==residual,
         "Returning to the live forecast lost the drying preview");
     preview.advance(15.);
@@ -70,8 +76,17 @@ void verifyWetPersistence(Check check,WeatherSurface& ground) {
     std::ostringstream a,b;
     preview.write(a);
     live.write(b);
-    check(preview.sample().wetness<residual && a.str()==b.str(),
+    check(preview.sample().wetness<residual && preview.sample().secondsUntilChange>=0.f && a.str()==b.str(),
         "Preview water must keep drying without altering the saved timeline");
-#endif
+    preview.setWeatherOverride(Weather::SeaFog);
+    preview.advance(300.);
+    live.advance(300.);
+    const auto held=preview.sample();
+    check(held.kind==Weather::SeaFog && held.fog>.9f && held.secondsUntilChange<0.f &&
+        held.hours==live.sample().hours,"Weather hold did not survive a change in the live forecast");
+    preview.setWeatherOverride(std::nullopt);
+    check(preview.sample().kind==live.sample().kind &&
+        preview.sample().secondsUntilChange==live.sample().secondsUntilChange,
+        "Returning to automatic weather restarted the live forecast");
 }
 }

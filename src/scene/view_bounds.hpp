@@ -44,6 +44,10 @@ inline bool opaquePass(const gfx::Material& material) {
     return material.alphaMode==gfx::AlphaMode::Opaque || material.alphaMode==gfx::AlphaMode::Mask;
 }
 
+// Keep the low-poly ridge and its lettering together across the central
+// districts. This is a minimum only for those meshes, not a city-wide LOD.
+inline constexpr float ridgeViewDistance=5200.f;
+
 inline constexpr float buildingViewDistance(float baseRange,bool richMaterials) {
     const float horizon=richMaterials?7200.f:gfx::maximumViewDistance;
     return std::max(baseRange,std::min(baseRange*(richMaterials?2.25f:2.f),horizon));
@@ -54,7 +58,8 @@ inline bool buildingLayer(SceneryLayer layer) {
 }
 
 inline bool structuralLayer(SceneryLayer layer) {
-    return layer==SceneryLayer::Main || layer==SceneryLayer::Infrastructure || buildingLayer(layer);
+    return layer==SceneryLayer::Main || layer==SceneryLayer::Infrastructure ||
+        layer==SceneryLayer::Ridge || buildingLayer(layer);
 }
 
 inline bool reflectionLayer(SceneryLayer layer) {

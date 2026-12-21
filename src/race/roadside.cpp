@@ -108,7 +108,7 @@ void Race::addObstacles(std::span<const WorldObstacle> obstacles) {
         roadsideSignTiles_[tile].push_back(index);
         if (containsTile(activeRoadsideTiles_,tile)) createRoadsideBody(index);
     }
-    for (const auto& tile:tiles) world_.staticBoxes(tile.second,.57f,.06f);
+    for (const auto& tile:tiles) wallBodies_.insert(world_.staticBoxes(tile.second,.57f,.06f).value);
     refreshRoadsideBodies();
 }
 

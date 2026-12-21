@@ -265,6 +265,9 @@ bool Scene::preloadDrivingView(const Race& drive,RaceEffects& effects,CameraView
 
 void Scene::streamCity(float dt) {
     if (!cityBuild_ || !cityBuild_->pendingClusters()) return;
+    // Keep resident coverage and defer detail when the archive worker is full.
+    auto staging=renderer_.tryBackgroundMeshStaging();
+    if (!staging) return;
     const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(1):
         std::span<const V3>(&cityStreamAhead_,1);
     cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr,dt);
@@ -283,8 +286,8 @@ void Scene::cameraCut() {
 }
 void Scene::resetCameraTracking() {
     cut_=true;
-    boostView_=0.f;
-    nitrousView_=nitrousLag_=nitrousPhase_=0.f;
+    nitrousView_=nitrousLag_=0.f;
+    steamBudget_.reset();
     focusDistance_=0.f;
     cameraClearance_=1.f;
     roadReadAhead_={};

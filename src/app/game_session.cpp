@@ -26,6 +26,7 @@ void recoverFormerSafehouse(Race& race,const OpenWorld& world) {
     const auto arrival=parked?std::pair{home.stall(),home.outward}:
         world.recoveryPoint(car.state.position,rf::transformVector(car.pose(1.f),{0,0,1}));
     car.place(race.world(),arrival.first,arrival.second);
+    car.settleWheelContacts(race.terrain());
     player.progress.relocate(race.track,car.state.position);
 }
 }
@@ -90,6 +91,7 @@ bool Game::saveSession(bool manual) {
 }
 void Game::loadSession(bool manual) {
     if (persistence_.empty()) return;
+    checkCareerAutosave(true);
     const auto file=persistence_/(manual?"savegame.txt":"continue.txt");
     std::error_code error;
     if (!std::filesystem::is_regular_file(file,error)) {

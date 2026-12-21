@@ -25,6 +25,20 @@ FACADE_TEXTURES += tuple(f"facade-core-{name}.png" for name in (
     "glacier", "viridian", "pearl", "aurum", "loft", "gallery", "portico", "modular",
     "depot", "larch", "heritage", "arcade",
 ))
+FACADE_TEXTURES += tuple(f"facade-quay-{name}.png" for name in (
+    "stratus", "aurora", "titanium", "arctic", "brass", "mineral", "graphite", "alabaster", "ginger", "fogbank", "carbon", "ivory",
+    "merlot", "buff", "shale", "kiln", "oolite", "celadon", "oxblood", "butter", "ash", "travertine", "chestnut", "lazuli",
+    "willow", "oatmeal", "teak", "blush", "mint", "walnut", "birch", "dovetail", "flint", "marsh", "honey", "juniper",
+    "dockyard", "railyard", "silos", "ironworks", "warehouse", "mill", "boilerhouse", "sawmill", "turbine", "workshop", "freight", "foundry",
+    "icefall", "estuary", "nacre", "topaz", "atelier", "museum", "loggia", "pavilion", "hangar", "aspen", "merchant", "bazaar",
+))
+ROOM_TEXTURES = tuple(f"room-{name}.png" for name in (
+    "lounge", "kitchen", "reading", "studio", "workroom", "stairs", "conference", "server", "cafe",
+    "conservatory", "music", "laundry", "hearth", "galley", "library", "drafting", "tool", "lift",
+    "boardroom", "network", "bakery", "orchid", "strings", "utility", "cinema", "pantry", "study",
+    "newsroom", "machine", "landing", "lecture", "electronics", "espresso", "nursery", "mixing", "laundromat",
+))
+BUILDING_TEXTURES = FACADE_TEXTURES + ROOM_TEXTURES
 STREET_MATERIALS = {
     "honed-concrete": 512, "plaza-terrazzo": 512, "silk-spandrel": 512, "champagne-alloy": 512,
     "roundabout-setts": 512, "regatta-canvas": 512, "channel-silt": 512, "fluted-zinc": 512,
@@ -202,12 +216,30 @@ def require_files(root, paths):
         raise ValueError('\n'.join(f'Missing runtime asset {path}' for path in missing))
 
 
+def building_edge(name):
+    if name.startswith("room-"):
+        return 256
+    if name.startswith("facade-hd-") or name in ("facade-core-glacier.png", "facade-core-loft.png"):
+        return 1024
+    return 512
+
+
 def check_world(assets):
     require_files(assets, ("glassport/daylight.hdr", "glassport/sunset.hdr"))
     materials = assets / "glassport/materials"
-    require_files(materials, (*FACADE_TEXTURES, "sign-sheeting.png",
+    require_files(materials, (*BUILDING_TEXTURES, "sign-sheeting.png",
         "yard-clay-pavers.png", "yard-weathered-cedar.png", "yard-mulch.png",
         "city-granite-plinth.png", "asphalt-shingle-laps.png", *(f"{name}.mip" for name in STREET_MATERIALS)))
+    # Four side-by-side maps with the authored mip tail below the base row.
+    # Reject broken or non-emissive strips before they reach the renderer.
+    for name in BUILDING_TEXTURES:
+        path = materials / name
+        edge = building_edge(name)
+        with path.open("rb") as stream:
+            header = stream.read(26)
+        layout = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">IIB", edge * 4, edge + edge // 2, 8)
+        if header[:25] != layout or header[25:] not in (b"\x02", b"\x06"):
+            raise ValueError(f"Invalid four-map building texture {path}")
     for name, edge in STREET_MATERIALS.items():
         path = materials / f"{name}.mip"
         with path.open("rb") as stream:

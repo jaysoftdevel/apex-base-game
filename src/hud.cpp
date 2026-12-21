@@ -59,11 +59,11 @@ bool Interface::settingArrow(Rect box,const UiInput& input,int direction,bool en
     renderer_.line(x+sign*2.1f,y,x-sign*2.4f,y+4.2f,mark,1.65f);
     return hover && input.click;
 }
-Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,const UiInput& input,int& focus) {
+Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,const UiInput& input,int& focus,bool active) {
     if (rows.empty()) return {};
     const int count=int(rows.size());
-    focus=std::clamp(focus,0,count-1);
-    if (!rows[unsigned(focus)].enabled || input.navigate) {
+    if (active) focus=std::clamp(focus,0,count-1);
+    if (active && (!rows[unsigned(focus)].enabled || input.navigate)) {
         const int direction=input.navigate<0?-1:1;
         for (int i=0;i<count;++i) {
             focus=(focus+direction+count)%count;
@@ -75,13 +75,13 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
         const int i=int(&row-rows.data());
         const float y=rect.y+float(i)*step;
         const bool hover=input.x>=rect.x && input.x<rect.x+rect.w && input.y>=y && input.y<y+rect.h;
-        if (hover && (input.moved || input.click) && row.enabled) focus=i;
-        if (hover && input.click && row.enabled && !row.adjust) clicked={i};
+        if (active && hover && (input.moved || input.click) && row.enabled) focus=i;
+        if (active && hover && input.click && row.enabled && !row.adjust) clicked={i};
     }
     for (const auto& row:rows) {
         const int i=int(&row-rows.data());
         const float y=rect.y+float(i)*step;
-        const bool selected=i==focus && row.enabled;
+        const bool selected=active && i==focus && row.enabled;
         if (selected) {
             renderer_.roundedRect(rect.x,y,rect.w,rect.h,5.f,{.132f,.179f,.101f,.98f});
             renderer_.roundedRect(rect.x+4.f,y+5.f,3.f,rect.h-10.f,1.5f,lime);
@@ -111,7 +111,7 @@ Choice Interface::buttons(std::span<const Button> rows,Rect rect,float step,cons
             label(">",rect.x+rect.w-24,y+rect.h*.5f-10.f,16.f,lime,Mono);
         }
     }
-    if (clicked.row>=0) return clicked;
+    if (!active || clicked.row>=0) return clicked;
     const auto& focused=rows[unsigned(focus)];
     if (focused.enabled && input.adjust && (focused.adjust || focused.toggle.has_value()))
         return {focus,input.adjust};

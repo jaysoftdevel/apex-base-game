@@ -95,7 +95,7 @@ int runApexRelay(int argc,char** argv) {
         const bool maxProfile=mode=="--max-profile" || rtxProfile || rasterProfile || max30Profile;
         const bool routeProfile=minimalProfile || maxProfile || mode=="--route-profile";
         const bool nightReference=mode=="--night-reference" ||
-            mode=="--district-reference" || mode=="--road-reference" || mode=="--architecture-reference";
+            mode=="--district-reference" || mode=="--road-reference" || mode=="--architecture-reference" || mode=="--streetscape-reference";
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
@@ -145,6 +145,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --rtx-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --max30-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --route-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --streetscape-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --architecture-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --road-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --district-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
@@ -334,7 +335,8 @@ int runApexRelay(int argc,char** argv) {
             return 0;
         }
         if (nightReference) {
-            game.captureNightReference(jsd::utf8_path(argv[2]),mode=="--district-reference",mode=="--road-reference",mode=="--architecture-reference");
+            game.captureNightReference(jsd::utf8_path(argv[2]),mode=="--district-reference",mode=="--road-reference",mode=="--architecture-reference",
+                mode=="--streetscape-reference");
             return 0;
         }
         if (capture) {

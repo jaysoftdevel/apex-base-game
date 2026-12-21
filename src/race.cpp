@@ -74,6 +74,7 @@ Race::Race(const OpenWorld& map,CarClass model,Tune tune,V3 ground,V3 forward)
         forward=publicRoad.second;
     }
     racers.front().vehicle.place(world_,ground,forward);
+    racers.front().vehicle.settleWheelContacts(terrain());
 }
 Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,bool freeDrive,RaceGrid mode,
            const OpenWorld* map,std::optional<RaceRules> rules)
@@ -118,6 +119,7 @@ Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,
         racer.aiOffset=racer.gridLane;
         if (openWorld_) continue;
         racer.vehicle.place(world_,track,s,racer.gridLane);
+        racer.vehicle.settleWheelContacts(terrain());
         racer.progress.relocate(track,racer.vehicle.state.position);
         racer.progress.distance=s;
         racer.advanceMark=s;
@@ -177,6 +179,7 @@ bool Race::recoverWater(Racer& racer) {
         return false;
     const auto [position,forward]=city.closestStreetRecovery(current,rf::transformVector(car.pose(1.f),{0,0,1}));
     racer.vehicle.place(world_,position,forward);
+    racer.vehicle.settleWheelContacts(terrain());
     racer.progress.relocate(track,racer.vehicle.state.position);
     racer.input={};
     racer.stuck=racer.withoutProgress=racer.reverseTime=0.f;
@@ -316,6 +319,7 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
 }
 void Race::placeReset(Racer& racer,float s,float offset) {
     racer.vehicle.place(world_,track,s,offset);
+    racer.vehicle.settleWheelContacts(terrain());
     racer.progress.relocate(track,racer.vehicle.state.position);
     racer.progress.distance=s;
     racer.stuck=racer.reverseTime=racer.steerMemory=0;
@@ -369,6 +373,7 @@ void Race::tick(float dt,const Control& input,bool demo) {
                 prior.velocity={};
                 prior.angularVelocity={};
                 player.vehicle.restoreMotion(world_,prior);
+                player.vehicle.settleWheelContacts(terrain());
             }
         }
         collisions(dt);
@@ -391,6 +396,7 @@ void Race::tick(float dt,const Control& input,bool demo) {
             racer.stuck=(v.speed<2.0f || inverted)?racer.stuck+dt:0.f;
             if (outsideCity(v.state.position) || racer.stuck>4.f || racer.progress.projection.distance>track.halfWidth()+25.f) {
                 v.place(world_,track,racer.progress.projection.s,-.42f*laneLimit(track));
+                v.settleWheelContacts(terrain());
                 racer.progress.relocate(track,v.state.position);
                 racer.stuck=racer.reverseTime=racer.steerMemory=0.f;
             }

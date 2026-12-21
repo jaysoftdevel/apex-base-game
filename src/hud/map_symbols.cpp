@@ -171,6 +171,12 @@ PlaceSign placeSign(const Waypoint& place) {
             "Follow Terminal Drive to the arrivals entrance and six-level parking garage."};
     case DestinationKind::RailStation:
         return {PlaceIcon::Metro,railMapColor,"Metro station","G1  /  Trains depart every five minutes in both directions."};
+    case DestinationKind::MotorPark:
+        return {PlaceIcon::Flag,circuitMapColor,"Motor racing circuit",
+            "Enter Northstar Motor Park through the main gate for the oval, infield course and pit lane."};
+    case DestinationKind::RidgeSign:
+        return {PlaceIcon::Ridge,landmarkMapColor,"Hillside landmark",
+            "Look for the GLASSPORT letters on the slope below the summit."};
     case DestinationKind::Mall:
         return {PlaceIcon::Parking,{.55f,.81f,1.f,1},"Shopping mall","Drive inside the parking garage and use the ramps between decks."};
     case DestinationKind::Observatory: case DestinationKind::Windmill:
@@ -192,6 +198,10 @@ void placeIcon(gfx::Renderer& renderer,PlaceIcon icon,float x,float y,float size
         renderer.rect(x+px*size,y+py*size,w*size,h*size,color);
     };
     switch (icon) {
+    case PlaceIcon::Ridge:
+        stroke({{-7.f,5.f},{-1.f,-6.2f},{2.f,-.6f},{4.1f,-3.3f},{7.f,5.f},{-7.f,5.f}},1.4f);
+        stroke({{-3.8f,-.7f},{-1.6f,.2f},{.4f,-1.7f}},1.1f);
+        break;
     case PlaceIcon::Flag:
         stroke({{-5.4f,7.f},{-5.4f,-6.8f},{6.f,-6.8f},{6.f,1.8f},{-5.4f,1.8f}},1.3f);
         tile(-5.3f,-6.5f,3.8f,4.2f); tile(2.4f,-6.5f,3.4f,4.2f); tile(-1.5f,-2.5f,3.9f,4.f);

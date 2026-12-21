@@ -35,6 +35,9 @@ enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
 constexpr int PauseDayNight=10;
 constexpr int PauseTraffic=PauseDayNight+1;
+// Keep the row after traffic free for the debug time controls.
+constexpr int PauseWeatherFirst=PauseTraffic+2;
+constexpr int PauseWeatherCount=1+int(Weather::Count);
 #ifndef NDEBUG
 constexpr int PauseWorldConditions=PauseTraffic+1;
 enum DebugWeatherRow { DebugTime, DebugWeatherCondition, DebugWeatherBack };
@@ -196,7 +199,8 @@ private:
     void partCard(Rect,std::string_view name,std::string_view status,
                   std::string_view price,Color accent,bool selected,bool fitted,bool ready);
     bool settingArrow(Rect,const UiInput&,int direction,bool enabled);
-    Choice buttons(std::span<const Button>,Rect,float step,const UiInput&,int& focus);
+    Choice buttons(std::span<const Button>,Rect,float step,const UiInput&,int& focus,bool active=true);
+    Choice pauseWeather(const WeatherFrame&,const UiInput&,int& focus);
     void map(const Track&,Rect,Color,const Race* race=nullptr);
     void header(std::string_view eyebrow,std::string_view heading);
     void standings(const Championship&,float x,float y,float width);

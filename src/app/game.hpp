@@ -25,6 +25,7 @@ unsigned cycle(unsigned value,int direction,unsigned count);
 class PerformanceTrace;
 class LoadingScreen;
 class CityPreload;
+class CareerAutosave;
 struct FramePhases;
 enum class RouteProfile { Standard, Minimal, Max, Raster, Rtx, Max30 };
 
@@ -54,7 +55,7 @@ public:
     void captureBenchmarkSuite(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
     void captureRouteProfile(const std::filesystem::path& out,RouteProfile mode);
-    void captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture);
+    void captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture,bool streetscape);
     void captureWorkshop(const std::filesystem::path& out);
     void captureCar(const std::filesystem::path& out, CarClass model);
     void captureFleet(const std::filesystem::path& out);
@@ -122,9 +123,10 @@ private:
     void chooseCareerEvent(std::optional<Venue> venue=std::nullopt);
     void cycleCareerEvent(int direction);
     void startCareerRace();
-    void recordCareerCar();
+    void recordCareerCar(bool updatePosition=true);
     void refuel(const FuelSite&);
-    void saveCareer();
+    void saveCareer(bool periodic=false);
+    void checkCareerAutosave(bool flush=false);
     WorkshopProgress& performanceParts();
     BodyProgress& bodyPartsForCar();
     void openRepair(bool towing,const GarageSite* site=nullptr);
@@ -179,6 +181,7 @@ private:
     std::array<WorkshopProgress,carCount> workshop_{};
     std::array<BodyProgress,carCount> body_{};
     Career career_;
+    std::unique_ptr<CareerAutosave> careerAutosave_;
     std::optional<CareerCharacter> pendingCareerCharacter_;
     Facility showroom_=Facility::MotorExchange;
     std::vector<CarClass> showroomCars_;

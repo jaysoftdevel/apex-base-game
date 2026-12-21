@@ -494,8 +494,8 @@ void Game::verifySession() {
         withKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
         car.applyTune(withKit);
         car.nitrousFlow=1.f;
-        require(hoodFov()>ordinary+3.f && renderer_.statistics().speedEffectsApplied,
-            "An equipped car missed the wider nitrous lens or effects");
+        require(hoodFov()<ordinary-.4f && renderer_.statistics().speedEffectsApplied,
+            "An equipped car missed the tighter nitrous lens or effects");
         car.applyTune(withoutKit);
         require(std::abs(hoodFov()-ordinary)<.001f && !renderer_.statistics().speedEffectsApplied,
             "Removing nitrous left old zoom or effects active");
@@ -629,8 +629,41 @@ void Game::verifySession() {
     const auto destination=layout_.facilityWaypoint(Facility::BodyWorks);
     navigation_.select(cityLayout(),cityPosition,destination);
     weather_.advance(211.);
+    race_->setWeather(weather_.sample());
     const auto weatherTime=weather_.sample().seconds;
     show(Screen::Pause);
+    {
+        Input changePanel;
+        changePanel.ui.tab=1;
+        render(1.f/60.f,changePanel,false);
+        require(focus_==PauseWeatherFirst && !weather_.weatherOverride(),"Pause lost automatic weather");
+        Input choose;
+        choose.ui.navigate=-1;
+        choose.ui.accept=true;
+        render(1.f/60.f,choose,false);
+        require(weather_.weatherOverride()==Weather::SeaFog && race_->weather().fog>.9f,
+            "Weather keyboard navigation did not wrap to sea fog");
+        Input point;
+        point.ui.x=990.f;
+        point.ui.y=445.f;
+        point.ui.moved=true;
+        render(1.f/60.f,point,false);
+        require(weather_.weatherOverride()==Weather::SeaFog,"Hover applied a weather preset");
+        point.ui.click=true;
+        render(1.f/60.f,point,false);
+        require(race_->weather().kind==Weather::HeavyRain && race_->weather().rain==1.f,
+            "Clicking the heavy rain label did not change the sky");
+        point.ui.x=930.f;
+        point.ui.y=293.f;
+        render(1.f/60.f,point,false);
+        require(race_->weather().rain==0.f && race_->weather().wetness==1.f,
+            "Clearing the sky instantly dried the road");
+        render(1.f/60.f,choose,false);
+        render(1.f/60.f,changePanel,false);
+        require(screen_==Screen::Pause && !focus_ && !weather_.weatherOverride() &&
+            race_->weather().secondsUntilChange>=0.f && race_->weather().seconds==weatherTime,
+            "Automatic weather moved the clock or failed to return focus to pause actions");
+    }
 #ifndef NDEBUG
     Input openWorldConditions;
     openWorldConditions.ui.navigate=-1;
@@ -686,7 +719,7 @@ void Game::verifySession() {
         weather_.sample().seconds==weatherTime && navigation_.target() &&
         navigation_.target()->name==destination.name,"Continue did not restore the full open-world session");
 #ifndef NDEBUG
-    require(weather_.debugTime()==DebugTimeOfDay::Live && !weather_.debugWeather() &&
+    require(weather_.debugTime()==DebugTimeOfDay::Live && !weather_.weatherOverride() &&
         race_->weather().secondsUntilChange>=0.f,"Debug overrides leaked into the saved forecast");
 #endif
 
@@ -720,6 +753,11 @@ void Game::verifySession() {
     const auto gridCountdown=race_->countdown();
     show(Screen::Pause);
     require(!race_->trafficEnabled(),"Traffic preference was lost on event entry");
+    act({PauseWeatherFirst+1+int(Weather::Overcast)});
+    require(screen_==Screen::Pause && race_->weather().kind==Weather::Overcast &&
+        race_->weather().minuteOfDay()==shiftedMinute && race_->countdown()==gridCountdown,
+        "Weather selection on the grid changed the clock or countdown");
+    act({PauseWeatherFirst});
     focus_=PauseTraffic;
     toggleTraffic.ui.accept=false;
     toggleTraffic.ui.adjust=1;

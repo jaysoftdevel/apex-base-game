@@ -68,16 +68,18 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     }
 
     const auto inView=[&](const rf::VisibilityBounds& bounds) { return visible(bounds,streetLampVisibility); };
-    // Reserve three fog volumes for industrial plumes and one for the shore.
-    // The fifth nearest lamp defines the fade to keep selection continuous.
-    struct MistSlot { float metres=96.f; const gfx::Light* source{}; };
-    std::array<MistSlot,5> mist{};
+    // Lamp shafts occupy the existing additive batch. Keep one extra
+    // candidate so the last slot fades continuously as the car moves.
+    const auto shaftCount=std::array{2u,4u,7u,10u}[quality];
+    const auto shaftLimit=std::array{48.f,65.f,89.f,112.f}[quality];
+    struct Shaft { float metres; const gfx::Light* source; };
+    std::array<Shaft,11> shafts;
+    shafts.fill({shaftLimit,nullptr});
+    const auto sentinel=shafts.begin()+shaftCount;
     const float moisture=std::max(smooth(.085f,.86f,weather.rain),smooth(.21f,.90f,weather.fog));
-    const bool volume=moisture>.001f && quality>=2u &&
-        renderer.settings().effective.volumetricFog>=gfx::Quality::Medium;
     const bool refined=quality>=3u && renderer.settings().requested.illuminationQuality==gfx::Quality::Ultra;
     const auto& optics=renderer.settings().effective;
-    const float lens=optics.bloom!=gfx::Quality::Off && quality>=2u?rf::clamp(optics.bloomStrength*8.f):0.f;
+    const float lens=optics.bloom!=gfx::Quality::Off?rf::clamp(optics.bloomStrength*8.f):0.f;
     const float film=smooth(.10f,.92f,weather.wetness);
     // Keep the emitted flux independent of dry versus wet pavement. The Max
     // surface model handles absorption. Only the path through rain and fog
@@ -124,11 +126,17 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
             light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
             renderer.light(light);
-            if (volume && source.fogScattering>0.f && distance<mist.back().metres && light.direction.y<-.32f) {
-                const auto where=std::lower_bound(mist.begin(),mist.end(),distance,
-                    [](const auto& entry,float d){ return entry.metres<d; });
-                std::move_backward(where,mist.end()-1,mist.end());
-                *where={distance,&source};
+            if (distance<sentinel->metres && source.direction.y<-.32f &&
+                source.type==gfx::LightType::Spot && !scenery::junctionFill(source)) {
+                // Check the shaft, not just the bulb. It may enter the top
+                // of the frame on the approach before its source is visible.
+                const auto center=source.position+source.direction*3.1f;
+                if (view.frustum.intersects({center,{5.f,5.f,5.f}})) {
+                    const auto where=std::upper_bound(shafts.begin(),sentinel,distance,
+                        [](float d,const auto& entry){ return d<entry.metres; });
+                    std::move_backward(where,sentinel,sentinel+1);
+                    *where={distance,&source};
+                }
             }
         }
         if (scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
@@ -157,64 +165,38 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         const float lampGain=refined?rf::mix(4.38f,6.20f,smooth(-.21f,.54f,facing)):4.15f;
         auto color=colored(blend(lampTint,{1,1,1,1},refined?.13f:.19f),lampGain);
         color.a=power*(.26f+.74f*smooth(6.f,61.f,distance))*rf::mix(1.f,.48f,far)*opticScale*fade*aperture*throughAir;
-        if (lens>0.f && distance<260.f) {
-            auto spill=colored(lampTint,refined?.64f:.72f);
-            spill.a=lens*power*aperture*opticScale*throughAir*(.47f+.53f*moisture)*
-                smooth(3.f,15.f,distance)*(1.f-smooth(102.f,260.f,distance));
-            if (spill.a>.003f) glows.push_back({source.position+V3{0,-.10f,0},{},spill,
-                (refined?.84f:.74f)+.005f*distance+(refined?.71f:.42f)*moisture,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
-        }
-        if (!volume && quality>=1u && moisture>.01f && distance<138.f && distance>3.f) {
-            // The broad additive impostor is a fallback. Avoid duplicating
-            // the aerosol pass, particularly when driving below a lamp.
-            auto veil=colored(source.color,1.82f);
-            veil.a=moisture*power*aperture*smooth(3.f,15.f,distance)*
-                (1.f-smooth(98.f,138.f,distance))*.112f;
-            if (refined) {
-                // In-scatter grows along the line of sight then falls with
-                // extinction. Wet ground by itself never spawns a lens veil.
-                const float scatter=1.f-throughAir;
-                veil.a*=throughAir*(.56f+2.35f*scatter);
-            }
-            if (veil.a>.002f) glows.push_back({source.position+source.direction*.43f,{},veil,
-                2.45f+moisture*1.35f,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
+        // A coronal fringe and aperture rays are local to the same optical
+        // centre. Never add a shifted copy below or in front of the fixture.
+        if (lens>0.f && sightLength<182.f && sightLength>.1f) {
+            const auto eyeRay=sightLine*(-1.f/sightLength);
+            const float forward=rf::dot(view.forward,eyeRay);
+            const float x=std::abs(rf::dot(view.right,eyeRay))/(std::max(.01f,forward)*view.horizontal);
+            const float y=std::abs(rf::dot(view.up,eyeRay))/(std::max(.01f,forward)*view.vertical);
+            const float frame=1.f-smooth(.83f,.995f,std::max(x,y));
+            const float incidence=smooth(-.04f,.76f,facing)*smooth(.56f,.995f,forward);
+            auto flare=colored(lampTint,refined?1.58f:1.26f);
+            flare.a=lens*power*frame*incidence*opticScale*throughAir*(.56f+.44f*moisture)*
+                smooth(3.f,10.f,sightLength)*(1.f-smooth(68.f,182.f,sightLength));
+            if (flare.a>.003f && forward>0.f)
+                glows.push_back({source.position,{},flare,.68f+.022f*sightLength,0.f,0.f,.015f,0.f,
+                    gfx::ParticleStyle::LensFlare,{}});
         }
         if (color.a>=.004f)
-            glows.push_back({source.position+V3{0,-.055f,0},{},color,size,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
+            glows.push_back({source.position,{},color,size,0.f,0.f,.025f,0.f,gfx::ParticleStyle::Light,{}});
     });
-    if (volume) for (unsigned i=0;i<4u && mist[i].source;++i) {
-        const auto& lamp=*mist[i].source;
-        const float weight=smooth(0.f,14.f,mist.back().metres-mist[i].metres)*
-            (1.f-smooth(59.f,96.f,mist[i].metres));
-        if (weight<=.001f) continue;
-        gfx::FogVolume fog;
-        fog.position=lamp.position+lamp.direction*3.6f;
-        fog.halfExtent={5.8f,4.35f,5.8f};
-        fog.density=.0073f*power*weight*moisture;
-        fog.albedo={.74f,.85f,.91f,1.f};
-        fog.noiseScale=.186f;
-        fog.anisotropy=.34f;
-        fog.velocity=weather.wind*.34f;
-        if (refined) {
-            // Centre the denser aerosol on the cone. The emitter spectrum
-            // supplies the faint scattered component beyond the renderer's
-            // nearest volumetric-light slots. Optical density already carries
-            // the distance fade, lamp power and water content.
-            const float reach=std::clamp(3.45f/std::max(.32f,-lamp.direction.y),3.45f,5.25f);
-            const float radius=std::clamp(reach*std::tan(std::min(.89f,lamp.innerCone))+.8f,2.4f,5.3f);
-            fog.position=lamp.position+lamp.direction*reach;
-            fog.halfExtent={radius,3.8f,radius};
-            // Broaden the pool across the fixture instead of projecting a
-            // uniform ball. Preserve the integrated optical thickness.
-            const float extra=std::min(1.7f,rf::length(lamp.sourceSpan)*2.6f);
-            const auto across=lamp.sourceSpan/std::max(.01f,rf::length(lamp.sourceSpan));
-            fog.halfExtent.x+=extra*std::abs(across.x);
-            fog.halfExtent.z+=extra*std::abs(across.z);
-            fog.density*=radius/std::sqrt(fog.halfExtent.x*fog.halfExtent.z);
-            fog.emission=colored(lamp.color,.082f*rf::clamp(lamp.intensity/1450.f));
-            fog.anisotropy=rf::mix(.34f,.48f,weather.fog);
-        }
-        renderer.fogVolume(fog);
+    for (auto i=shafts.begin();i!=sentinel && i->source;++i) {
+        const auto& lamp=*i->source;
+        const float weight=smooth(0.f,11.f,sentinel->metres-i->metres)*
+            (1.f-smooth(shaftLimit*.65f,shaftLimit,i->metres));
+        const float reach=std::min(lamp.radius,std::clamp(6.45f/-lamp.direction.y,5.f,8.5f));
+        const float radius=reach*std::tan(std::clamp(lamp.innerCone*.76f,.25f,.53f));
+        const float aperture=std::clamp(lamp.sourceRadiusMetres,.055f,.19f);
+        auto tint=lamp.color;
+        const float flux=std::clamp(lamp.intensity/950.f,.46f,1.26f);
+        tint.a=power*weight*flux*(.030f+.19f*moisture)*std::exp(-i->metres*opticalExtinction);
+        if (tint.a>.0015f)
+            glows.push_back({lamp.position,lamp.direction*reach,tint,radius,0.f,0.f,aperture,0.f,
+                gfx::ParticleStyle::LightCone,{}});
     }
     return shadows;
 }

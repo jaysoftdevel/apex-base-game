@@ -186,6 +186,7 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         p.previous.y+=lift;
         p.projection=track.project(state.position);
         v.restoreMotion(world_,state);
+        v.settleWheelContacts(terrain());
     }
     passages_={};
     if (format>=RaceCheckpoint::RivalTiming && racers.size()>1u) {

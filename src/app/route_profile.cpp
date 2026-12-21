@@ -1,5 +1,6 @@
 #include "load_progress.hpp"
 #include "game.hpp"
+#include "verify_junction_lighting.hpp"
 #include "performance_trace.hpp"
 
 #include <algorithm>
@@ -152,18 +153,19 @@ void positionPlayer(Race& race,const Route& route,float metres,float speed) {
     const auto heading=route.heading(metres);
     const float yaw=std::atan2(heading.x,heading.z)*.5f;
     auto body=car.state;
-    body.position=route.at(metres)+V3{0,car.spec().ride+car.setup.rideOffset+.025f,0};
+    body.position=route.at(metres)+V3{0,car.spec().ride+car.setup.rideOffset,0};
     body.rotation={0,std::sin(yaw),0,std::cos(yaw)};
     body.velocity=heading*speed;
     body.angularVelocity={};
     car.restoreMotion(race.world(),body);
+    car.settleWheelContacts(race.terrain());
     car.gear=speed<0.f?-1:speed>48.f?5:speed>1.f?3:1;
     car.rpm=speed>1.f?car.spec().redline*.57f:car.spec().idle;
 }
 
 } // namespace
 
-void Game::captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture) {
+void Game::captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture,bool streetscape) {
     std::filesystem::create_directories(out);
     if (!std::filesystem::is_empty(out)) throw std::runtime_error("Choose a fresh downtown reference output folder");
     const auto route=nightReferenceRoute(cityLayout());
@@ -183,7 +185,7 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         options.renderer.reflections=gfx::Quality::Low;
         options.renderer.globalIllumination=gfx::GlobalIllumination::AmbientProbe;
         options.renderer.shadows=gfx::Quality::Low;
-        options.renderer.volumetricFog=gfx::Quality::Off;
+        options.renderer.volumetricFog=streetscape?gfx::Quality::Medium:gfx::Quality::Off;
         options.renderer.stochasticLighting=false;
         options.renderer.reservoirLighting=false;
         options.renderer.autoExposure=false;
@@ -196,10 +198,10 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
     std::ofstream metadata(out/"reference.txt");
     metadata.exceptions(std::ios::failbit|std::ios::badbit);
     metadata.imbue(std::locale::classic());
-    metadata<<(architecture?"recipe=5\n":roads?"recipe=4\n":daylight?"recipe=3\n":"recipe=2\n")<<"game_version=" APEX_RELAY_VERSION "\n"
+    metadata<<(streetscape?"recipe=6\n":architecture?"recipe=5\n":roads?"recipe=4\n":daylight?"recipe=3\n":"recipe=2\n")<<"game_version=" APEX_RELAY_VERSION "\n"
         <<"engine_version="<<jsd_game_engine_version()<<'\n'
         <<"backend="<<rf::graphicsPathName(driver.path)<<'\n'<<"adapter="<<driver.renderer<<'\n'
-        <<"route="<<(architecture?"Glassport architecture":roads?"Glassport roads":route.roads)<<'\n'<<"route_metres="<<(roads || architecture?0.f:route.length())<<'\n'
+        <<"route="<<(streetscape?"Glassport streetscape":architecture?"Glassport architecture":roads?"Glassport roads":route.roads)<<'\n'<<"route_metres="<<(roads || architecture || streetscape?0.f:route.length())<<'\n'
         <<"preset="<<(driver.isSoftware()?"High (software reference)":"High")<<'\n'
         <<"fov="<<fov<<'\n'<<"width="<<platform_.width<<'\n'<<"height="<<platform_.height<<'\n'
         <<"preload_limit="<<preloadLimit<<'\n'<<"settle_frames="<<settleFrames<<'\n';
@@ -208,12 +210,12 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
     actor.addCityScenery(scene_.cityArt());
     scene_.prepareDrivingVehicles(actor,{});
     actor.carLights=true;
-    if (roads || architecture) {
+    if (roads || architecture || streetscape) {
         const auto& city=cityLayout();
         const auto& world=scene_.cityArt();
         const auto& highway=city.highway();
         const auto& sections=highway.sections();
-        std::ofstream inventory(out/(architecture?"views.csv":"roads.csv"));
+        std::ofstream inventory(out/((architecture || streetscape)?"views.csv":"roads.csv"));
         inventory.exceptions(std::ios::badbit|std::ios::failbit);
         inventory.imbue(std::locale::classic());
         inventory<<"frame,eye_x,eye_y,eye_z,target_x,target_y,target_z,fov_deg,missing_structures,pending_mips\n";
@@ -248,6 +250,83 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
                 <<','<<scene_.missingProfiledCityMeshes()<<','<<scene_.cityStreamingStats().visibleMipsPending<<std::endl;
             std::cout<<name<<std::endl;
         };
+        if (streetscape) {
+            const auto& audit=world.fixtureAudit;
+            std::cout<<audit.sampled<<" placement checks, "<<audit.avoided<<" rejected, "<<audit.checked
+                <<" reserved volumes checked, "<<audit.conflicts<<" deck conflicts\n"
+                <<world.hydrants<<" hydrants, "<<world.recyclingStations<<" recycling stations, "
+                <<world.foodCourts.size()<<" food courts and "<<world.downtownTrees<<" street trees"<<std::endl;
+            std::cout<<world.airportGuideSigns<<" airport guides"<<std::endl;
+            verifyJunctionFixtures(city,world);
+            if (!audit.checked || audit.conflicts || !world.hydrants || !world.recyclingStations ||
+                world.foodCourts.empty() || world.airportGuideSigns<10u)
+                throw std::runtime_error("Incomplete streetscape or unresolved structural clearance");
+            constexpr V3 up{0,1,0};
+            const auto eyeAt=[&](V3 p,float height) {
+                return V3{p.x,city.elevation(p.x,p.z)+height,p.z};
+            };
+            // Exclude the last metre occupied by the subject itself, including
+            // a sign's breakable posts or the front face of a reception desk.
+            const auto visible=[&](V3 eye,V3 target) {
+                const auto ray=target-eye;
+                const float end=1.f-1.f/std::max(rf::distance(eye,target),1.f);
+                return std::ranges::none_of(world.obstacles,[&](const auto& ob) {
+                    const auto e=ob.halfExtent+V3{.24f,.15f,.24f};
+                    const auto d=rf::rotate(eye-ob.position,-ob.yaw);
+                    if (std::abs(d.x)<e.x && std::abs(d.y)<e.y && std::abs(d.z)<e.z) return true;
+                    const float t=rf::rayBox(d,rf::rotate(ray,-ob.yaw),{e*-1.f,e});
+                    return t>=0.f && t<end;
+                });
+            };
+            const auto tower=std::ranges::find_if(world.mapBuildings,[&](const auto& plot) {
+                return plot.tower && plot.streetAccess && plot.sourceStreet && plot.facadeFamily==FacadeFamily::Glass &&
+                    plot.roofHeight>130.f && plot.halfWidth>11.f;
+            });
+            if (tower==world.mapBuildings.end()) throw std::runtime_error("Missing glass tower lobby");
+            const auto door=tower->streetAccess->door;
+            const auto foyer=door+tower->front*10.f+tower->right*3.f+up*1.65f;
+            shot("reception",foyer,door+up*2.65f,false,56.f);
+            shot("facade",eyeAt(door+tower->front*20.f-tower->right*8.f,2.4f),door+up*8.6f,false,63.f);
+            const auto& court=world.foodCourts.front();
+            auto marketEye=eyeAt(court.center+court.front*9.f,1.94f);
+            auto marketTarget=court.center+up*1.29f;
+            for (const auto& patio:world.foodCourts) {
+                const auto eye=eyeAt(patio.center+patio.front*9.5f+rf::cross(up,patio.front)*2.1f,2.08f);
+                if (!visible(eye,patio.center+up*1.3f)) continue;
+                marketEye=eye;
+                marketTarget=patio.center+up*1.3f;
+                break;
+            }
+            shot("market",marketEye,marketTarget,false,51.f);
+            bool signSeen=false;
+            for (const auto& board:world.advanceSigns) {
+                const auto across=rf::cross(up,board.normal);
+                const auto focus=board.position+up*3.13f;
+                const auto eye=eyeAt(board.position-board.normal*4.8f-across*2.55f,1.83f);
+                if (!visible(eye,focus) || !visible(eye,focus+across) || !visible(eye,focus-across)) continue;
+                shot("reverse",eye,focus,false,35.f);
+                signSeen=true;
+                break;
+            }
+            if (!signSeen) throw std::runtime_error("No clear rear view of a street guide");
+            for (const auto& guide:world.highwayGuideSigns) if (guide.kind==HighwayGuideKind::Entrance) {
+                const auto board=motorwayEntryBoard(highway,guide.exitRamp,guide.station);
+                if (!board) continue;
+                const auto eye=sections[guide.exitRamp].at(std::max(0.f,guide.station-13.f)).center+up*1.65f;
+                shot("on-ramp",eye,board->center,false,36.f);
+                break;
+            }
+            shot("lobby-night",foyer,door+up*2.65f,true,56.f);
+            const auto& road=city.streets().at(*tower->sourceStreet);
+            const float s=road.project(door).along;
+            const bool along=s<road.length*.5f;
+            const auto lane=road.laneCenter(along,0);
+            const float step=along?1.f:-1.f;
+            const auto pos=eyeAt(road.at(s,lane),1.55f);
+            const auto look=eyeAt(road.at(std::clamp(s+step*30.f,0.f,road.length),lane),4.3f);
+            shot("streetlights",pos,look,true,61.f);
+            return;
+        }
         if (architecture) {
             unsigned glass=0,cast=0,heritage=0,towers=0,assigned=0,stationScreens=0;
             float peak=0.f;

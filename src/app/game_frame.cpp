@@ -286,6 +286,7 @@ void Game::updateMusic(const Input& input) {
     audio_.setMusic(program,musicGain,program==MusicProgram::Radio && menu_.radioMuted);
 }
 bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
+    checkCareerAutosave();
     if (input.quit || quit_) {
         if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
         saveSession(false);

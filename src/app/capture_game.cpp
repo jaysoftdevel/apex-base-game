@@ -343,6 +343,7 @@ void Game::capture(const std::filesystem::path& out) {
         throw std::runtime_error("Releasing orbit at driving speed did not restore the chase camera");
     const auto ground=[&](V3 p) { p.y=layout_.elevation(p.x,p.z); return p; };
     inspectCar.place(race_->world(),ground(position),rf::rotate(parkForward,.32f));
+    inspectCar.settleWheelContacts(race_->terrain());
     for (const auto chaseView:{CameraView::Chase,CameraView::Close,CameraView::FarChase}) {
         view_=chaseView;
         scene_.cameraCut();
@@ -364,6 +365,7 @@ void Game::capture(const std::filesystem::path& out) {
             throw std::runtime_error("The chase camera did not follow the car's direction of travel during a slide");
     }
     inspectCar.place(race_->world(),ground(position),parkForward);
+    inspectCar.settleWheelContacts(race_->terrain());
     view_=CameraView::Cockpit;
     scene_.cameraCut();
     const auto cockpitView=render(.125f,{});
@@ -379,6 +381,7 @@ void Game::capture(const std::filesystem::path& out) {
         throw std::runtime_error("Releasing middle mouse did not return to the cockpit");
     view_=CameraView::Chase;
     inspectCar.place(race_->world(),ground(position),parkForward);
+    inspectCar.settleWheelContacts(race_->terrain());
     scene_.cameraCut();
     Input worldMap;
     worldMap.map=true;
@@ -432,6 +435,7 @@ void Game::capture(const std::filesystem::path& out) {
         const auto& road=city.streets()[garage.approach.street];
         const V3 from=ground(road.at(garage.approach.along-30.f,garage.streetSide*2.15f));
         inspectCar.place(race_->world(),from,road.direction);
+        inspectCar.settleWheelContacts(race_->terrain());
         navigation_.update(city,inspectCar.state.position);
         scene_.cameraCut();
         captureFrame("waypoint-driving-hud");
@@ -449,6 +453,7 @@ void Game::capture(const std::filesystem::path& out) {
         if (ray(0.f) || !ray(GarageSite::doorHalfWidth+.80f))
             throw std::runtime_error("The garage doorway does not match its physical walls");
         inspectCar.place(race_->world(),ground(garage.at(0.f,garage.apron+3.6f)),garage.outward*-1.f);
+        inspectCar.settleWheelContacts(race_->terrain());
         navigation_.update(city,inspectCar.state.position);
         scene_.cameraCut();
         for (int i=0;i<5;++i) render(1.f/60.f,{});
@@ -558,6 +563,7 @@ void Game::capture(const std::filesystem::path& out) {
         inspectCar.applyTune(stock);
         inspectCar.damage={};
         inspectCar.place(race_->world(),ground(position),parkForward);
+        inspectCar.settleWheelContacts(race_->terrain());
         scene_.cameraCut();
     }
     const auto unmodifiedWeather=race_->weather();
@@ -632,6 +638,7 @@ void Game::capture(const std::filesystem::path& out) {
     const auto placeForCapture=[&](V3 ground,V3 forward) {
         ground.y=layout_.elevation(ground.x,ground.z);
         race_->racers.front().vehicle.place(race_->world(),ground,rf::normalized(forward));
+        race_->racers.front().vehicle.settleWheelContacts(race_->terrain());
         scene_.cameraCut();
     };
     const auto onCourse=[&](Venue venue,float position) {
@@ -783,6 +790,7 @@ void Game::capture(const std::filesystem::path& out) {
     placeForCapture(position,parkForward);
     for (const auto& event:layout_.events()) {
         race_->racers.front().vehicle.place(race_->world(),event.position,event.forward);
+        race_->racers.front().vehicle.settleWheelContacts(race_->terrain());
         tick(1.f/60.f,{});
         captureFrame("world-start-"+std::to_string(unsigned(event.venue)));
         const bool unlocked=raceUnlocked(event.venue,careerCarRating(activeModel_,activeTune_).raceClass,
@@ -841,6 +849,7 @@ void Game::capture(const std::filesystem::path& out) {
         constexpr float station=-24.f, speed=24.f;
         const auto direction=race_->track.at(station).tangent;
         car.place(race_->world(),race_->track,station,0.f);
+        car.settleWheelContacts(race_->terrain());
         race_->world().velocity(car.body,direction*speed);
         car.finishTick(race_->world());
         for (unsigned k=0;k<car.wheels.size();++k) car.wheels[k].omega=speed/car.spec().radius(k<2);

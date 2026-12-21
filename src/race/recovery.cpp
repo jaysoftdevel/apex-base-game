@@ -1,3 +1,4 @@
+#include "northstar.hpp"
 #include "race.hpp"
 #include "vehicle_clearance.hpp"
 
@@ -52,6 +53,28 @@ std::optional<RecoveryPose> motorwayRecovery(const Highway& highway,const Highwa
 
 template<class Clear>
 std::optional<RecoveryPose> streetRecovery(const CityLayout& city,V3 position,V3 heading,Clear&& clear) {
+    if (northstar::reserved(position)) {
+        // A reset on the enclosed course must stay inside the barriers. Follow
+        // the nearest racing lane, preserving direction even on a reverse lap.
+        std::optional<RecoveryPose> best;
+        float score=std::numeric_limits<float>::max();
+        for (auto r:northstar::routes) {
+            const auto& route=northstar::path(r);
+            for (std::size_t i=1;i<route.size();++i) {
+                const auto p=route[i-1];
+                const float distance=rf::flatDistance(p,position);
+                if (distance>=score) continue;
+                auto tangent=rf::normalized(route[i]-p);
+                const float dot=rf::dot(tangent,heading);
+                if (dot<0.f) tangent=tangent*(-1.f);
+                const float cost=distance+5.f*(1.f-std::min(1.f,std::abs(dot)));
+                if (cost>=score || !clear(p,tangent)) continue;
+                best=RecoveryPose{p,tangent};
+                score=cost;
+            }
+        }
+        if (best) return best;
+    }
     const auto [anchor,preferred]=city.recoveryPoint(position,heading);
     const auto nearest=city.nearestRoad(anchor,true);
     const auto& streets=city.streets();
@@ -116,6 +139,7 @@ bool Race::resetPlayer() {
         if (!safe) return false;
         service();
         car.place(world_,safe->ground,safe->heading);
+        car.settleWheelContacts(terrain());
         player.input={};
         ++player.recoveries;
         return true;

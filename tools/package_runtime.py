@@ -13,7 +13,8 @@ import zlib
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from build_versions import read_version
-from check_assets import CAREER_ACTORS, CAREER_ROSTER, FACADE_TEXTURES, STARTUP_ART, check_game, check_vehicles, check_world
+from check_assets import (BUILDING_TEXTURES, CAREER_ACTORS, CAREER_ROSTER, FACADE_TEXTURES, STARTUP_ART,
+                          building_edge, check_game, check_vehicles, check_world)
 
 
 GAME = Path(__file__).resolve().parents[1]
@@ -80,9 +81,23 @@ def copy_material_input(source, target):
 
 
 def require_cooked_facades(compiled):
-    for texture in FACADE_TEXTURES:
-        if not (compiled / Path(texture).with_suffix(".mip")).is_file():
+    for texture in BUILDING_TEXTURES:
+        path = compiled / Path(texture).with_suffix(".mip")
+        if not path.is_file():
             raise RuntimeError(f"The texture cooker did not produce the chain for {texture}")
+        edge = building_edge(texture)
+        with path.open("rb") as stream:
+            header = stream.read(12)
+        if header != struct.pack("<8sHBB", b"JSDMIP3\0", edge, 4, 3):
+            raise RuntimeError(f"Expected BC7, BC5, surface and emission maps for {texture}")
+        # A partial mip tail would first fail when the low-resolution chain
+        # is opened. Verify all levels before publishing the pack.
+        size = len(header)
+        while edge:
+            size += 3 * 4 * edge**2 + 2 * 16 * ((edge + 3) // 4)**2
+            edge //= 2
+        if path.stat().st_size != size:
+            raise RuntimeError(f"Incomplete or invalid mip chain for {texture}")
 
 
 def run_material_cooker(cooker, inputs, compiled):
@@ -96,7 +111,7 @@ def cook_facades(cooker, out):
         work = Path(temp)
         inputs, compiled = work / "input", work / "compiled"
         inputs.mkdir()
-        for texture in sorted(source / name for name in FACADE_TEXTURES):
+        for texture in sorted(source / name for name in BUILDING_TEXTURES):
             copy_material_input(texture, inputs / texture.name)
         run_material_cooker(cooker, inputs, compiled)
         require_cooked_facades(compiled)
@@ -110,7 +125,7 @@ def world_payload(cooker, work, compiled_facades=None):
     compiled = work / "materials"
     material_input = work / "active-materials"
     material_input.mkdir()
-    cached = set(FACADE_TEXTURES) if compiled_facades else set()
+    cached = set(BUILDING_TEXTURES) if compiled_facades else set()
     for file in source.glob("*.png"):
         if file.name not in LEGACY_FACADES and file.name not in cached:
             copy_material_input(file, material_input / file.name)

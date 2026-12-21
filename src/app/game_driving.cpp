@@ -42,11 +42,13 @@ void Game::fastTravelToEvent(Venue venue) {
     prepareCity(arrival.position);
     const auto departure=vehicle.state;
     vehicle.place(race_->world(),arrival.position,arrival.forward);
+    vehicle.settleWheelContacts(race_->terrain());
     try {
         prepareDrivingView(*race_,weather_.sample(),lightsOn_,
             menu_.careerMode?std::optional(career_.character()):std::nullopt);
     } catch (const LoadingAborted&) {
         vehicle.restoreMotion(race_->world(),departure);
+        vehicle.settleWheelContacts(race_->terrain());
         throw;
     }
     audio_.resetListener();
@@ -334,8 +336,10 @@ void Game::tick(float dt,const Input& input,const DrivingAdvance* prepared) {
         careerSaveTime_+=dt;
         if (careerSaveTime_>=22.f) {
             careerSaveTime_=0.f;
-            recordCareerCar();
-            saveCareer();
+            // career.txt has no respawn field. Leave the all-street recovery
+            // search to transitions that actually need a return position.
+            recordCareerCar(false);
+            saveCareer(true);
         }
     }
     recordPlayerFinish();

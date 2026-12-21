@@ -110,14 +110,13 @@ inline void testTireSmoke() {
                 check(!wheel.rubberSmoke,"Normal driving or ABS braking emitted tire smoke");
         }
     }
-    car.driftBlend=1.f;
-    car.state.velocity={7.f,0.f,17.f};
     std::vector<rf::gfx::ParticleSprite> sprites;
-    scene_detail::drawStreetInk(sprites,car,car.pose(1.f),12.,0.f,3u);
-    check(sprites.empty(),"A drift flag produced decorative clouds without tire work");
-    scene_detail::drawStreetInk(sprites,car,car.pose(1.f),12.,1.f,3u);
-    for (const auto& sprite:sprites)
-        check(sprite.style==rf::gfx::ParticleStyle::InkTrail,"Nitrous reintroduced coloured tire clouds");
+    scene_detail::drawInkFlame(sprites,{},{0,0,-1},0.f,12.);
+    check(sprites.empty(),"An inactive exhaust emitted NOS effects");
+    scene_detail::drawInkFlame(sprites,{},{0,0,-1},1.f,12.);
+    check(sprites.size()==1u && sprites.front().style==rf::gfx::ParticleStyle::InkFlame &&
+        sprites.front().color.r>sprites.front().color.g && sprites.front().color.g>sprites.front().color.b &&
+        rf::length(sprites.front().position)<.25f,"NOS must stay warm and confined to the outlet");
 }
 
 } // namespace relay

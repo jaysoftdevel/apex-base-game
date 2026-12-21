@@ -20,6 +20,8 @@
 #include "scenery/skyline_windows.hpp"
 #include "scene/city_detail.hpp"
 #include "city_lod_tests.hpp"
+#include "window_room_tests.hpp"
+#include "facade_palette_tests.hpp"
 #include "scene/metro_lift.hpp"
 #include "rain_cover.hpp"
 #include "scene/city_preparation.hpp"
@@ -36,6 +38,8 @@
 #include "scenery/highway_concrete.hpp"
 #include "scenery/highway_groves.hpp"
 #include "../apex-world/tests/bridge_seams.hpp"
+#include "../apex-world/tests/fixture_clearance.hpp"
+#include "../apex-world/tests/manhole_vents.hpp"
 #include "../apex-world/tests/workshop_floors.hpp"
 #include "scene/wet_reflections.hpp"
 #include "city_benchmark.hpp"
@@ -49,11 +53,18 @@
 #include "vehicle/tire_contact.hpp"
 #include "workshop.hpp"
 #include "tire_smoke_tests.hpp"
+#include "wall_grind_tests.hpp"
+#include "manhole_steam_tests.hpp"
+#include "speed_optics_tests.hpp"
 #include "clock_toggle_tests.hpp"
 #include "wet_persistence.hpp"
 #include "foliage_tests.hpp"
 #include "registration_tests.hpp"
 #include "vehicle_shadow_tests.hpp"
+#include "career_autosave.hpp"
+#include "wheel_support_tests.hpp"
+#include "stream_roots.hpp"
+#include "northstar_tests.hpp"
 
 #include <chrono>
 #include <bit>
@@ -1365,6 +1376,7 @@ void cityNetwork() {
 void streetDetails() {
     const auto& city=cityLayout();
     const auto plan=scenery::planAsphaltRepairs(city);
+    scenery::test::manholeVents(city,plan);
     const auto repeat=scenery::planAsphaltRepairs(city);
     require(plan.size()==repeat.size(),"Street repair plan changed on reload");
     std::array<unsigned,16> counts{};
@@ -2997,6 +3009,20 @@ void worldMapOrientation() {
     require(rf::flatDistance(map(pin),{654.f,0.f,213.f})<.001f &&
         rf::flatDistance(map.locate(654.f,213.f),pin)<.001f,"Dragging changed the world point under the cursor");
 
+    WorldMapProjection region{{432.f,0.f,385.f},{},.05f};
+    const auto& city=cityLayout();
+    const auto terminal=region(city.roadPosition(city.airportArrival()));
+    const auto raceway=region(northstar::origin);
+    const auto gate=region(northstar::path(northstar::Route::Access).front());
+    require(terminal.x<region.origin.x && terminal.z<region.origin.z &&
+        raceway.x>region.origin.x && raceway.z<region.origin.z &&
+        gate.x>region.origin.x && gate.z<region.origin.z,
+        "Airport and raceway must occupy opposite northern quadrants on the driving map");
+    region.zoomAt(gate.x,gate.z,.28f);
+    region.drag(-32.f,27.f);
+    require(rf::flatDistance(region.locate(gate.x-32.f,gate.z+27.f),
+        northstar::path(northstar::Route::Access).front())<.01f,"Lost the raceway gate on pan and zoom");
+
     // Compare the signed screen turn with the actual driver's right on both
     // carriageways. This also covers arbitrary headings around the beltway.
     const auto& ring=cityLayout().highway().sections().front();
@@ -3457,6 +3483,7 @@ void collisionIntegration() {
     Race race(Venue::Lakeside,CarClass::Boss302,{},1,initialGrid());
     for (int i=0;i<460;++i) race.tick(step,{});
     auto& v=race.racers[0].vehicle;
+    relay::test::wallGrind(v);
     constexpr float s=-21.f;
     const auto point=race.track.at(s);
     const std::array<WorldObstacle,1> wall{WorldObstacle{race.track.lane(s,race.track.halfWidth()+1.16f,.72f),
@@ -3471,7 +3498,7 @@ void collisionIntegration() {
     for (int i=0;i<66;++i) {
         race.tick(step,{});
         for (const auto& hit:race.takeImpacts())
-            detached|=hit.racer==0 && hit.impact.shedHood;
+            detached|=hit.racer==0 && hit.impact.shedHood && hit.wallMetal>=0.f;
     }
     require(detached && !race.debris().empty() && v.healthPower()<.70f,"wall collision did not alter the drivetrain and spawn physical debris");
     require(v.damage.scarCount>0 && v.damage.scars[0].abrasion>.3f &&
@@ -4055,6 +4082,7 @@ void junctionGuidance() {
     for (const auto& sign:warnings) {
         const auto& exit=roads.at(sign.exitRamp);
         const auto& source=roads.at(sign.section);
+        require(exit.hasDeparture() && !source.entryRamp(),"An on-ramp carries or is advertised by an exit sign");
         float distance=distanceTo(source,sign.station,departureOpening(exit),sign.side);
         if (sign.via!=~0u) {
             const auto& link=roads.at(sign.via);
@@ -4068,16 +4096,57 @@ void junctionGuidance() {
     }
     for (unsigned i=0;i<roads.size();++i) {
         const auto& road=roads[i];
-        if (road.mainline() || (road.entrance && !road.connector())) continue;
-        require(coverage[i]==7u,"Missing 1000, 500 or 200 metre exit warning");
+        if (road.hasDeparture()) require(coverage[i]==7u,"Missing 1000, 500 or 200 metre exit warning");
+        if (!road.entryRamp()) {
+            require(!motorwayEntryBoard(highway,i,9.f),"An entrance guide can be placed on a motorway or exit");
+            continue;
+        }
+        require(!coverage[i] && !motorwayEntryBoard(highway,i,road.length()-1.f) &&
+            atMotorwayEntry(highway,road.mergeHighway,road.mergeDistance,road.mergeSide),
+            "The mainline end of an entrance accepts a guide or a departure warning");
+        bool fits=false;
+        for (float distance=9.f;distance<=57.f;distance+=2.f) {
+            const auto board=motorwayEntryBoard(highway,i,distance);
+            if (!board) continue;
+            const auto at=road.at(distance);
+            const float edge=rf::dot(board->center-at.center,at.right)+MotorwayEntryBoard::width*.5f;
+            require(edge< -road.laneHalfWidth()-1.f &&
+                rf::dot(board->normal,rf::cross(at.right,V3{0,1,0}))<-.99f &&
+                distance<road.stations[road.levelStart].distance,
+                "A ramp direction panel overhangs its lane, faces away from traffic or reaches the merge");
+            fits=true;
+        }
+        require(fits,"An entrance has no upstream verge available for its direction panel");
     }
+    const auto arrows=motorwayLaneArrows(highway);
+    std::array<unsigned,3> arrowCounts{};
+    for (unsigned i=0;i<arrows.size();++i) {
+        const auto& mark=arrows[i];
+        const auto& host=roads.at(mark.section);
+        const auto at=host.at(mark.station);
+        require(host.mainline() && at.auxiliary(mark.side)>=Highway::auxiliaryLaneWidth*(float(mark.lane)+.98f),
+            "An arrow is outside the full-width auxiliary lane");
+        if (mark.direction==MotorwayLaneArrow::Direction::Depart)
+            require(!atMotorwayEntry(highway,mark.section,mark.station,mark.side),
+                "A departure arrow points into a motorway entrance");
+        for (unsigned j=0;j<i;++j) {
+            const auto& previous=arrows[j];
+            if (previous.section!=mark.section || previous.side!=mark.side || previous.lane!=mark.lane) continue;
+            const float gap=previous.station-mark.station;
+            require(std::abs(host.ring()?std::remainder(gap,host.length()):gap)>=14.f,
+                "Two motorway arrows overlap on a shared lane");
+        }
+        ++arrowCounts[unsigned(mark.direction)];
+    }
+    require(std::ranges::all_of(arrowCounts,[](unsigned n){ return n>0u; }),
+        "Motorway marking plan is missing a lane transition type");
     for (const auto& board:boards) {
         require(board.metres[0]>=950.f && board.metres[1]>board.metres[0]+480.f,
             "Destination board lacks distinct medium and long distances");
         for (unsigned i=0;i<2;++i) {
             const auto& ramp=roads.at(board.ramps[i]);
             const float distance=distanceTo(roads.at(board.section),board.station,departureOpening(ramp),board.side);
-            require(ramp.mergeHighway==board.section && ramp.mergeSide==board.side &&
+            require(!ramp.entrance && ramp.hasDeparture() && ramp.mergeHighway==board.section && ramp.mergeSide==board.side &&
                 std::abs(distance-board.metres[i])<.05f,"Distance board references the wrong carriageway");
         }
     }
@@ -4297,7 +4366,11 @@ void expandedCity() {
             if (city.insideBeltway(point) || city.landUse(point)!=LandUse::Meadow ||
                 city.waterDistance(x,z)<25.f || highway.reserves(point,25.f)) continue;
             const auto nearest=city.nearestRoad(point);
-            const float distance=rf::flatDistance(point,streets[nearest.street].at(nearest.along));
+            float distance=rf::flatDistance(point,streets[nearest.street].at(nearest.along));
+            // Count the drivable oval and infield roads on the raceway
+            // parcel itself. Surrounding lots still need public frontage.
+            if (northstar::reserved(point))
+                distance=std::min(distance,std::max(0.f,northstar::pavementEdge(point)));
             auto& coverage=outerCoverage[unsigned(x>0.f)+2u*unsigned(z>0.f)];
             ++coverage.sites;
             coverage.served+=distance<=95.f;
@@ -5346,28 +5419,45 @@ void riverAndAirport() {
 void airportForkClearance() {
     const auto& city=cityLayout();
     const auto& roads=city.streets();
-    unsigned checked=0;
+    unsigned checked=0,frontageTurns=0;
     for (unsigned id=0;id<city.junctions().size();++id) {
         const auto& node=city.junctions()[id];
-        if (!node.motorwayFork) continue;
+        if (!node.motorwayFork && std::ranges::none_of(node.streets,[&](unsigned street) {
+            const auto& arm=roads[street];
+            return arm.airportExpress || arm.name==northstar::loop || arm.name==northstar::parkway ||
+                arm.name=="Airport Perimeter Road" || arm.name=="Airport South Bypass" ||
+                arm.name=="Airport West Bypass" || arm.name=="Hazelfield Lane" ||
+                arm.name=="North Boundary Road" || arm.name=="East Market Road";
+        })) continue;
         const float gap=airport::medianSetback(city,node);
-        require(gap>=airport::forkTrim(node)+3.f,"The M3 divider occupies a flyover turning area");
+        if (node.motorwayFork)
+            require(gap>=airport::forkTrim(node)+3.f,"The M3 divider occupies a flyover turning area");
         for (const auto a:node.streets) for (const auto b:node.streets) {
             const auto& in=roads[a];
             const auto& out=roads[b];
-            if (a==b || in.rampDirection>0 || out.rampDirection<0) continue;
+            if (a==b || in.rampDirection>0 || out.rampDirection<0 ||
+                in.access!=CityStreet::AirportAccess::Public || out.access!=CityStreet::AirportAccess::Public) continue;
             const bool arriving=in.junctions[1]==id,leaving=out.junctions[0]==id;
             // Direct ramp-to-terminal and terminal-to-ramp movements, plus
             // both directions through the junction. Exclude U-turns.
-            if ((in.rampDirection<0 || arriving)!=(out.airportExpress && leaving)) continue;
-            const auto start=in.at(arriving?in.length-72.f:72.f,in.laneCenter(arriving,0));
-            const float distance=leaving?72.f:out.length-72.f;
+            if (node.motorwayFork && ((in.rampDirection<0 || arriving)!=(out.airportExpress && leaving))) continue;
+            const float before=node.motorwayFork?72.f:std::min(57.f,in.length*.68f);
+            const float after=node.motorwayFork?72.f:std::min(57.f,out.length*.68f);
+            const auto start=in.at(arriving?in.length-before:before,in.laneCenter(arriving,0));
+            const float distance=leaving?after:out.length-after;
             const auto end=out.at(distance,out.laneCenter(leaving,0));
             Navigation route;
             route.select(city,start,Waypoint{out.name,{b,distance},end});
             const auto path=route.plannedPath();
-            require(!route.unavailable() && path.size()>20 && route.remaining()<190.f &&
-                rf::flatDistance(path.back(),end)<1.f,"An M3 fork connection is missing or takes a detour");
+            if (node.motorwayFork) {
+                require(!route.unavailable() && path.size()>20 && route.remaining()<190.f &&
+                    rf::flatDistance(path.back(),end)<1.f,"An M3 fork connection is missing or takes a detour");
+                ++checked;
+            } else {
+                require(!route.unavailable() && path.size()>3 && route.remaining()<before+after+25.f &&
+                    rf::flatDistance(path.back(),end)<3.f,"A local frontage turn is missing or takes a detour");
+                ++frontageTurns;
+            }
             // Test a 5.4 x 2.24 m vehicle along each actual navigation curve.
             // Sample the concrete starting at the same setback as its colliders.
             for (const auto arm:node.streets) {
@@ -5386,9 +5476,9 @@ void airportForkClearance() {
                     }
                 }
             }
-            ++checked;
         }
     }
+    require(frontageTurns>=128u,"The airport or motor park frontage lost a public connection");
     require(checked==6u,"Airport fork coverage lost a turn or through movement");
 }
 void airportFlightsAndParkway() {
@@ -5868,6 +5958,7 @@ int main() {
         junctionGuidance();
         geometry();
         scenery::test::bridgeSeams();
+        scenery::test::fixtureClearance();
         scenery::test::workshopFloors();
         boundaryAndRivals();
         terrainResponses();
@@ -5922,8 +6013,16 @@ int main() {
         relay::verifyFoliage(require);
         relay::verifyRegistration(require);
         relay::testTireSmoke();
+        relay::test::speedOptics(Skidpad{});
+        relay::test::ventSteam();
+        relay::test::windowRooms();
+        relay::test::facadePalette();
         relay::verifyClockToggle(require);
         relay::verifyVehicleShadowContacts(require);
+        relay::verifyWheelSupport(require);
+        relay::test::streamedTrees(require);
+        relay::test::regionalRoads(require);
+        relay::test::careerAutosave(require);
         pavementMaterials();
         weatherAndSignals();
         ambientTrafficFleet();

@@ -27,6 +27,7 @@ std::string fuelText(float litres,UnitSystem system);
 std::string upper(std::string_view text);
 std::string gearLabel(int gear);
 std::string driverName(unsigned id);
+void weatherIcon(gfx::Renderer&,Weather,bool day,float x,float y,Color);
 
 inline std::string ratingLine(const CareerCarRating& rating) {
     return "CLASS "+std::to_string(rating.raceClass)+"   /   SCORE "+std::to_string(rating.score);

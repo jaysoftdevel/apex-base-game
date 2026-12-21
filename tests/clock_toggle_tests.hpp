@@ -43,7 +43,7 @@ void verifyClockToggle(Check check) {
     check(preview.read(input) && std::abs(preview.sample().hours-a.hours)<.001f,
         "A debug clock jump persisted after loading the saved world");
 #ifndef NDEBUG
-    preview.setDebugWeather(Weather::HeavyRain);
+    preview.setWeatherOverride(Weather::HeavyRain);
     for (auto preset:{DebugTimeOfDay::Dawn,DebugTimeOfDay::Noon,DebugTimeOfDay::Dusk,DebugTimeOfDay::Night}) {
         preview.setDebugTime(preset);
         const int minutes=preview.sample().minuteOfDay();

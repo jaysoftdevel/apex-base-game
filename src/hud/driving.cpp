@@ -13,7 +13,7 @@ namespace relay {
 
 using namespace hud_detail;
 
-namespace {
+namespace hud_detail {
 
 void weatherIcon(gfx::Renderer& renderer,Weather kind,bool day,float x,float y,Color color) {
     const auto stroke=[&](float x1,float y1,float x2,float y2) {
@@ -57,7 +57,7 @@ void weatherIcon(gfx::Renderer& renderer,Weather kind,bool day,float x,float y,C
     }
 }
 
-} // namespace
+} // namespace hud_detail
 
 void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView view,bool frontView,bool tournament,unsigned round,CareerCarRating rating,std::string_view message,
                         const Navigation* navigation,std::span<const MapBuilding> buildings,const Career* career,float dt,
@@ -104,7 +104,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         garage=garageAccess(v,site);
         if (garage!=GarageAccess::Away) { facility=&site; break; }
     }
-    const auto ring=freeRoam?raceRing(*open,v.state.position,v.state.velocity,carClass,driverLevel):std::nullopt;
+    std::optional<RaceRing> ring;
+    if (freeRoam) ring=raceRing(*open,v.state.position,v.state.velocity,carClass,driverLevel);
     const auto* fuelSite=race.freeDrive()?cityLayout().nearbyFuel(v.state.position):nullptr;
     // Match tick's service priority. A nearby shop or pump is not an interaction
     // until the vehicle is parked. Keep the event card on screen in either case.
@@ -450,11 +451,12 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         drawStreet(street,0.f,street.length,footway,width);
     }
     for (const auto* street:nearby) {
+        if (motorwayLink(*street)) continue;
         drawStreet(*street,0.f,street->length,mapRoad(street->kind),2.f*street->halfWidth*scale);
     }
     if (range<181.f) for (const auto* street:nearby) {
         const auto lanes=street->lanesPerDirection();
-        if (lanes<2) continue;
+        if (lanes<2 || motorwayLink(*street)) continue;
         const float start=city.junctions()[street->junctions[0]].radius+4.9f;
         const float end=street->length-city.junctions()[street->junctions[1]].radius-4.9f;
         if (start>=end) continue;
@@ -485,11 +487,12 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
         draw(p,plot(hub+V3{.20f,0,0}),{.20f,.43f,.28f,1},width);
     }
     const V3 extent{range,0.f,range};
-    traceHighways(city.highway(),scale,center-extent,center+extent,
-        [&](const std::array<V3,4>& quad,Color color) {
-            const std::array projected{plot(quad[0]),plot(quad[1]),plot(quad[2]),plot(quad[3])};
-            minimapDeck(renderer_,projected,mx,my,mr-3.8f,color);
-        });
+    const auto deck=[&](const std::array<V3,4>& quad,Color color) {
+        const std::array projected{plot(quad[0]),plot(quad[1]),plot(quad[2]),plot(quad[3])};
+        minimapDeck(renderer_,projected,mx,my,mr-3.8f,color);
+    };
+    traceHighways(city.highway(),scale,center-extent,center+extent,nearby,deck);
+    traceMotorPark(scale,center-extent,center+extent,deck);
     if (!open) {
         const auto& course=race.track;
         const auto& coursePoints=course.points();
@@ -623,10 +626,15 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     label("N",northRim.x-measure("N",11.f,Mono)*.5f,northRim.z-7.f,11.f,white,Mono);
     const auto surface=race.terrain().ground(v.state.position.x,v.state.position.z).material.surface;
     const auto link=open?city.highway().contact(v.state.position):std::nullopt;
+    const bool atMotorPark=open && northstar::reserved(playerPosition);
     std::string_view road=track.name;
     if (link) {
         const auto& section=city.highway().sections()[link->section];
         road=section.mainline()?section.name:"Highway";
+    } else if (atMotorPark) {
+        road=northstar::edge(playerPosition,northstar::Route::Pit)<=0.f?"Pit lane":
+            northstar::edge(playerPosition,northstar::Route::Oval)<=0.f?"Oval":
+            northstar::edge(playerPosition,northstar::Route::Course)<=0.f?"Infield course":"Paddock";
     } else if (open) {
         const auto& street=city.streets()[city.nearestRoad(v.state.position).street];
         road=street.rampDirection?"Highway":street.name;
@@ -634,7 +642,8 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,CameraView vi
     const auto streetName=upper(road);
     const auto surfaceName=upper(surfaceSpec(surface).name);
     const auto localDistrict=minimapDistrict_.update(playerPosition);
-    const auto districtName=open && airport::contains(playerPosition)?"GLASSPORT AIRPORT":localDistrict;
+    const auto districtName=atMotorPark?"NORTHSTAR MOTOR PARK":
+        open && airport::contains(playerPosition)?"GLASSPORT AIRPORT":localDistrict;
     if (!glance) label(districtName,mx-measure(districtName,13.f,Mono)*.5f,478.f,13.f,{.75f,.91f,.96f,1},Mono);
     label(streetName,mx-measure(streetName,12.f,Mono)*.5f,656.f,12.f,white,Mono);
     if (!glance) label(surfaceName,mx-measure(surfaceName,10.f,Mono)*.5f,673.f,10.f,{.65f,.75f,.80f,1},Mono);
