@@ -14,6 +14,8 @@ class Driver {
     float distance_{},speed_,accel_{},offset_{},lateral_{},desiredOffset_{};
     float target_{},room_{},wait_{},lastSteer_{};
     unsigned substep_{},passing_{},cooldown_{};
+    unsigned following_{},followingTicks_{};
+    bool blockedPass_{};
     static constexpr float step=1.f/240.f;
     static V3 left(V3 forward) { return rf::normalized(rf::cross(V3{0,1,0},forward)); }
     Pose shifted(float s,float offset) const {
@@ -21,25 +23,46 @@ class Driver {
         p.position+=left(p.heading)*offset;
         return p;
     }
-    // Only marked pavement belonging to the current carriageway may be used.
-    float adjacent(const Pose& p) const {
+    // Signed lateral offsets, relative to the route. Most streets guide the
+    // inside lane, while motorway guidance normally follows the outside lane.
+    struct Lanes {
+        float width{};
+        bool inside{},outside{};
+        bool permits(float shift) const {
+            return std::abs(std::abs(shift)-width)<.22f && (shift>0.f?inside:outside);
+        }
+    };
+    static Lanes adjacent(const Pose& p) {
         const auto& city=cityLayout();
         const auto deck=city.highway().contact(p.position,.4f);
         if (deck && std::abs(deck->height-p.position.y)<1.2f) {
             const auto& road=city.highway().sections()[deck->section];
-            if (!road.mainline() || std::abs(deck->offset)<Highway::laneCenter(1)-.55f ||
-                std::abs(deck->offset)>Highway::outerLaneEdge) return 0.f;
-            return Highway::laneWidth;
+            const float distance=std::abs(deck->offset);
+            if (!road.mainline() || rf::dot(p.heading,deck->direction)*Highway::travelSign(std::copysign(1.f,deck->offset))<.96f ||
+                distance<Highway::laneCenter(0)-.5f || distance>Highway::laneCenter(2)+.5f) return {};
+            return {Highway::laneWidth,distance>=Highway::laneCenter(1)-.5f,distance<=Highway::laneCenter(1)+.5f};
         }
         const auto ref=city.nearestRoad(p.position,true);
         const auto& road=city.streets()[ref.street];
         const auto point=road.project(p.position);
-        if (road.lanesPerDirection()<2 || road.travelDirection() || std::abs(point.offset)<road.laneWidth() ||
-            std::abs(point.offset)>road.halfWidth || std::min(point.along,road.length-point.along)<22.f) return 0.f;
-        return road.laneWidth();
+        const float width=road.laneWidth(),distance=std::abs(point.offset);
+        if (road.lanesPerDirection()<2 || road.travelDirection() || road.rampDirection || width<3.15f ||
+            std::abs(city.streetElevation(road,point.along,point.offset)-p.position.y)>1.2f ||
+            rf::dot(p.heading,road.heading(point.along,point.offset>0.f))<.96f ||
+            distance<width*.5f-.45f || distance>(float(road.lanesPerDirection())-.5f)*width+.45f ||
+            std::min(point.along,road.length-point.along)<22.f) return {};
+        return {width,distance>=1.5f*width-.45f,distance<=(float(road.lanesPerDirection())-1.5f)*width+.45f};
+    }
+    bool corridor(float shift,float reach,V3 forward) const {
+        if (route_.ends.back()-distance_<reach) return false;
+        for (float d=0.f;;d=std::min(d+9.f,reach)) {
+            const auto p=route_.at(distance_+d);
+            if (rf::dot(p.heading,forward)<.965f || !adjacent(p).permits(shift)) return false;
+            if (d>=reach) return true;
+        }
     }
 
-    void choose(const Race& race) {
+    void choose(const Race& race,std::span<const TrafficCar> vehicles) {
         const auto path=route_.at(distance_);
         const auto forward=path.heading,side=left(forward);
         const auto& car=race.racers.front().vehicle;
@@ -55,22 +78,23 @@ class Driver {
         const float cruise=std::min(path.speed,ahead.speed+1.6f)*(.95f-.07f*wet);
         target_=std::min(cruise,std::sqrt(9.f*std::max(0.f,route_.ends.back()-distance_))+.75f);
         const float headway=1.05f+.48f*wet;
-        const float passLane=Highway::laneWidth;
-        struct Gap { float metres=500.f,velocity=0.f; unsigned id{}; bool clear=true; };
-        Gap home,other;
+        const auto lanes=adjacent(path);
+        const float passLane=desiredOffset_!=0.f?std::abs(desiredOffset_):lanes.width;
+        struct Gap { float metres=500.f,velocity=0.f; unsigned id{}; bool clear=true,aligned=false; };
+        Gap home,inside,outside;
         float behind=-500.f;
         bool passed=false;
         auto swept=drive_clearance::envelope(car,forward);
         swept.velocity=forward*speed_+side*lateral_;
         bool brakeEarly=false;
-        for (const auto& traffic:race.traffic()) {
+        for (const auto& traffic:vehicles) {
             const auto& npc=traffic.vehicle;
             const auto delta=npc.state.position-path.position;
             float lon=rf::dot(delta,forward);
-            if (lon< -65.f || lon>195.f || std::abs(rf::dot(delta,side))>46.f) continue;
-            const auto ref=route_.at(distance_+std::max(0.f,lon));
+            if (lon< -145.f || lon>195.f || std::abs(rf::dot(delta,side))>46.f) continue;
+            const auto ref=route_.at(std::max(0.f,distance_+lon));
             if (std::abs(ref.position.y-npc.state.position.y)>2.7f) continue;
-            const auto axis=lon>0.f?ref.heading:forward;
+            const auto axis=ref.heading;
             const auto across=left(axis);
             const auto diff=npc.state.position-ref.position;
             if (lon>0.f) lon+=rf::dot(diff,axis);
@@ -88,20 +112,25 @@ class Driver {
             const float width=.5f*(car.spec().width+npc.spec().width*parallel+npc.spec().length*cross)+.37f;
             const float gap=lon-length;
             const float horizon=std::clamp(gap/std::max(3.f,speed_-rate),0.f,2.4f);
-            const float projected=lat+drift*horizon;
+            // A fast car approaching from behind can move across our blind spot
+            // during the lane change, even if its centre is clear right now.
+            const float projected=lat+drift*(lon<0.f?2.4f:horizon);
             const auto occupied=[&](float lane){
                 return std::abs(lat-lane)<width || std::abs(projected-lane)<width ||
-                    ((lat-lane)*(projected-lane)<0.f && cross>.28f);
+                    (lat-lane)*(projected-lane)<0.f;
             };
             const auto check=[&](Gap& lane,float centre) {
                 if (!occupied(centre)) return;
                 if (lon>-length-9.f-std::max(0.f,rate-speed_)*2.8f &&
                     gap<std::max(14.f,speed_*.88f)+std::max(0.f,speed_-rate)*1.9f)
                     lane.clear=false;
-                if (lon>0.f && gap<lane.metres) lane={gap,rate,traffic.id,lane.clear};
+                if (lon>0.f && gap<lane.metres) lane={gap,rate,traffic.id,lane.clear,rf::dot(nose,axis)>.80f};
             };
             check(home,0.f);
-            check(other,passLane);
+            if (passLane>0.f) {
+                check(inside,passLane);
+                check(outside,-passLane);
+            }
             if (traffic.id==passing_) {
                 behind=lon;
                 if (lon< -length-7.f) passed=true;
@@ -109,37 +138,65 @@ class Driver {
         }
         if (cooldown_) --cooldown_;
         if (passing_ && (passed || behind< -300.f)) {
-            if (passed) ++overtakes;
+            if (passed) {
+                ++overtakes;
+                if (blockedPass_) ++blockedOvertakes;
+            }
             passing_=0;
         }
-        if (desiredOffset_==0.f && offset_<.1f && !cooldown_ && home.id &&
-            home.metres<std::max(29.f,speed_*2.7f) && home.metres>std::max(10.f,(speed_-home.velocity)*1.6f) &&
-            home.velocity>=0.f && home.velocity+3.f<cruise && bend>.971f && other.clear) {
-            const float width=adjacent(path);
-            if (width>0.f && adjacent(ahead)>0.f && adjacent(far)>0.f) {
-                desiredOffset_=width;
+        if (following_!=home.id || home.metres>30.f) followingTicks_=0;
+        following_=home.id;
+        if (home.id && home.metres<=30.f) ++followingTicks_;
+        const float closing=std::max(0.f,speed_-home.velocity);
+        const bool blocked=home.aligned && (home.velocity<3.f || (followingTicks_>=30 && speed_<cruise*.6f));
+        const bool approach=home.metres<std::max(29.f,speed_*2.7f) &&
+            home.metres>std::max(blocked?5.9f:10.f,closing*1.6f);
+        if (!cooldown_ && desiredOffset_==0.f && std::abs(offset_)<.1f && home.id && home.aligned && approach &&
+            home.velocity>=-.35f && home.velocity+3.f<cruise && bend>.971f) {
+            const float reach=std::max({50.f,home.metres+38.f,speed_*3.8f});
+            for (const float shift:{lanes.width,-lanes.width}) {
+                const auto& gap=shift>0.f?inside:outside;
+                if (!lanes.permits(shift) || !gap.clear || gap.metres<home.metres+20.f ||
+                    !corridor(shift,reach,forward)) continue;
+                desiredOffset_=shift;
                 passing_=home.id;
-                cooldown_=52;
+                blockedPass_=blocked;
                 ++passAttempts;
+                if (blocked) ++blockedPassAttempts;
+                break;
             }
         }
-        if (desiredOffset_>0.f && home.clear && (!passing_ || bend<.955f || adjacent(far)==0.f)) {
-            desiredOffset_=0.f;
-            passing_=0;
-            cooldown_=53;
+        const auto& other=(desiredOffset_!=0.f?desiredOffset_:offset_)>0.f?inside:outside;
+        const float displacement=std::abs(offset_);
+        if (desiredOffset_!=0.f) {
+            // Cancel before committing if a new car closes the selected gap.
+            // Once alongside, hold the passing lane until the return is clear.
+            const bool abort=displacement<.65f && (!other.clear || !lanes.permits(desiredOffset_));
+            const bool ending=bend<.955f || !adjacent(far).permits(desiredOffset_);
+            if (abort || (home.clear && (!passing_ || ending || !other.clear))) {
+                desiredOffset_=0.f;
+                passing_=0;
+                cooldown_=30;
+            }
         }
         room_=500.f;
-        const auto follow=[&](const Gap& lane) {
+        const auto follow=[&](const Gap& lane,float buffer=2.7f) {
             if (lane.metres>250.f) return;
             room_=std::min(room_,lane.metres);
             const float v=std::max(0.f,lane.velocity);
-            const float remain=std::max(0.f,lane.metres-2.7f);
+            const float remain=std::max(0.f,lane.metres-buffer);
             const float safe=std::sqrt(v*v+10.5f*remain);
             const float flow=v+(remain-headway*v)*.62f;
             target_=std::min(target_,std::max(0.f,std::min(safe,flow)));
         };
-        if (offset_<2.70f || desiredOffset_==0.f) follow(home);
-        if (offset_>.70f || desiredOffset_>0.f) follow(other);
+        if (displacement<2.70f || desiredOffset_==0.f) {
+            // Leave steering room behind a stationary obstacle. Roll gently
+            // into a confirmed gap, never translating sideways at a standstill.
+            const bool reserve=desiredOffset_==0.f && blocked && home.id && (lanes.inside || lanes.outside);
+            const bool creep=desiredOffset_!=0.f && blockedPass_ && speed_<3.f && home.metres>1.65f;
+            follow(home,reserve?6.5f:creep?1.6f:2.7f);
+        }
+        if (displacement>.70f || desiredOffset_!=0.f) follow(other);
         // The stopping constraint is independent of normal cruise smoothing.
         if (brakeEarly) target_=std::min(target_,std::max(0.f,speed_-4.f));
         if (room_<1.55f) target_=0.f;
@@ -164,7 +221,7 @@ class Driver {
         car.bodyWetness=.95f;
     }
 public:
-    unsigned overtakes{},passAttempts{},contacts{},brakingTicks{};
+    unsigned overtakes{},passAttempts{},blockedOvertakes{},blockedPassAttempts{},contacts{},brakingTicks{};
     Control input{};
     explicit Driver(const Itinerary& route):route_(route),speed_(route.frames.front().speed) {
         for (float s=0.f;s<route_.ends.back();s+=3.f) centreline_.push_back(route_.at(s).position);
@@ -180,9 +237,10 @@ public:
         p.speed=speed_;
         return p;
     }
-    void tick(Race& race) {
+    void tick(Race& race) { tick(race,race.traffic()); }
+    void tick(Race& race,std::span<const TrafficCar> vehicles) {
         if (substep_++%8==0) {
-            choose(race);
+            choose(race,vehicles);
             align(race,pose());
         }
         const float request=std::clamp((target_-speed_)*1.8f,-7.f,4.25f);
@@ -192,7 +250,8 @@ public:
         speed_=std::max(0.f,speed_+accel_*step);
         if (room_<.65f || (speed_<.01f && target_<=0.f)) speed_=0.f;
         const float dv=(desiredOffset_-offset_)*4.3f-lateral_*3.95f;
-        lateral_=std::clamp(lateral_+std::clamp(dv,-3.6f,3.6f)*step,-2.6f,2.6f);
+        const float lateralLimit=std::min(2.6f,speed_*.65f);
+        lateral_=std::clamp(lateral_+std::clamp(dv,-3.6f,3.6f)*step,-lateralLimit,lateralLimit);
         offset_+=lateral_*step;
         progress_+=double(speed_)*step;
         distance_=std::min(route_.ends.back(),float(progress_));

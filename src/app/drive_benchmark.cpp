@@ -111,7 +111,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-2\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-3\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -448,7 +448,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks
             <<"\ndistance_m="<<samples.back().pose.metres<<"\nroute_complete="<<pilot->done()
             <<"\nnpc_contact_starts="<<pilot->contacts<<"\nbraking_ticks="<<pilot->brakingTicks
-            <<"\npass_attempts="<<pilot->passAttempts<<"\novertakes="<<pilot->overtakes<<'\n';
+            <<"\npass_attempts="<<pilot->passAttempts<<"\novertakes="<<pilot->overtakes
+            <<"\nblocked_pass_attempts="<<pilot->blockedPassAttempts<<"\nblocked_overtakes="<<pilot->blockedOvertakes<<'\n';
     metadata<<"load_ms="<<ms(beforeWarmup-launched)<<"\nwarmup_ms="<<ms(beganDrive-beforeWarmup)
             <<"\ndrive_ms="<<ms(endDrive-beganDrive)<<"\nprocess_cpu_ms=";
     if (auto total=cpuDelta(driveCpu,endCpu)) metadata<<*total;

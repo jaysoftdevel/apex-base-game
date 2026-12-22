@@ -68,7 +68,12 @@ struct Lane {
         const auto& before=*(after-1);
         return rf::mix(before.position,after->position,(station-before.station)/(after->station-before.station));
     }
-    V3 heading(float station) const { return rf::normalized(at(station+1.4f)-at(station-1.4f)); }
+    V3 heading(float station) const {
+        // Keep a valid tangent when the speed planner looks beyond either end.
+        // Subtracting two copies of the endpoint made a straight exit look like a 90° turn.
+        const float atLane=std::clamp(station,0.f,length());
+        return rf::normalized(at(atLane+1.4f)-at(atLane-1.4f));
+    }
     float project(V3 position,float hint) const {
         const auto first=std::upper_bound(points.begin(),points.end(),hint-12.f,
             [](float value,const LanePoint& p){return value<p.station;});
@@ -281,7 +286,7 @@ struct TrafficNetwork {
                     lanes[link].freightOnly=freightOnly || lanes[target].freightOnly;
                     if (crosses) lanes[link].turnSpeedCap=7.6f;
                     else if (node.motorwayFork) lanes[link].turnSpeedCap=13.1f;
-                    else if (turning) lanes[link].turnSpeedCap=right?8.2f:10.25f;
+                    else if (turning) lanes[link].turnSpeedCap=right?10.f:12.4f;
                     lanes[link].junction=index;
                     lanes[link].overnightFlash=overnightFlash;
                     lanes[link].turnSignal=crosses?turnDirection(forward,exitHeading):turn;
@@ -290,7 +295,7 @@ struct TrafficNetwork {
                     if (node.islandRadius>0.f) {
                         auto& arc=lanes[link];
                         const int ringLane=right || (!left && (i>0u || approaches.size()==1u))?1:-1;
-                        arc.turnSpeedCap=std::sqrt(node.circulatingRadius(ringLane)*4.35f);
+                        arc.turnSpeedCap=std::sqrt(node.circulatingRadius(ringLane)*4.75f);
                         for (auto p:node.circulation(start,end,ringLane)) {
                             p.y=city.elevation(p.x,p.z);
                             arc.add(p);
@@ -964,11 +969,11 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         const float alignment=rf::dot(forward,lane.heading(car.station));
         const bool circle=lane.travel==Travel::Junction && cityLayout().junctions()[lane.junction].islandRadius>0.f;
         const bool turning=(lane.travel==Travel::Junction && lane.turnSignal) ||
-            (remaining<6.f && car.enterNext && car.next!=noLane &&
+            (remaining<8.f && car.enterNext && car.next!=noLane &&
              graph.lanes[car.next].travel==Travel::Junction && graph.lanes[car.next].turnSignal);
         const bool nimble=turning && vehicle.spec().wheelbase<3.6f;
         const float look=circle?std::clamp(1.7f+speed*.22f,2.1f,3.65f):
-            nimble?std::clamp(2.35f+speed*.32f,3.15f,5.9f):
+            nimble?std::clamp(2.1f+speed*.30f,3.1f,5.55f):
             std::clamp(3.1f+speed*.43f,3.8f,lane.travel==Travel::Junction?7.2f:15.f);
         const V3 target=look>remaining && car.enterNext?
             graph.lanes[car.next].at(look-remaining):lane.at(car.station+look);
@@ -976,7 +981,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         const auto aim=target-rearAxle;
         const float turn=std::atan2(2.f*vehicle.spec().wheelbase*rf::dot(aim,side),
             std::max(3.f,aim.x*aim.x+aim.z*aim.z));
-        const float yawDamping=(nimble && !circle?.76f:1.f)*rf::mix(.13f,.052f,rf::clamp(speed/17.f))*vehicle.state.angularVelocity.y;
+        const float yawDamping=(nimble && !circle?.58f:1.f)*rf::mix(.13f,.052f,rf::clamp(speed/17.f))*vehicle.state.angularVelocity.y;
         const float steer=rf::clamp((turn-yawDamping-vehicle.damage.alignment*.064f)/vehicle.steerRange(),-1.f,1.f);
         const bool obstructed=vehicle.disabled() || upVector.y<.56f || alignment<-.26f ||
             car.laneError>(car.recovering>0.f?8.f:10.f);
@@ -1019,7 +1024,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         const float limit=lane.limitAt(car.station,1.f);
         const float brake=stopping?1.f:rf::clamp(std::max((speed-desired-.20f)*.38f,(speed-limit)*.5f));
         const float throttle=stopping || speed>=limit-.15f?0.f:
-            rf::clamp((desired-speed)*.23f+.13f,0.f,nimble?.84f:.72f)*(1.f-brake);
+            rf::clamp((desired-speed)*(nimble?.31f:.23f)+.13f,0.f,nimble?.96f:.72f)*(1.f-brake);
         const auto relative=vehicle.state.position-observer;
         const unsigned phase=unsigned(std::max(0.f,planTime_)*240.f+.5f)+car.id;
         const bool coast=rf::dot(relative,relative)>72.f*72.f && !turning && !obstructed &&
@@ -1229,14 +1234,16 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
         const float posted=lane.limitAt(station,driverFactor);
         const float limit=lane.travel==Travel::Junction && signalFlashes(weather,lane.overnightFlash)?
             std::min(posted,7.f):posted;
-        // Apply rain once to the curve budget. Combining both penalties made
-        // ordinary turns slower than walking in a downpour.
         const bool bend=lane.travel==Travel::Junction && (lane.turnSignal || turn>.12f);
-        const float cruise=limit*(1.f-wet*(bend?.23f:.57f));
+        const bool agile=bend && !heavy && cityLayout().junctions()[lane.junction].islandRadius==0.f;
+        // Wet grip already limits lateral acceleration. Do not penalise that limit
+        // a second time on the way into or out of a junction.
+        const float cruise=limit*(1.f-wet*(agile?.13f:bend?.23f:.57f));
         if (turn<=.015f) return cruise;
-        const float lateral=bend?rf::mix(4.05f,2.65f,wet):rf::mix(2.6f,1.65f,wet);
+        const float lateral=agile?rf::mix(5.5f,4.15f,wet):
+            bend?rf::mix(4.05f,2.65f,wet):rf::mix(2.6f,1.65f,wet);
         const float corner=std::sqrt(lateral*(heavy?.68f:1.f)*2.f*look/turn);
-        return std::min(cruise,bend?corner:corner*(1.f-wet*.57f));
+        return std::min(cruise,corner);
     };
     for (unsigned i=0;i<count;++i) {
         auto& car=cars_[i];
@@ -1299,8 +1306,14 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
         }
         if (car.next!=noLane) {
             const auto& next=graph.lanes[car.next];
-            const float nextSpeed=pathSpeed(next,2.4f,pace,heavy);
+            float nextSpeed=pathSpeed(next,2.4f,pace,heavy);
             if (next.travel==Travel::Junction) {
+                // Brake for the actual apex when the connector starts nearly straight.
+                if (next.turnSignal && next.length()>5.f) {
+                    const float probe=std::min(next.length()*.5f,9.f);
+                    const float apex=pathSpeed(next,probe,pace,heavy);
+                    nextSpeed=std::min(nextSpeed,std::sqrt(apex*apex+2.f*gripBrake*std::max(0.f,probe-4.f)));
+                }
                 car.enterNext=clearToCross[i] && (remaining>junctionApproach || car.junctionGrant);
                 waitingAtSignal=signalActive(lane,weather) && remaining<18.f &&
                     signalAspect(weather,lane.junction,lane.stage,lane.stageCount,lane.overnightFlash)!=SignalAspect::Green;
@@ -1317,12 +1330,18 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             headway=std::min(headway,stoppingSpeed(room,gripBrake*.75f));
             if (!playerAtJunction) freeSpeed=std::min(freeSpeed,headway);
         }
-        checkCrossing(observer,player.state.velocity,player.spec().length);
+        // On a bend the tangent can point straight at a waiting car across
+        // the centreline. Use the curved lane footprint below in that case.
+        // Moving cross traffic still uses the time-to-intersection test.
+        const bool stationaryNearby=playerStopped && rf::flatDistance(playerGround,positions[i])<15.f && car.laneError<1.6f;
+        const bool turningPast=stationaryNearby && lane.travel==Travel::Junction && lane.turnSignal &&
+            rf::dot(forward,playerForward)<-.65f && oldSpeeds[i]<1.f;
+        if (!turningPast) checkCrossing(observer,player.state.velocity,player.spec().length);
         if (crossing && !car.sawCrossing) car.requestHorn(false);
         car.sawCrossing=crossing;
 
         car.blockedByPlayer=false;
-        if (playerStopped && rf::flatDistance(playerGround,positions[i])<15.f && car.laneError<1.6f) {
+        if (stationaryNearby) {
             // Project the stopped player's car onto this actual route, including bends and turning lanes.
             const auto gapOn=[&](const Lane& path,float start,float distanceBefore) {
                 const float station=path.project(playerGround,start+5.f);

@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+import benchmark_book
+
 ROOT = Path(__file__).resolve().parents[1]
 PRESETS = ("minimal", "performance", "high", "max")
 INTERVAL = "frame_interval_ms"
@@ -64,7 +66,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2"}:
+    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3"}:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -245,7 +247,7 @@ def dashboard(folder, run, steps, frames, sections, overall, findings):
     (folder/"report.html").write_text(template.replace("REPORT_DATA_GOES_HERE", encoded), encoding="utf-8")
 
 
-def summarize(folder):
+def summarize(folder, workbook=None):
     run, steps, frames = load_run(folder)
     software = run["software"] == "1"
     sampled = run["mode"] == "sampled"
@@ -429,6 +431,9 @@ def summarize(folder):
     if "npc_contact_starts" in run:
         notes.append(f"Guided driving completed {run['overtakes']} of {run['pass_attempts']} attempted passes "
                      f"and recorded {run['npc_contact_starts']} player–traffic contact starts.")
+        if "blocked_overtakes" in run:
+            notes.append(f"Of those passes, {run['blocked_overtakes']} of {run['blocked_pass_attempts']} attempts "
+                         "cleared a stopped or persistently slow vehicle.")
         hits = [step for step in steps if int(step.get("npc_contact_starts") or 0)]
         if hits:
             places = [f"{s['scenario']} at {float(s['metres'])/1000:.3f} km (step {s['step']})" for s in hits[:6]]
@@ -471,6 +476,14 @@ def summarize(folder):
           f"GPU {fmt(overall['gpu_ms'])} ms | Peak adapter VRAM {fmt(overall['adapter_vram_mib'])} MiB")
     dashboard(folder, run, steps, frames, sections, overall, findings)
     print("Report", folder / "report.html")
+    if workbook is not None:
+        stages = dict(traffic=mean(frames, "traffic_update_ms"), physics=mean(frames, "physics_solve_ms"),
+                      join=mean(frames, "simulation_join_ms"), speed=peak(steps, "kmh"))
+        try:
+            benchmark_book.save(workbook, benchmark_book.record(folder, run, overall, sections, stages))
+        except (ValueError, OSError) as exc:
+            print(f"Excel update deferred for {workbook}. {exc}\n"
+                  f'Retry with --report "{folder}" --workbook "{workbook}".', file=sys.stderr)
     return overall
 
 
@@ -505,10 +518,17 @@ def main():
     scales.add_argument("--native", action="store_true", help="Render 3D at full output resolution for a native pixel comparison.")
     scales.add_argument("--preset-scale", action="store_true", help="Retain the preset's initial internal resolution scale.")
     parser.add_argument("--output", type=Path, default=ROOT / "benchmarks", help="Parent for a fresh report directory.")
+    parser.add_argument("--workbook", type=Path, help="Common .xlsx history. Defaults to the output directory.")
     parser.add_argument("--report", type=Path, help="Recreate a summary from a completed trace without running the game.")
     args = parser.parse_args()
+    if args.workbook and args.workbook.suffix.lower() != ".xlsx":
+        parser.error("--workbook needs an .xlsx file")
+    dest = args.output.resolve()
+    workbook = args.workbook.resolve() if args.workbook else dest / benchmark_book.DEFAULT_NAME
+    if workbook == benchmark_book.TEMPLATE.resolve():
+        parser.error("Choose a separate workbook for results")
     if args.report:
-        summarize(args.report.resolve())
+        summarize(args.report.resolve(), workbook if args.workbook else None)
         return
     if args.seconds is not None and args.seconds < 1:
         parser.error("--seconds must be a positive integer")
@@ -520,7 +540,6 @@ def main():
             parser.error("Fullscreen uses desktop resolution. Omit --fullscreen to select a custom window size.")
         args.windowed = not args.offscreen
     preset = args.preset or select_preset()
-    dest = args.output.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix=f"drive-{preset}-", dir=dest))
     opts = []
@@ -558,7 +577,7 @@ def main():
         if info.get("presentation") != surface:
             raise ValueError(f"Requested {surface}, got {info.get('presentation', 'an old build')}. Rebuild Apex Relay.")
         reports.append(folder)
-        summarize(folder)
+        summarize(folder, workbook)
         (folder / "launcher.txt").write_text(f"launcher_elapsed_s={elapsed:.4f}\n", encoding="utf-8")
         print(f"Elapsed including asset checks and shutdown {elapsed:.2f} s")
     if len(reports)>1:

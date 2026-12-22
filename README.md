@@ -4,13 +4,13 @@ This workspace contains Apex Relay, organized into separately versioned source c
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
-## Live drive benchmark in 0.1.27
+## Live drive benchmark in 0.1.28
 
 Run **`benchmark.bat`** on Windows or **`bash benchmark.sh`** on Linux after a desktop Release build. Choose Minimal, Performance, High or Max. The default opens the full-screen desktop game and follows the Foundry GT for 21.63 km from Southhaven Docks through Glassport Sign Overlook and Station Approach to Glassport International Airport. Keep the game visible at its starting resolution. Escape stops the run. The benchmark uses its own session and leaves your career untouched.
 
 The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
 
-The game renders the chase view and HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. Heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. A marked adjacent lane and enough clearance are required to pass. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The new recipe is glassport-2. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
+The game renders the chase view and HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. Heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. A marked adjacent lane and enough clearance are required to pass. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The new recipe is glassport-3. It leaves space behind blocked cars, checks both adjacent lanes for traffic approaching from behind and returns after clearing the obstruction. The guide waits on single-lane roads and near junctions. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
 
 | Launcher option | Effect |
 | --- | --- |
@@ -25,8 +25,17 @@ The game renders the chase view and HUD, streams scenery, updates traffic, proce
 | `--offscreen` | Explicitly run without a game window. Defaults to 1280 × 720 output. |
 | `--fixed-step` | Reproduce the old 30 Hz schedule with eight physics ticks per draw. Elapsed time depends on frame rate. |
 | `--sampled` | Simulate the full route, time 14 short windows, and draw occasional frames between them. |
+| `--workbook FILE.xlsx` | Append results to this shared Excel file across sessions and presets. |
 | `--output PATH` | Write a fresh session inside this directory. The default is `benchmarks`. |
 | `--report FOLDER` | Rebuild a report from an existing completed trace. |
+
+### Excel history
+
+Both launchers write one worksheet per completed run to `benchmarks/Apex-Relay-Benchmarks.xlsx`. If you change `--output`, the workbook follows that directory. Use the same `--workbook` path to collect results from different directories. Only the launchers run the reporting step. They use Python 3.10+ and the layout in `tools/benchmark_template.xlsx`. Excel and additional Python packages are optional.
+
+A two-run benchmark creates two tabs such as `2026-12-22 Minimal` and `2026-12-22 Minimal (2)` using local time. Each tab includes frame times, CPU and GPU load, RAM and VRAM peaks, seven route sections when covered, pass attempts, completed passes, contacts and timing. A clear counts once the blocker is safely behind the guide. Unavailable counters show `n.a.`. The measurements finish before Excel export starts.
+
+Close the workbook while testing. If Excel locks the file, the launcher keeps the run in a sibling `.xlsx.pending` directory and retries on the next export. To import a previous trace or retry immediately, pass `--report PATH_TO_TRACE --workbook PATH_TO_XLSX`. Reimporting the same trace skips its existing sheet. The importer supports glassport-1, glassport-2 and glassport-3 and keeps the original worksheet contents. Use a dedicated Apex workbook. Keep the trace ID in each sheet for duplicate detection.
 
 For a quick on-screen check run `benchmark.bat --seconds 30 --snapshot` on Windows or `bash benchmark.sh --seconds 30 --snapshot` on Linux. Timing begins after loading and warmup and stops on a frame boundary. A slow frame can extend the run.
 

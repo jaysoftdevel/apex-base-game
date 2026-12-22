@@ -1,4 +1,8 @@
 import contextlib
+from datetime import datetime
+import json
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 import io
 from pathlib import Path
 import sys
@@ -8,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import drive_benchmark as bench
+import benchmark_book as history
 
 
 class DriveReportTest(unittest.TestCase):
@@ -189,6 +194,91 @@ class DriveReportTest(unittest.TestCase):
         self.assertEqual(matches[0]["metres"], 0)
         self.assertEqual(matches[0]["spikes"], 2)
         self.assertTrue((first / "matched-sections.csv").exists())
+
+    def test_workbook_history(self):
+        target = self.directory / history.DEFAULT_NAME
+        root = self.directory
+        self.metadata.update(recipe="glassport-3", mode="live", adapter="=test & GPU", physics_ticks=56,
+                             overtakes=1, pass_attempts=2, blocked_pass_attempts=1, blocked_overtakes=1,
+                             braking_ticks=18, npc_contact_starts=0)
+        timestamp = int(datetime(2026, 12, 22, 12).timestamp()*1000)
+        with contextlib.redirect_stdout(io.StringIO()):
+            for i, preset in enumerate(("Minimal", "Minimal", "Max")):
+                self.directory = root / f"ApexRelay-FPS-{timestamp+i}"
+                self.directory.mkdir()
+                self.metadata.update(preset=preset)
+                self.write()
+                bench.summarize(self.directory, target)
+                if i == 0:
+                    with ZipFile(target) as book:
+                        first = book.read(history.FIRST)
+            # Regenerating a report must not record a fourth run.
+            bench.summarize(self.directory, target)
+        with ZipFile(target) as book:
+            self.assertIsNone(book.testzip())
+            self.assertEqual(book.read(history.FIRST), first)
+            sheets = ET.fromstring(book.read(history.BOOK)).findall(".//{*}sheet")
+            self.assertEqual([s.get("name") for s in sheets],
+                             ["2026-12-22 Minimal", "2026-12-22 Minimal (2)", "2026-12-22 Max"])
+            links = {e.attrib["Id"]: e.attrib["Target"] for e in ET.fromstring(book.read(history.RELS))}
+            for s in sheets:
+                root = ET.fromstring(book.read(links[s.get(f"{{{history.RID}}}id")].lstrip("/")))
+                cells = {c.get("r"):c for c in root.iter(f"{{{history.MAIN}}}c")}
+                value = lambda ref: history._text(cells[ref], [])
+                self.assertEqual(value("B3"), s.get("name"))
+                self.assertEqual(float(value("D15")), 35.)
+                self.assertEqual(float(value("G15")), 80.)
+                self.assertEqual(float(value("G41")), 1.)
+                self.assertEqual(value("E27"), "n.a.")
+                self.assertTrue(value("C7").startswith("=test & GPU"))
+                self.assertFalse(list(root.iter(f"{{{history.MAIN}}}f")))
+
+    def test_launcher_adds_one_sheet_per_successful_process(self):
+        destination = self.directory
+        timestamp = int(datetime(2026, 12, 22, 12).timestamp()*1000)
+        self.metadata.update(presentation="fullscreen", preset="Performance", audio_device=1)
+        runs = []
+
+        def execute(argv, cwd):
+            parent = Path(argv[argv.index("--drive-benchmark")+1])
+            self.directory = parent / f"ApexRelay-FPS-{timestamp+len(runs)}"
+            self.directory.mkdir()
+            self.write()
+            runs.append(self.directory)
+            return bench.subprocess.CompletedProcess(argv, 0)
+
+        for count in (2, 1):
+            argv = ["benchmark", "--preset", "performance", "--runs", str(count), "--output", str(destination)]
+            with patch.object(sys, "argv", argv), patch.object(bench.subprocess, "run", execute), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                bench.main()
+        with ZipFile(destination / history.DEFAULT_NAME) as book:
+            names = [s.get("name") for s in ET.fromstring(book.read(history.BOOK)).findall(".//{*}sheet")]
+            self.assertEqual(names, ["2026-12-22 Performance"+suffix for suffix in ("", " (2)", " (3)")])
+        self.assertTrue((runs[0].parent / "matched-frames.csv").is_file())
+
+    def test_locked_workbook_retries_and_preserves_original(self):
+        target = self.directory / "history.xlsx"
+        self.write()
+        target.write_bytes(b"Unrelated file")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            bench.summarize(self.directory, target)
+            self.assertEqual(target.read_bytes(), b"Unrelated file")
+            self.assertIn("deferred", err.getvalue())
+            target.unlink()
+            lock = target.with_name("~$"+target.name)
+            lock.touch()
+            bench.summarize(self.directory, target)
+            self.assertFalse(target.exists())
+            lock.unlink()
+            pending = list(target.with_suffix(".xlsx.pending").glob("*.json"))
+            self.assertEqual(len(pending), 1)
+            data = json.loads(pending[0].read_text())
+            data["trace"] = data["cells"]["C52"] = "run-two"
+            history.save(target, data)
+            self.assertFalse(pending[0].exists())
+            with ZipFile(target) as book:
+                self.assertEqual(len(ET.fromstring(book.read(history.BOOK)).findall(".//{*}sheet")), 2)
 
     def test_selector(self):
         for i, label in enumerate(bench.PRESETS):

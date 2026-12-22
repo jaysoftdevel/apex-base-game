@@ -1,7 +1,7 @@
 #include "wet_wake.hpp"
 #include "drive_clearance.hpp"
 #include "race/ring.hpp"
-#include "app/drive_route.hpp"
+#include "app/drive_driver.hpp"
 #include <algorithm>
 #include <string>
 #include "app/temporal_scale_budget.hpp"
@@ -2442,6 +2442,7 @@ void ambientTraffic() {
     const auto check=[&](V3 ground,V3 forward,bool expressway) {
         Race race(map,CarClass::ToyotaCorolla,{},ground,forward);
         unsigned moving=0,stoppedAtRed=0;
+        std::vector<float> cityTurnSpeeds;
         std::array<unsigned,2> motorwayTraffic{};
         constexpr float step=1.f/60.f;
         for (unsigned tick=0;tick<60u*40u;++tick) {
@@ -2478,6 +2479,9 @@ void ambientTraffic() {
                 }
                 const auto pavement=city.paving(position.x,position.z);
                 require(pavement.road<.15f,"Ambient traffic drove off the paved street");
+                if (!expressway && !actor.routeStreet && actor.turnSignal && pavement.junction &&
+                    vehicle.spec().wheelbase<3.6f && vehicle.speed>1.f)
+                    cityTurnSpeeds.push_back(vehicle.speed);
                 if (expressway || !actor.routeStreet || pavement.junction) continue;
                 // Where street footprints overlap, test the actor's current approach
                 // instead of the surface underneath with the deepest paved footprint.
@@ -2506,7 +2510,12 @@ void ambientTraffic() {
         require(!expressway || (motorwayTraffic[0]>15u && motorwayTraffic[1]>15u),
             "A motorway carriageway does not carry traffic");
         require(expressway || stoppedAtRed>10,"Ambient traffic did not stop at signal-controlled street approaches");
-        if (!expressway) trafficSwitch(race);
+        if (!expressway) {
+            std::ranges::sort(cityTurnSpeeds);
+            require(cityTurnSpeeds.size()>10 && cityTurnSpeeds[cityTurnSpeeds.size()/2]>5.4f,
+                "Passenger traffic slowed to a crawl through ordinary junction turns");
+            trafficSwitch(race);
+        }
     };
     check(city.junctions()[foundryWestJunction].position,{0,0,1},false);
     constexpr std::array stationFractions{.45f,.28f,.67f};
@@ -6309,6 +6318,49 @@ void metroNetwork() {
     }
 }
 
+void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route) {
+    // Use a real two-lane stretch of the city approach. Hold the adjacent
+    // lane until the guide has actually stopped behind the first car.
+    const auto p=route.at(14980.f);
+    const auto left=rf::normalized(rf::cross(V3{0,1,0},p.heading));
+    const auto point=[&](float d) {
+        auto q=p.position+p.heading*d;
+        q.y=cityLayout().elevation(q.x,q.z);
+        return q;
+    };
+    route.frames.clear();
+    for (unsigned i=0;i<800;++i) {
+        const float d=i*.1f;
+        route.frames.push_back({point(d),p.heading,d,16.f,1,"City centre"});
+    }
+    route.frames.front().speed=8.f;
+    route.ends.fill(route.frames.back().metres);
+    Race actor(world,CarClass::FoundryGt,{},p.position,p.heading);
+    std::array<TrafficCar,2> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},501u),
+                                 TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},502u)};
+    cars[0].vehicle.place(actor.world(),point(24.f),p.heading);
+    cars[1].vehicle.place(actor.world(),point(14.f)-left*3.65f,p.heading);
+    relay::app::drive::Driver guide(route);
+    const auto traffic=std::span<const TrafficCar>(cars);
+    for (unsigned i=0;i<6u*240u;++i) guide.tick(actor,traffic);
+    require(!guide.passAttempts && guide.pose().speed<.1f,"Guide forced a pass into an occupied lane");
+    auto rear=cars[1].vehicle.state;
+    rear.position=point(-14.f)-left*3.65f;
+    rear.velocity=p.heading*22.f;
+    cars[1].vehicle.restoreMotion(actor.world(),rear);
+    for (unsigned i=0;i<24u;++i) guide.tick(actor,traffic);
+    require(!guide.passAttempts,"Guide cut off an approaching car");
+    for (unsigned i=0;i<16u*240u && !guide.done();++i) {
+        guide.tick(actor,traffic.first(1));
+        const auto pose=guide.pose();
+        if (std::abs(pose.metres-24.f)<5.f)
+            require(rf::dot(pose.position-p.position,left)<-2.85f,"Guide clipped the stopped car");
+    }
+    require(guide.done() && guide.blockedOvertakes==1 && guide.blockedPassAttempts==1 &&
+            guide.overtakes==1 && std::abs(rf::dot(guide.pose().position-p.position,left))<.2f,
+            "Guide failed to pass a stationary blocker and return to the route");
+}
+
 void checkBenchmarkDrive(const OpenWorld& world) {
     using namespace drive_clearance;
     const Envelope car{{},{0,0,1},{0,0,20},4.6f,1.9f};
@@ -6334,6 +6386,7 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     using Route=relay::app::drive::Itinerary;
     using Kind=Route::Kind;
     const Route route(world);
+    checkBlockedPass(world,route);
     require(route.frames.size()>10000 && route.frames.size()<=24000,"Drive must fit the performance trace");
     require(route.poseAt(0.).metres==route.frames.front().metres &&
             route.poseAt(route.duration()+1.).metres==route.ends.back(),"Live drive endpoints changed");
