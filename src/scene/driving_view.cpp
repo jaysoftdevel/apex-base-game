@@ -414,13 +414,19 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const auto queueNpcRear=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
                                float distance,unsigned lod,unsigned index,float reach,float visibility) {
         if (visibility<=0.f ||
-            (vehicle.damage.missing(CrashPart::LeftTaillight) && vehicle.damage.missing(CrashPart::RightTaillight))) return;
+            (vehicle.damage.missing(CrashPart::LeftTaillight) && vehicle.damage.missing(CrashPart::RightTaillight)
+             && !art.brakes(lod).stop.count)) return;
         const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
-            smooth(.06f,.88f,vehicle.brake),npcHeadlights,visibility};
+            smooth(.015f,.86f,vehicle.brake),npcHeadlights,visibility,camera.position,vehicle.wheels};
+        if (rear.brake>0.f && distance<55.f)
+            drawBrakeGlow(rear,1.26f*(1.f-smooth(24.f,55.f,distance)),tailNight);
         addNpcRearGlow(rear,viewBounds,pixelsAtOneMetre,tailNight,weather.fog,reach);
         if (distance>=reflectionReach) return;
         if (lighting.rearRoadFilm<=0.f && (options_.geometry<3u || options_.localLights<3u ||
             (rear.running<=0.f && rear.brake<=0.f))) return;
+        // Front-facing traffic cannot contribute a rear reflection toward
+        // this eye. Do not let it evict an in-view light from the wet budget.
+        if (rf::dot(camera.position-rf::transformPoint(pose,{}),rf::transformVector(pose,{0,0,-1}))<=0.f) return;
         const auto area=rf::transformPoint(pose,{0.f,-.62f,-6.5f});
         if (!viewBounds.sees(area,{5.5f,3.8f,12.f},reflectionReach+12.f)) return;
         auto farthest=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
@@ -491,6 +497,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.indicators=distance<108.f?race.litIndicators(i):0u;
         if (i) {
             look.headlampGain=trafficHeadlampGain;
+            look.brakeLampGain=1.26f;
             look.tailLampGain=npcTailLampGain;
             look.rearLampFill=npcTailFill;
             look.frontLampFill=npcFrontLights-npcHeadlights;
@@ -575,6 +582,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment};
         look.headlampGain=trafficHeadlampGain*lightFade;
+        look.brakeLampGain=1.26f*lightFade;
         look.tailLampGain=npcTailLampGain*lightFade;
         look.rearLampFill=npcTailFill*lightFade;
         look.frontLampFill=npcFrontLights-npcHeadlights;

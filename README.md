@@ -12,7 +12,11 @@ The stadium outside the ring has 70,023 modeled seats across three tiers and 4,2
 
 Use `--verify-materials DIRECTORY --size 1600x900` to capture the rainy M40 approach, stadium, pit lane, airport, port, vehicle finish, skyline and neon storefront using the game renderer.
 
-## Live drive benchmark in 0.1.34
+## Traffic and lights in 0.1.35
+
+Brake glow follows each model’s rear lenses, including separate center strips where fitted. On wet roads the viewing angle and road slope determine where reflected light is visible. Turning traffic accounts for front and rear overhang. The benchmark checks parallel lanes through entrance and exit sections and looks beyond a queue for room to merge.
+
+## Live drive benchmark in 0.1.35
 
 Run **`benchmark.bat`** on Windows or **`bash benchmark.sh`** on Linux after a desktop Release build. Choose Minimal, Performance, High or Max. The default opens the full-screen desktop game and follows the Foundry GT for 24.63 km from Southhaven Docks through Glassport Sign Overlook and Station Approach, past the stadium on the M40 outer carriageway, then to Glassport International Airport. Keep the game visible at its starting resolution. Escape stops the run. The benchmark uses its own session and leaves your career untouched.
 

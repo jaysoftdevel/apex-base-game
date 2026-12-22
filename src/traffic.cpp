@@ -33,6 +33,11 @@ struct Lane {
     std::array<unsigned,2> adjacent{noLane,noLane};
     unsigned previous=noLane, junction=noLane;
     float stopLineAhead{};
+    // Signed lateral limits in the direction of travel. During a legal
+    // change the driver can use the whole carriageway, never its other half.
+    float inside=1.94f,outside=1.94f;
+    struct Edge { V3 origin{},inward{}; };
+    std::array<Edge,2> turnEdges{};
     bool signalled{},alternate{},overnightFlash{};
     unsigned stage{},stageCount{2};
     unsigned priority{};
@@ -222,6 +227,8 @@ struct TrafficNetwork {
                 spec.freightOnly=street.access==CityStreet::AirportAccess::Freight;
                 spec.spawnable=!spec.freightOnly && (track==street.lanesPerDirection()-1 || (id+track)%3u==0u);
                 const float offset=street.laneCenter(forward,track);
+                spec.inside=street.travelDirection()?street.halfWidth:std::abs(offset);
+                spec.outside=street.halfWidth-std::abs(offset);
                 sample(lane,start,end,2.1f,[&](float distance) {
                     const float station=forward?distance:street.length-distance;
                     auto p=street.at(station,offset);
@@ -289,12 +296,21 @@ struct TrafficNetwork {
                     const V3 end=lanes[target].at(0.f);
                     const float span=rf::flatDistance(start,end);
                     const bool turning=rf::dot(forward,exitHeading)<.9f;
-                    // Carry the incoming tangent farther into the junction. This
-                    // keeps right turns alongside the kerb and left turns from
-                    // cutting across the opposing stop line. Limit acute bends.
-                    const float square=rf::clamp(1.f-std::abs(rf::dot(forward,exitHeading)));
-                    const float handle=turning?rf::mix(right?.43f:.31f,right?.495f:.39f,square):.31f;
-                    const float control=node.motorwayFork?airport::forkControl(span,forward,exitHeading):span*handle;
+                    // The stop bar and the receiving lane are trimmed at
+                    // different distances. Fit both tangents independently
+                    // so a long approach cannot swing the exit across the line.
+                    const float control=node.motorwayFork?airport::forkControl(span,forward,exitHeading):span*.32f;
+                    float enter=control,leave=control;
+                    const float sine=rightTurn(forward,exitHeading);
+                    if (turning && !node.motorwayFork && std::abs(sine)>.25f) {
+                        const float in=rightTurn(end-start,exitHeading)/sine;
+                        const float out=rightTurn(forward,end-start)/sine;
+                        const float gain=sine>0.f?.56f:.63f;
+                        if (in>0.f && out>0.f) {
+                            enter=std::clamp(in*gain,.16f*span,.55f*span);
+                            leave=std::clamp(out*gain,.16f*span,.55f*span);
+                        }
+                    }
                     // The westbound slips cross running lanes. Only the through
                     // movement and the separate Y fork have a free-flowing link.
                     const bool crosses=node.motorwayFork && (city.streets()[entry].rampDirection ||
@@ -310,6 +326,14 @@ struct TrafficNetwork {
                     lanes[link].turnSignal=crosses?turnDirection(forward,exitHeading):turn;
                     lanes[link].spawnable=false;
                     lanes[link].next.push_back(target);
+                    if (sine>.34f && !node.motorwayFork && node.islandRadius<=0.f) {
+                        const auto edge=[](V3 point,V3 heading,float inside) {
+                            const V3 right=rf::normalized(rf::cross(heading,up));
+                            return Lane::Edge{point-right*inside,right};
+                        };
+                        lanes[link].turnEdges={edge(start,forward,lanes[approach].inside),
+                                               edge(end,exitHeading,lanes[target].inside)};
+                    }
                     if (node.islandRadius>0.f) {
                         auto& arc=lanes[link];
                         const int ringLane=right || (!left && (i>0u || approaches.size()==1u))?1:-1;
@@ -318,9 +342,9 @@ struct TrafficNetwork {
                             p.y=city.elevation(p.x,p.z);
                             arc.add(p);
                         }
-                    } else sample(link,0.f,1.f,1.f/std::max(6.f,std::ceil((span+control)/1.15f)),[&](float t) {
+                    } else sample(link,0.f,1.f,1.f/std::max(8.f,std::ceil((span+control)/(turning?.62f:1.15f))),[&](float t) {
                         const float u=1.f-t;
-                        const V3 a=start+forward*control,b=end-exitHeading*control;
+                        const V3 a=start+forward*enter,b=end-exitHeading*leave;
                         auto p=start*(u*u*u)+a*(3.f*u*u*t)+b*(3.f*u*t*t)+end*(t*t*t);
                         const float surface=city.elevation(p.x,p.z);
                         p.y=rf::mix(p.y,surface,blend(std::min(1.f,std::min(t,1.f-t)*8.f)));
@@ -399,6 +423,8 @@ struct TrafficNetwork {
                         if (track==curb && (leavesTerminal || approachesTerminal)) continue;
                         const unsigned lane=add(Travel::Highway,motorwaySpeed);
                         lanes[lane].spawnable=track+1u>=curb;
+                        lanes[lane].inside=Highway::laneCenter(track)-Highway::innerLaneEdge;
+                        lanes[lane].outside=Highway::outerLaneEdge-Highway::laneCenter(track);
                         sample(lane,start.station,to,2.8f,[&](float station) {
                             float offset=Highway::laneCenter(track);
                             if (track<curb && (leavesTerminal || approachesTerminal)) {
@@ -1022,21 +1048,32 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         const auto upVector=rf::transformVector(pose,up);
         const float alignment=rf::dot(forward,lane.heading(car.station));
         const bool circle=lane.travel==Travel::Junction && cityLayout().junctions()[lane.junction].islandRadius>0.f;
-        const bool turning=(lane.travel==Travel::Junction && lane.turnSignal) ||
-            (remaining<8.f && car.enterNext && car.next!=noLane &&
-             graph.lanes[car.next].travel==Travel::Junction && graph.lanes[car.next].turnSignal);
+        const bool turning=lane.travel==Travel::Junction ||
+            (remaining<9.f && car.enterNext && car.next!=noLane &&
+             graph.lanes[car.next].travel==Travel::Junction);
         const bool nimble=turning && vehicle.spec().wheelbase<3.6f;
-        const float look=circle?std::clamp(1.7f+speed*.22f,2.1f,3.65f):
-            nimble?std::clamp(1.70f+speed*.265f,2.65f,4.55f):
-            std::clamp(3.1f+speed*.43f,3.8f,lane.travel==Travel::Junction?7.2f:15.f);
+        const float look=circle?std::clamp(1.65f+speed*.21f,2.05f,3.45f):
+            nimble?std::clamp(1.46f+speed*.229f,2.32f,3.95f):
+            turning?std::clamp(1.08f+.32f*vehicle.spec().wheelbase+.20f*speed,2.8f,4.35f):
+            std::clamp(3.1f+speed*.43f,3.8f,15.f);
         const V3 target=look>remaining && car.enterNext?
             graph.lanes[car.next].at(look-remaining):lane.at(car.station+look);
         const auto rearAxle=vehicle.state.position-forward*(vehicle.spec().wheelbase*vehicle.spec().frontWeight);
         const auto aim=target-rearAxle;
         const float turn=std::atan2(2.f*vehicle.spec().wheelbase*rf::dot(aim,side),
             std::max(3.f,aim.x*aim.x+aim.z*aim.z));
-        const float yawDamping=(nimble && !circle?.49f:1.f)*rf::mix(.13f,.052f,rf::clamp(speed/17.f))*vehicle.state.angularVelocity.y;
-        const float steer=rf::clamp((turn-yawDamping-vehicle.damage.alignment*.064f)/vehicle.steerRange(),-1.f,1.f);
+        const float yawDamping=(turning?.40f:1.f)*rf::mix(.13f,.052f,rf::clamp(speed/17.f))*vehicle.state.angularVelocity.y;
+        // A rigid lorry's front overhang can cross the centre line while
+        // the rear axle is tracking correctly. Start unwinding toward the
+        // receiving tangent as the front axle approaches it.
+        float correction=0.f;
+        if (turning) {
+            const float lead=vehicle.spec().wheelbase*(1.f-vehicle.spec().frontWeight)+.48f;
+            const auto tangent=lead>remaining && car.enterNext?
+                graph.lanes[car.next].heading(lead-remaining):lane.heading(car.station+lead);
+            correction=std::clamp(rf::dot(tangent,side)*(nimble?.28f:.53f),-.26f,.26f);
+        }
+        const float steer=rf::clamp((turn+correction-yawDamping-vehicle.damage.alignment*.064f)/vehicle.steerRange(),-1.f,1.f);
         const bool obstructed=vehicle.disabled() || upVector.y<.56f || alignment<-.26f ||
             car.laneError>(car.recovering>0.f?8.f:10.f);
         float desired=car.targetSpeed;
@@ -1110,8 +1147,147 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
     }
 }
 
+namespace {
+// Apply only the part of a physics step that would carry a tyre, nose or
+// rear corner beyond the usable road. Preserve suspension, yaw, longitudinal
+// motion and the previous render pose. No centreline snaps during a pass.
+void constrainTraffic(jsd::PhysicsWorld& world,Vehicle& car,const Lane& lane,float station) {
+    auto& motion=car.state;
+    const auto nose=rf::transformVector(car.pose(1.f),{0,0,1});
+    const auto box=drive_clearance::envelope(car,nose);
+    const auto at=lane.at(station);
+    const auto right=rf::normalized(rf::cross(lane.heading(station),up));
+    const auto delta=box.center-at;
+    // A collision or an external relocation can take a car off its current
+    // link entirely. Never pull a disconnected body across the map or
+    // suppress impact impulses. The recovery controller owns those cars.
+    const float capture=std::max(lane.inside,lane.outside)+2.5f;
+    if (delta.x*delta.x+delta.z*delta.z>capture*capture || std::abs(delta.y)>3.f) return;
+    const float lateral=rf::dot(delta,right);
+    const float radius=box.radius(right)+.08f;
+    const bool junction=lane.travel==Travel::Junction || lane.travel==Travel::ExpressFork;
+    const bool boundedTurn=rf::dot(lane.turnEdges[0].inward,lane.turnEdges[0].inward)>.5f;
+    // Use the physical carriageway between junctions. Inside an intersection
+    // allow rear off-tracking while restricting the centre to its own arc.
+    const float margin=junction?std::min(radius,1.35f):radius;
+    // A long chassis can be wider in projection than a whole receiving
+    // carriageway. Clip the footprint at the mouth of that street. Only
+    // the part that has reached the street can cross its centre stripe.
+    const auto insideExtent=[&](const Lane& street,V3 across,V3 centre,float full) {
+        const float width=street.inside+street.outside-.16f;
+        if (box.length*box.length+box.width*box.width<=width*width ||
+            rf::dot(box.forward,across)<=0.f) return full;
+        const auto axis=rf::cross(up,across);
+        const float s=rf::dot(centre-street.at(0.f),axis)+.16f;
+        if (s>=box.radius(axis)) return full;
+        const auto a=box.forward*(box.length*.5f),b=box.right()*(box.width*.5f);
+        const std::array<V3,4> corners{a+b,a-b,(a+b)*-1.f,b-a};
+        float reach=0.f;
+        for (unsigned i=0;i<4;++i) {
+            const auto v=corners[i],w=corners[(i+1)%4];
+            const float p=s+rf::dot(v,axis),q=s+rf::dot(w,axis);
+            if (p>=0.f) reach=std::max(reach,-rf::dot(v,across));
+            if ((p<0.f)!=(q<0.f))
+                reach=std::max(reach,-rf::dot(rf::mix(v,w,p/(p-q)),across));
+        }
+        return reach+.08f;
+    };
+    const float inner=lane.travel==Travel::Street && station<box.length?
+        insideExtent(lane,right,box.center,margin):margin;
+    const float upper=lane.outside-margin;
+    // Keep an elevated merge on the through side of the ramp boundary.
+    // Only the receiving street has space for the rear in the crossing.
+    const float lower=lane.travel==Travel::Street && !lane.motorway()?
+        std::min(upper,inner-lane.inside):inner-lane.inside;
+    if (!junction && lateral>=lower && lateral<=upper) return;
+    V3 shift{};
+    const auto move=[&](V3 inward,float distance) {
+        if (distance<=.0001f) return;
+        shift+=inward*distance;
+        const float outward=rf::dot(motion.velocity,inward);
+        if (outward<0.f) motion.velocity=motion.velocity-inward*outward;
+    };
+    move(right,lower-lateral);
+    if (lower<=upper) move(right*-1.f,lateral-upper);
+    if (boundedTurn) {
+        for (const auto& edge:lane.turnEdges) {
+            const float edgeDistance=rf::dot(box.center+shift-edge.origin,edge.inward);
+            move(edge.inward,box.radius(edge.inward)+.10f-edgeDistance);
+        }
+    }
+    if (junction) {
+        // Fit the exit progressively, before the lane index changes. The
+        // inside rear corner of a long body can still be in the crossing
+        // after its front axle has entered the receiving street.
+        const float remaining=lane.length()-station;
+        if (!lane.next.empty() && remaining<box.length*.65f+1.5f) {
+            const auto& exit=network().lanes[lane.next.front()];
+            const auto across=rf::normalized(rf::cross(exit.heading(0.f),up));
+            const float distance=rf::dot(box.center+shift-exit.at(0.f),across);
+            const float width=box.radius(across)+.08f;
+            const float open=std::max(0.f,remaining-.32f)*.54f;
+            const float hi=exit.outside-width+open;
+            const float lo=insideExtent(exit,across,box.center+shift,width)-exit.inside-open;
+            move(across,std::min(lo,hi)-distance);
+            move(across*-1.f,distance-hi);
+        }
+        // A junction is the union of the paved circle and its street arms.
+        // Test the corners near its rim, including left turns and roundabouts.
+        const auto& city=cityLayout();
+        const auto& node=city.junctions()[lane.junction];
+        if (!node.motorwayFork && rf::flatDistance(box.center+shift,node.position)+
+                .5f*(box.length+box.width)>node.radius-.08f) {
+            const auto along=box.forward*(box.length*.5f),across=box.right()*(box.width*.5f);
+            for (auto corner:{along+across,along-across,across-along,(along+across)*-1.f}) {
+                const auto point=box.center+shift+corner;
+                const auto deltaToNode=node.position-point;
+                const float radial=rf::flatDistance(point,node.position);
+                float excess=radial-node.radius+.06f;
+                if (excess<=0.f || radial<.001f) continue;
+                V3 inward=V3{deltaToNode.x,0.f,deltaToNode.z}*(1.f/radial);
+                for (auto id:node.streets) {
+                    const auto& street=city.streets()[id];
+                    const auto [s,d]=street.project(point);
+                    if (s<0.f || s>street.length) continue;
+                    const float edge=std::abs(d)-street.halfWidth+.06f;
+                    if (edge>=excess) continue;
+                    excess=edge;
+                    if (edge<=0.f) break;
+                    inward=street.lateral(s)*std::copysign(1.f,-d);
+                }
+                move(inward,excess);
+            }
+        }
+    }
+    const float distance2=rf::dot(shift,shift);
+    if (distance2<1.e-10f) return;
+    // Large errors arise only after a route reassignment or recovery.
+    // Rejoin smoothly instead of applying a multi-metre jump in one tick.
+    if (distance2>.09f*.09f) shift=shift*(.09f/std::sqrt(distance2));
+    // Sliding against the boundary must still allow the front axle to
+    // finish the turn. Match the sign of the steering rack and limit the
+    // correction to a low-speed turning rate, preserving pitch and roll.
+    if (boundedTurn && car.throttle>.05f && car.brake<.25f) {
+        const auto tangent=lane.heading(station+car.spec().wheelbase*.55f);
+        const float yaw=std::clamp(rf::dot(rf::cross(nose,tangent),up)*2.1f,-.46f,.46f);
+        if (yaw*car.steering>0.f && std::abs(yaw)>std::abs(motion.angularVelocity.y)) {
+            motion.angularVelocity.y=yaw;
+            world.angularVelocity(car.body,motion.angularVelocity);
+        }
+    }
+    motion.position+=shift;
+    world.teleport(car.body,motion.position,motion.rotation,false);
+    world.velocity(car.body,motion.velocity);
+}
+} // namespace
+
 void AmbientTraffic::finishTick(jsd::PhysicsWorld& world) {
-    for (auto& car:cars_) car.vehicle.finishTick(world);
+    const auto& graph=network();
+    for (auto& car:cars_) {
+        car.vehicle.finishTick(world);
+        if (car.recovering<=0.f && !car.vehicle.disabled())
+            constrainTraffic(world,car.vehicle,graph.lanes[car.lane],car.station);
+    }
     const auto trespassing=[](const TrafficCar& car,V3 position) {
         return !airport::vehicleAccess(position,car.airportDelivery);
     };
@@ -1361,7 +1537,11 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
         if (turn<=.015f) return cruise;
         const float lateral=agile?rf::mix(5.5f,4.15f,wet):
             bend?rf::mix(4.05f,2.65f,wet):lane.motorway()?rf::mix(3.55f,2.74f,wet):rf::mix(2.6f,1.65f,wet);
-        const float corner=std::sqrt(lateral*(heavy?.68f:1.f)*2.f*look/turn);
+        // Use the sampled arc length at the ends of a short connector.
+        // Clamping both stations but assuming ten metres understated curvature.
+        const float arc=std::clamp(station+look,0.f,lane.length())-
+                        std::clamp(station-look,0.f,lane.length());
+        const float corner=std::sqrt(lateral*(heavy?.76f:1.f)*std::max(1.f,arc)/turn);
         return std::min(cruise,corner);
     };
     for (unsigned i=0;i<count;++i) {

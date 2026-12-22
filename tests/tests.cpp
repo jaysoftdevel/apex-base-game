@@ -41,6 +41,7 @@
 #include "scene/view_bounds.hpp"
 #include "scene/minimal_rain.hpp"
 #include "scene/vehicle_rear_optics.hpp"
+#include "vehicle_lamps.hpp"
 #include "scene/vehicle_headlighting.hpp"
 #include "scenery/residential_yards.hpp"
 #include "scenery/deck_irradiance.hpp"
@@ -232,6 +233,52 @@ void suburbanYardsAndTrafficLights() {
         for (unsigned i=1;i<ridge.size();++i)
             require(ridge[i].first>ridge[i-1].first && (i<=2u?ridge[i].second>ridge[i-1].second:
                 ridge[i].second<ridge[i-1].second),"The hillside ridge must drain toward both eaves");
+    }
+    // The true mirror point is halfway between equal-height endpoints
+    // and lies nearer a low-mounted lamp for a high chase camera.
+    for (auto normal:{V3{0,1,0},rf::normalized(V3{.1f,1,.18f})}) {
+        const auto across=rf::normalized(rf::cross(normal,V3{0,0,1}));
+        const V3 ground{25,8,-30},lamp=ground+normal*.7f;
+        const auto eye=ground+normal*2.1f+across*60.f;
+        const auto m=rearMirror(lamp,eye,ground,normal);
+        require(rf::length(m.point-(ground+across*15.f))<.001f && m.range>15.f &&
+            rf::length(rearMirror(lamp,ground+normal*.7f+across*60.f,ground,normal).point-
+                (ground+across*30.f))<.001f,"Wet tail reflection does not follow eye height or slope");
+        require(rearMirror(lamp,ground-normal,ground,normal).range==0.f,
+            "An eye below the road cannot see its upper reflection");
+    }
+    // A real strip, a gap, a vertical lamp and a bumper stop light. The
+    // reverse element sharing the same housing must never be sampled.
+    jsd::SceneAsset asset;
+    asset.materials.resize(2);
+    asset.materials[0].name="Tail lens";
+    asset.materials[1].name="Reverse lens";
+    const auto lens=[&](std::string name,float x,float y,float w,float h,int material=0) {
+        auto& node=asset.nodes.emplace_back();
+        node.name=name;
+        node.meshes.push_back(int(asset.meshes.size()));
+        auto& mesh=asset.meshes.emplace_back();
+        mesh.material=material;
+        for (const V3 point:{V3{x,y,-2},V3{x+w,y,-2},V3{x+w,y+h,-2},V3{x,y+h,-2}}) {
+            mesh.vertices.emplace_back().p=point;
+        }
+        mesh.indices={0,1,2,2,3,0};
+    };
+    lens("LOD0/taillamp_pos",.2f,.25f,.2f,.04f);
+    lens("LOD0/taillamp_pos",.5f,.25f,.2f,.04f);
+    lens("LOD0/taillamp_pos",.4f,.25f,.1f,.04f,1);
+    lens("LOD0/taillamp_neg",-.7f,.1f,.04f,.25f);
+    lens("LOD0/bumper_rear",-.1f,.03f,.2f,.01f);
+    const auto lights=readBrakeLenses(asset,.15f);
+    const auto& strip=lights[0].side[1];
+    require(strip.count>10u && strip.sections[0].point.x<.23f &&
+        strip.sections[strip.count-1].point.x>.67f && lights[0].side[0].span.y>.12f &&
+        lights[0].stop.count>0 && lights[0].onBumper && !lights[1].side[1].count,
+        "Brake geometry missed an end, a vertical cluster, a centre stop or LOD isolation");
+    for (unsigned j=0;j<strip.count;++j) {
+        const auto q=strip.sections[j].point;
+        require((q.x<=.4f || q.x>=.5f) && std::abs(q.z+2.15f)<.001f,
+                "Brake glow escaped the red lens or covered the reverse element");
     }
     require(rearReflectionReach(0.f)==93.f && rearReflectionReach(.5f)==123.75f &&
         rearReflectionReach(1.f)==154.5f,"Tail spill distance should increase by half in any weather");
@@ -6686,6 +6733,107 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     require(trapped.done() && trapped.resets==1,"Driver did not resume after recovery");
 }
 
+void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
+    using Driver=relay::app::drive::Driver;
+    const auto& start=route.frames.front();
+    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    actor.setTrafficEnabled(true);
+    actor.setWeather({Weather::HeavyRain,120.,16.f,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+    Navigation nav;
+    nav.select(cityLayout(),start.position,route.stops[0]);
+    const auto run=[&](Driver& guide) {
+        guide.tick(actor);
+        Race::DriveTimes times{};
+        actor.tick(1.f/240.f,guide.input,false,nav.path(),&times,guide.reserveAhead());
+        actor.takeImpacts();
+        actor.takeRoadsideImpacts();
+        require(!times.npcContactStarts,"Guide made contact with Southhaven traffic");
+    };
+    for (unsigned j=0;j<12u;++j) {
+        Driver warmup(route);
+        for (unsigned n=0;n<8u;++n) run(warmup);
+    }
+    Driver guide(route);
+    unsigned samples=0;
+    for (unsigned i=0;i<2400u;++i) {
+        if (i%8u==0u) {
+            const auto pose=guide.pose();
+            nav.update(cityLayout(),pose.position);
+            actor.setWeather({Weather::HeavyRain,120.+i/240.,route.hourAt(pose.metres),.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+        }
+        run(guide);
+        // The oncoming quay lane is west of the centre stripe at x=3780.
+        // Include both ends of a turning truck, not just its axle centre.
+        for (const auto& traffic:actor.traffic()) {
+            const auto& car=traffic.vehicle;
+            const auto nose=rf::transformVector(car.pose(1.f),{0,0,1});
+            const auto box=drive_clearance::envelope(car,nose);
+            if (box.length<5.5f || box.center.z< -3471.f || box.center.z> -3455.f ||
+                box.center.x<3772.f || box.center.x>3780.f || nose.z<.4f) continue;
+            const float edge=box.center.x+box.radius({1,0,0});
+            require(edge<=3780.025f,"Southhaven lorry crossed the opposing lane with its overhang");
+            ++samples;
+        }
+    }
+    require(samples>30 && !guide.resets && guide.pose().metres>110.f,
+        "Southhaven freight turn was absent or blocked the guide");
+}
+
+void checkOrchardQueue(const OpenWorld& world,relay::app::drive::Itinerary route) {
+    using namespace relay::app::drive;
+    // South motorway, Orchard exit. Follow the actual outside collector
+    // and its taper into the beltway, not a synthetic straight motorway.
+    const float start=route.ends[0]-4410.f;
+    const auto original=route;
+    route.frames.clear();
+    for (unsigned i=0;i<=800u;++i) {
+        const float s=float(i)*.5f;
+        auto at=original.at(start+s);
+        at.metres=s;
+        at.speed=i?34.f:18.f;
+        route.frames.push_back(at);
+    }
+    route.ends.fill(400.f);
+    const auto first=route.at(0.f);
+    const auto road=passRoad(first);
+    for (float s=0.f;s<270.f;s+=2.f) {
+        const auto r=passRoad(route.at(s));
+        require(r.road && r.road==road.road && r.supports({Highway::laneWidth,PassKind::Regular}),
+            "Orchard collector lost its left lane at a branch or taper");
+    }
+    Race actor(world,CarClass::FoundryGt,{},first.position,first.heading);
+    actor.setWeather({Weather::HeavyRain,120.,17.f,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+    std::array<TrafficCar,3> queue{TrafficCar(actor.world(),CarClass::GritlineRoadster,{},701u),
+        TrafficCar(actor.world(),CarClass::GritlineSedan,{},702u),
+        TrafficCar(actor.world(),CarClass::GritlinePickup,{},703u)};
+    relay::app::drive::Driver guide(route);
+    float excursion=0;
+    for (unsigned i=0;i<4800u && !guide.done();++i) {
+        if (i%8==0) for (unsigned j=0;j<queue.size();++j) {
+            auto& vehicle=queue[j].vehicle;
+            auto p=route.at(30.f+14.f*float(j)+float(i)/240.f*6.f);
+            vehicle.place(actor.world(),p.position,p.heading);
+            auto state=vehicle.state;
+            state.velocity=p.heading*6.f;
+            vehicle.restoreMotion(actor.world(),state);
+        }
+        guide.tick(actor,queue);
+        const auto p=guide.pose();
+        const auto line=route.at(p.metres);
+        const auto left=rf::normalized(rf::cross(V3{0,1,0},line.heading));
+        const float x=rf::dot(p.position-line.position,left);
+        require(x>-.15f && x<4.2f,"Guide steered into the Orchard gore or left the collector");
+        excursion=std::max(excursion,x);
+        for (const auto& traffic:queue) {
+            const auto delta=traffic.vehicle.state.position-p.position;
+            require(std::abs(rf::dot(delta,line.heading))>5.f || std::abs(rf::dot(delta,left))>2.3f,
+                "Guide cut into the queue before it was clear");
+        }
+    }
+    require(guide.done() && guide.overtakes && !guide.resets && excursion>3.65f,
+        "Missed a clear wet-weather pass at Orchard");
+}
+
 void checkTightBends(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
     const auto& start=route.frames.front();
     Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
@@ -6740,6 +6888,8 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     checkNarrowMeeting(world,route);
     checkFoxgloveMeeting(world,route);
     checkBlockedPass(world,route);
+    checkSouthhavenTurn(world,route);
+    checkOrchardQueue(world,route);
     checkTightBends(world,route);
     require(route.frames.size()>10000 && route.frames.size()<=24000,"Drive must fit the performance trace");
     require(route.poseAt(0.).metres==route.frames.front().metres &&

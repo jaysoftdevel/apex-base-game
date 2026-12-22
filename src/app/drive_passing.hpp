@@ -14,6 +14,7 @@ struct PassRoad {
     const void* road{};
     std::array<PassLane,5> choices{};
     unsigned count{};
+    float toThrough{}; // distance left to the outside mainline lane
     void add(float shift,PassKind kind) { choices[count++]={shift,kind}; }
     bool supports(PassLane lane) const {
         for (unsigned i=0;i<count;++i) {
@@ -28,7 +29,29 @@ struct PassRoad {
 inline PassRoad passRoad(const Pose& p) {
     PassRoad r;
     const auto& city=cityLayout();
-    const auto deck=city.highway().contact(p.position,.4f);
+    const auto& highway=city.highway();
+    auto deck=highway.contact(p.position,.4f);
+    // A ramp mouth and its host can share the same triangles. Query a
+    // through lane to disambiguate, then project back to the original point.
+    if (deck && !highway.sections()[deck->section].mainline()) {
+        const auto inward=rf::normalized(rf::cross(V3{0,1,0},p.heading));
+        const auto inner=highway.contact(p.position+inward*(2.f*Highway::laneWidth),.4f);
+        if (inner && highway.sections()[inner->section].mainline()) {
+            const auto& host=highway.sections()[inner->section];
+            const auto station=host.at(inner->distance);
+            const float offset=rf::dot(p.position-station.center,station.right);
+            const float side=std::copysign(1.f,offset);
+            const auto point=station.at(offset);
+            if (std::abs(offset)>Highway::outerLaneEdge && station.auxiliary(side)>0.f &&
+                std::abs(offset)<std::abs(host.edge(station,side))-1.4f &&
+                std::abs(point.y-p.position.y)<.42f && rf::flatDistance(point,p.position)<.70f &&
+                rf::dot(inner->direction,p.heading)*Highway::travelSign(side)>.99f) {
+                deck=inner;
+                deck->offset=offset;
+                deck->height=point.y;
+            }
+        }
+    }
     if (deck && std::abs(deck->height-p.position.y)<1.2f) {
         const auto& road=city.highway().sections()[deck->section];
         const float side=std::copysign(1.f,deck->offset);
@@ -44,6 +67,32 @@ inline PassRoad passRoad(const Pose& p) {
         }
         if (!road.mainline() || rf::dot(p.heading,deck->direction)*sign<.97f) return {};
         const float d=std::abs(deck->offset);
+        constexpr float outer=Highway::laneCenter(Highway::lanesPerDirection-1u);
+        if (d>outer+.52f) {
+            const auto station=road.at(deck->distance);
+            const float width=station.auxiliary(side);
+            const float inner=Highway::outerLaneEdge+Highway::auxiliaryBuffer(width);
+            const float edge=inner+width;
+            if (width<=0.f || d>edge+.30f) return {};
+            r.toThrough=d-outer;
+            // A pair of collector lanes merges into the two outer through
+            // lanes. Follow the left parallel path along the entire taper.
+            // Never offer a right move toward an exit island or shoulder.
+            const float shift=Highway::laneWidth;
+            const float paired=Highway::connectorLaneCenter+Highway::rampLaneWidth*.5f;
+            const bool pair=width>=2.f*Highway::auxiliaryLaneWidth-.1f && std::abs(d-paired)<1.02f;
+            const bool taper=width<2.f*Highway::auxiliaryLaneWidth &&
+                std::abs(d-rf::mix(outer,paired,width/(2.f*Highway::auxiliaryLaneWidth)))<1.16f;
+            if ((pair || taper) && d-shift>Highway::innerLaneEdge+1.4f && d-shift<edge-1.4f) {
+                r.road=&road;
+                r.add(shift,PassKind::Regular);
+            } else if (width>=Highway::auxiliaryLaneWidth-.01f &&
+                       std::abs(d-Highway::auxiliaryLaneCenter)<.42f) {
+                r.road=&road;
+                r.add(Highway::auxiliaryLaneCenter-outer,PassKind::Regular);
+            }
+            return r;
+        }
         const int base=int(std::round((d-Highway::laneCenter(0))/Highway::laneWidth));
         if (base<0 || base>=int(Highway::lanesPerDirection) ||
             std::abs(d-Highway::laneCenter(unsigned(base)))>.52f) return {};

@@ -10,6 +10,21 @@ inline float rearRamp(float start,float end,float value) {
     return t*t*(3.f-2.f*t);
 }
 
+// Project the virtual image of the lamp through the eye onto the local
+// road plane. The receiver shader still evaluates its own normal, water
+// coverage and roughness. This point only bounds the light's influence.
+struct RearMirror {
+    rf::V3 point{};
+    float range{};
+};
+inline RearMirror rearMirror(rf::V3 lens,rf::V3 eye,rf::V3 ground,rf::V3 normal) {
+    const float h=rf::dot(lens-ground,normal),e=rf::dot(eye-ground,normal);
+    if (h<=.003f || e<=.003f) return {lens,0.f};
+    const auto image=lens-normal*(2.f*h);
+    const auto hit=image+(eye-image)*(h/(h+e));
+    return {hit,rf::length(hit-lens)};
+}
+
 inline float rearReflectionReach(float film) {
     return 1.5f*rf::mix(62.f,103.f,std::clamp(film,0.f,1.f));
 }

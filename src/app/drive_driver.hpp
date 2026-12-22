@@ -189,9 +189,49 @@ class Driver {
         const float remaining=std::max(0.f,gain-(initial+.5f*pull*runUp)*runUp);
         const float time=std::max(out,runUp+remaining/relative);
         const float finish=time+out+.4f;
-        const float reach=gain+time*rate+(out+.32f)*peak+3.f;
         const bool through=lane.kind==PassKind::Regular || lane.kind==PassKind::Multiple;
-        if (finish>(through?12.f:9.f) || !corridor(lane,road,reach,forward)) return false;
+        if (through) {
+            // Search for a return slot beyond the queue, not just beyond
+            // the first bumper. Predict acceleration instead of assuming
+            // that the car is already at its eventual passing speed.
+            const float lo=std::min(shift,0.f),hi=std::max(shift,0.f);
+            const float accelerate=std::max(0.f,(cruise-speed_)/pull);
+            const auto travel=[&](float t) {
+                const float a=std::min(t,accelerate);
+                return speed_*t+pull*a*(t-.5f*a);
+            };
+            const auto occupied=[&](float x0,float x1,float start,float end,float margin,unsigned ignore) {
+                // A chord over at most half a second bounds the quadratic
+                // position error by 13.2 cm. Sweep lateral drift continuously.
+                for (float a=start;a<end;a+=.5f) {
+                    const float b=std::min(a+.5f,end);
+                    const float v=(travel(b)-travel(a))/(b-a);
+                    const float correction=v*a-travel(a);
+                    for (auto n:traffic_) {
+                        if (n.id==ignore) continue;
+                        n.s+=correction;
+                        if (n.intersects(x0,x1,a,b,v,margin+.14f)) return true;
+                    }
+                }
+                return false;
+            };
+            if (time>11.f || occupied(lo,hi,0.f,out,2.4f,lead.id) ||
+                occupied(shift,shift,0.f,time,4.f,0)) return false;
+            float checked=time;
+            for (float back=time;back<=11.f;back+=.35f) {
+                const float end=back+out+.35f;
+                if (occupied(shift,shift,checked,end,4.f,0)) return false;
+                checked=end;
+                if (occupied(lo,hi,back-.08f,end,5.f,0)) continue;
+                const float pavement=travel(end)+3.f;
+                if (!corridor(lane,road,pavement,forward)) return false;
+                returnBy_=distance_+pavement;
+                return true;
+            }
+            return false;
+        }
+        const float reach=gain+time*rate+(out+.32f)*peak+3.f;
+        if (finish>9.f || !corridor(lane,road,reach,forward)) return false;
         const float lo=std::min(shift,0.f),hi=std::max(shift,0.f);
         for (const auto& n:traffic_) {
             if (n.id==lead.id) continue;
@@ -229,7 +269,8 @@ class Driver {
         const float headway=.81f+.25f*wet;
         auto swept=drive_clearance::envelope(car,forward);
         swept.velocity=forward*speed_+side*lateral_;
-        bool brakeEarly=false,seen=false;
+        const auto lanes=passRoad(path);
+        bool brakeEarly=false,seen=false,yieldCrossing=false;
         traffic_.clear();
         for (const auto& traffic:vehicles) {
             const auto& npc=traffic.vehicle;
@@ -270,6 +311,41 @@ class Driver {
             const float parallel=std::abs(rf::dot(nose,axis)),cross=std::abs(rf::dot(nose,across));
             const float length=.5f*(car.spec().length+npc.spec().length*parallel+npc.spec().width*cross)+.55f;
             const float width=.5f*(car.spec().width+npc.spec().width*parallel+npc.spec().length*cross)+.37f;
+            // Predict the mainline gap where the collector actually joins.
+            // A through car several metres left of us now can occupy our
+            // lane at the end of the taper even with zero lateral speed.
+            if (lanes.toThrough>0.f && lanes.road && lon>0.f && lon<180.f &&
+                parallel>.97f && rate>0.f && lat>1.f && speed_>rate+1.f) {
+                const auto beside=passRoad(ref);
+                const float closing=speed_-rate;
+                if (beside.road==lanes.road && std::abs(lat-beside.toThrough)<1.1f &&
+                    lon<length+12.f+.6f*speed_+closing*closing/10.f) {
+                    const float t=std::min(4.5f,lon/closing);
+                    const auto merge=passRoad(route_.at(distance_+lon+rate*t));
+                    if (merge.road==lanes.road && merge.toThrough<width+.4f) {
+                        const float space=std::max(0.f,lon-length-5.f);
+                        const float match=rate+std::sqrt(9.f*space);
+                        target_=std::min(target_,match);
+                        yieldCrossing|=closing*closing>14.f*space;
+                    }
+                }
+            }
+            // The nearest bumper is not yet in our lane when a truck is
+            // approaching a crossing at right angles. Compare arrival windows
+            // while there is still space to brake on the wet approach.
+            if (parallel<.60f && lon>0.f && lon<185.f && speed_>5.f &&
+                separation*drift<0.f && std::abs(drift)>1.5f && speed_>rate+1.f) {
+                const float enter=(std::abs(separation)-width-.8f)/std::abs(drift);
+                const float leave=(std::abs(separation)+width+1.f)/std::abs(drift);
+                const float arrival=(lon-length)/(speed_-rate);
+                const float departure=(lon+length)/(speed_-rate);
+                if (enter<3.6f && enter<departure+.62f && leave+.45f>arrival &&
+                    lon<length+5.f+speed_*.35f+speed_*speed_/13.f) {
+                    const float remaining=std::max(0.f,lon-length-4.5f);
+                    target_=std::min(target_,std::sqrt(11.f*remaining));
+                    yieldCrossing|=speed_*speed_>15.f*remaining;
+                }
+            }
             traffic_.push_back({lon,lat,rate,drift,length,width,traffic.id,rf::dot(nose,axis)>.80f,rf::dot(nose,axis)<-.50f});
             if (passing_ && traffic.id==passing_) {
                 seen=true;
@@ -284,7 +360,6 @@ class Driver {
         const bool blocked=home.aligned && (home.velocity<3.f || (home.metres<40.f && speed_<cruise*.78f));
         const bool approach=home.metres<std::max(38.f,speed_*3.45f) &&
             home.metres>std::max(blocked?4.25f:6.f,closing*1.24f);
-        const auto lanes=passRoad(path);
         if (!passing_ && !meeting_ && wait_>.65f && home.id && !home.aligned &&
             home.metres>-.6f && home.metres<6.5f && std::abs(offset_)<.08f) {
             for (const auto& n:traffic_) {
@@ -398,8 +473,8 @@ class Driver {
         // A vehicle turning across us can close the gap much faster than
         // a stopped lead car. Reserve room to steer around a stopped nose
         // before the short swept-box prediction starts overlapping.
-        emergency_=!meeting_ && home.id && !home.aligned && home.velocity<-.5f &&
-            home.metres<3.6f+speed_*speed_/15.8f+std::min(-home.velocity,8.f)*1.25f;
+        emergency_=yieldCrossing || (!meeting_ && home.id && !home.aligned && home.velocity<-.5f &&
+            home.metres<3.6f+speed_*speed_/15.8f+std::min(-home.velocity,8.f)*1.25f);
         if (brakeEarly || emergency_) target_=std::min(target_,std::max(0.f,speed_-4.f));
         if (meeting_) {
             // Creep only into measured free space. Re-test the near side

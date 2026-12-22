@@ -122,7 +122,10 @@ private:
         Mat4 pose{};
         unsigned lod{}, index{};
         float distance=1.e6f, brake{}, running{}, visibility{};
+        V3 eye{};
+        std::span<const Wheel> wheels{};
     };
+    void drawBrakeGlow(const RearLights&,float gain,float night);
     void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,
         float night,float fog,float reach);
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);

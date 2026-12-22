@@ -285,7 +285,11 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
         return {throttle,brake,steer,0.f,false,boost?1.f:0.f};
     }
     const float oscillation=std::sin(p.s*.071f+float(i)*3.65f)*(1.f-d.consistency);
-    const float width=laneLimit(track);
+    // Reserve room for the whole chassis on a bend. A centre-only
+    // target lets a sideways nose or long rear quarter clip the verge.
+    const float body=.5f*v.spec().width*std::abs(rf::dot(side,now.side))+
+        (.5f*v.spec().length+std::abs(v.spec().massCenter()))*std::abs(rf::dot(forward,now.side));
+    const float width=std::max(0.f,std::min(laneLimit(track),track.halfWidth()-body-.24f));
     const float nextCurve=track.curvatureAt(p.s+std::max(9.f,speed*.43f));
     const float farCurve=track.curvatureAt(p.s+std::max(21.f,speed*.85f));
     const float line=rf::clamp(nextCurve*44.f-farCurve*16.f,-width*.30f,width*.30f);
@@ -333,9 +337,13 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
     if (circulating) targetOffset=rf::clamp(targetOffset,-.68f,.36f);
     if (p.distance>track.halfWidth()*.69f) targetOffset=0.f;
     racer.aiOffset+=rf::clamp(targetOffset-racer.aiOffset,-dt*(1.9f+d.nerve),dt*(1.9f+d.nerve));
+    const float bend=rf::clamp((std::max(std::abs(now.curvature),std::abs(nextCurve))-.012f)*26.f);
     const float look=circulating?rf::clamp(2.6f+speed*.23f,3.35f,6.5f):
-        rf::clamp(5.3f+speed*.37f,6.45f,18.4f);
-    const V3 aim=track.lane(p.s+look,racer.aiOffset)-v.state.position;
+        rf::mix(rf::clamp(5.3f+speed*.37f,6.45f,18.4f),rf::clamp(3.9f+speed*.24f,4.8f,10.f),bend);
+    const float projected=p.offset+rf::dot(v.state.velocity,now.side)*.32f;
+    const float escape=projected-rf::clamp(projected,-width,width);
+    const float aimOffset=rf::clamp(racer.aiOffset-escape*.82f,-width,width);
+    const V3 aim=track.lane(p.s+look,aimOffset)-v.state.position;
     const float lateral=rf::dot(aim,side);
     const float desiredAngle=std::atan2(2.f*v.spec().wheelbase*lateral,std::max(4.f,rf::dot(aim,aim))) - v.damage.alignment*.064f;
     const float yawDamping=v.state.angularVelocity.y*rf::mix(.16f,.052f,rf::clamp(speed/24.f));
@@ -361,6 +369,8 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
         target=std::min(target,std::sqrt(turnCap*turnCap+2.f*braking*std::max(0.f,ds-brakingMargin)));
     }
     target=std::min(target,traffic);
+    if (std::abs(escape)>.24f && projected*p.offset>0.f)
+        target=std::min(target,std::max(6.f,speed-std::min(5.f,3.f*std::abs(escape))));
     if (p.distance>track.halfWidth()+.55f || direction<.74f)
         target=std::min(target,5.8f+std::max(0.f,direction)*8.6f);
     const float wornTire=*std::max_element(v.damage.tires.begin(),v.damage.tires.end());
