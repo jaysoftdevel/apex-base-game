@@ -1,3 +1,4 @@
+#include "city/stadium.hpp"
 #include "city/port.hpp"
 #include "map_symbols.hpp"
 #include "seed_times.hpp"
@@ -189,6 +190,26 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         const bool selected=highlight && (border.left==focusDistrict || border.right==focusDistrict);
         line(border.a,border.b,selected?mapDistricts[focusDistrict].tint(.88f):Color{.75f,.85f,.95f,.23f},
              selected?1.6f:.84f);
+    }
+    // Shared survey coordinates keep the oval and car parks aligned with
+    // the entrances as the map is rotated or zoomed.
+    if (stadium::nearby(view.center,std::max(outline.w,outline.h)*.5f/scale)) {
+        for (auto pad:stadium::lots)
+            fill({V3{pad.x0,0,pad.z0},V3{pad.x1,0,pad.z0},V3{pad.x1,0,pad.z1},V3{pad.x0,0,pad.z1}},
+                 {.21f,.31f,.37f,.94f});
+        const auto bowl=[&](float x,float z,Color color) {
+            boundary.clear();
+            for (unsigned i=0;i<48;++i) {
+                const float t=6.2831853f*float(i)/48.f;
+                boundary.push_back(project(stadium::origin+V3{x*std::cos(t),0,z*std::sin(t)}));
+            }
+            fillRegion(boundary,color);
+        };
+        bowl(113.f,98.f,{.36f,.81f,.82f,.91f});
+        bowl(76.f,60.f,{.06f,.20f,.24f,1});
+        const auto c=stadium::origin;
+        fill({c+V3{-53,0,-34},c+V3{53,0,-34},c+V3{53,0,34},c+V3{-53,0,34}},{.21f,.54f,.39f,1});
+        if (scale>.24f) line(c+V3{0,0,-34},c+V3{0,0,34},{.68f,.95f,.89f,1},1.f);
     }
     constexpr auto& airfield=airport::worldOutline;
     boundary.clear();

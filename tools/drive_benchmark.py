@@ -66,7 +66,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3"}:
+    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4"}:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -434,6 +434,10 @@ def summarize(folder, workbook=None):
         if "blocked_overtakes" in run:
             notes.append(f"Of those passes, {run['blocked_overtakes']} of {run['blocked_pass_attempts']} attempts "
                          "cleared a stopped or persistently slow vehicle.")
+        if "opposing_overtakes" in run:
+            notes.append(f"The driver completed {run['multilane_overtakes']} passes across two lanes, "
+                         f"{run['opposing_overtakes']} in an opposing lane and "
+                         f"{run['turn_lane_overtakes']} in a turn or exit lane.")
         hits = [step for step in steps if int(step.get("npc_contact_starts") or 0)]
         if hits:
             places = [f"{s['scenario']} at {float(s['metres'])/1000:.3f} km (step {s['step']})" for s in hits[:6]]

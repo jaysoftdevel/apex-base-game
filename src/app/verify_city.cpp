@@ -505,34 +505,42 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
         <<" mesh bytes, "<<nearby.textures.readyBytes<<" / "<<nearby.textures.targetBytes<<" texture bytes"<<std::endl;
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
-    if (focus==CityCheck::Southhaven || focus==CityCheck::Freight) {
-        const auto& counts=worldArt.portBuildings;
-        const auto total=std::accumulate(counts.begin(),counts.end(),0u);
-        std::cout<<"Southhaven "<<total<<" properties, "<<worldArt.portAds<<" billboards. "
-            <<"Processing, fabrication, foundry, distribution, cold store, silos, hotels:";
-        for (auto v:counts) std::cout<<' '<<v;
-        std::cout<<std::endl;
-        require(total>=85 && counts.back()>=3 && worldArt.portAds>=15 &&
-                std::ranges::all_of(counts,[](unsigned n){return n>0;}),"Southhaven occupancy changed");
-        for (auto g:port::gardens) {
-            require(std::ranges::any_of(worldArt.mapRecreation,[&](const auto& park) {
-                return rf::flatDistance(park.center,{g.x,0,g.z})<.1f &&
-                    park.sourceStreet<city.streets().size() && rf::flatDistance(park.streetAccess.door,park.streetAccess.sidewalk)<64.f;
-            }),"A public garden is missing its approach");
-        }
-        unsigned checked=0;
-        for (const auto& b:worldArt.mapBuildings) {
-            if (!b.landmark || !b.facadeSeed || b.center.x<2400 || b.center.z>-2470) continue;
-            require(b.streetAccess && b.sourceStreet && *b.sourceStreet<city.streets().size() &&
-                !city.highway().reserves(b.center,std::hypot(b.halfWidth,b.halfDepth)),"Port site access conflict");
-            for (float x:{-b.halfWidth,0.f,b.halfWidth}) for (float z:{-b.halfDepth,0.f,b.halfDepth}) {
-                const auto p=b.center+b.right*x+b.front*z;
-                require(city.sidewalkClearance(p)>1.f && city.waterDistance(p.x,p.z)>10.f,
-                    "Port building overlaps a street or shoreline");
+    if (focus==CityCheck::Southhaven || focus==CityCheck::Freight || focus==CityCheck::Stadium) {
+        if (focus!=CityCheck::Stadium) {
+            const auto& counts=worldArt.portBuildings;
+            const auto total=std::accumulate(counts.begin(),counts.end(),0u);
+            std::cout<<"Southhaven "<<total<<" properties, "<<worldArt.portAds<<" billboards. "
+                <<"Processing, fabrication, foundry, distribution, cold store, silos, hotels:";
+            for (auto v:counts) std::cout<<' '<<v;
+            std::cout<<std::endl;
+            require(total>=85 && counts.back()>=3 && worldArt.portAds>=15 &&
+                    std::ranges::all_of(counts,[](unsigned n){return n>0;}),"Southhaven occupancy changed");
+            for (auto g:port::gardens) {
+                require(std::ranges::any_of(worldArt.mapRecreation,[&](const auto& park) {
+                    return rf::flatDistance(park.center,{g.x,0,g.z})<.1f &&
+                        park.sourceStreet<city.streets().size() && rf::flatDistance(park.streetAccess.door,park.streetAccess.sidewalk)<64.f;
+                }),"A public garden is missing its approach");
             }
-            ++checked;
+            unsigned checked=0;
+            for (const auto& b:worldArt.mapBuildings) {
+                if (!b.landmark || !b.facadeSeed || b.center.x<2400 || b.center.z>-2470) continue;
+                require(b.streetAccess && b.sourceStreet && *b.sourceStreet<city.streets().size() &&
+                    !city.highway().reserves(b.center,std::hypot(b.halfWidth,b.halfDepth)),"Port site access conflict");
+                for (float x:{-b.halfWidth,0.f,b.halfWidth}) for (float z:{-b.halfDepth,0.f,b.halfDepth}) {
+                    const auto p=b.center+b.right*x+b.front*z;
+                    require(city.sidewalkClearance(p)>1.f && city.waterDistance(p.x,p.z)>10.f,
+                        "Port building overlaps a street or shoreline");
+                }
+                ++checked;
+            }
+            require(checked>=total,"Missing map footprint in Southhaven");
+        } else {
+            const auto lights=std::count_if(worldArt.lights.begin(),worldArt.lights.end(),[](const auto& lamp) {
+                return lamp.shadowId>=(1ull<<44) && lamp.shadowId<(1ull<<45) && lamp.intensity>0.f;
+            });
+            require(lights>=60,"Incomplete stadium lighting");
+            std::cout<<"Stadium light banks and fixture groups: "<<lights<<std::endl;
         }
-        require(checked>=total,"Missing map footprint in Southhaven");
         menu_.graphics=graphics(GraphicsPreset::High);
         setGraphics();
         const auto shoot=[&](V3 eye,V3 target,float lens,float hour,const char* file,bool dockVehicle=false) {
@@ -570,6 +578,12 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             renderer_.screenshot(out/file);
             std::cout<<"Captured "<<file<<std::endl;
         };
+        if (focus==CityCheck::Stadium) {
+            shoot({-1850,162,1650},{-2012,61,1892},48.f,20.8f,"stadium.ppm");
+            shoot({-1986,41.1f,1722},{-2012,56,1827},58.f,21.5f,"stadium-south.ppm");
+            shoot({-1771,336,1495},{-1964,41,1801},53.f,15.f,"stadium-access.ppm");
+            return;
+        }
         if (focus==CityCheck::Southhaven) {
             shoot({3865,109,-3614},{3613,9,-3391},48.f,15.7f,"industry.ppm");
             shoot({4068,47,-3551},{3934,14,-3416},50.f,14.4f,"freighter.ppm");

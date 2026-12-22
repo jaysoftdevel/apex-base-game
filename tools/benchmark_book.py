@@ -92,6 +92,10 @@ def values(run, total, sections, stages, clock, trace):
     cells["C49"] = ("1% low uses the slowest 1% of timed frames. The last column counts frames above 1/30 s.")
     cells["C50"] = ("RSS is peak process memory. RAM and VRAM are system and adapter peaks. VRAM share uses the local budget.")
     cells["C51"] = ("Block tries and clears count attempts and passes around slow or stopped cars. Contacts count player–traffic collisions.")
+    if "opposing_overtakes" in run:
+        cells["C51"] = (f"Completed passes by lane  /  Across two lanes {run['multilane_overtakes']}   "
+                        f"Opposing {run['opposing_overtakes']}   Turn or exit {run['turn_lane_overtakes']}. "
+                        "Contacts count player–traffic collisions.")
     cells["C52"] = trace
     return cells
 

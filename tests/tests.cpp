@@ -2,6 +2,7 @@
 #include "drive_clearance.hpp"
 #include "race/ring.hpp"
 #include "app/drive_driver.hpp"
+#include "city/stadium.hpp"
 #include <algorithm>
 #include <string>
 #include "app/temporal_scale_budget.hpp"
@@ -6318,6 +6319,155 @@ void metroNetwork() {
     }
 }
 
+void checkStadium(const OpenWorld& world) {
+    const auto& city=cityLayout();
+    const auto pins=world.waypoints();
+    const auto stadiumPin=std::ranges::find_if(pins,[](const auto& pin) {
+        return pin.destination==DestinationKind::Stadium;
+    });
+    require(stadiumPin!=pins.end() && rf::flatDistance(stadiumPin->position,stadium::mainGate)<6.f &&
+            !city.insideBeltway(stadium::origin),"Stadium or its arrival pin is misplaced");
+    for (const auto& lot:stadium::lots) {
+        const auto x=.5f*(lot.x0+lot.x1),z=.5f*(lot.z0+lot.z1);
+        require(city.ground(x,z).material.surface==Surface::Asphalt &&
+                std::abs(city.elevation(x,z)-stadium::origin.y)<.2f,"Stadium apron has loose or uneven ground");
+    }
+    for (const auto& lane:stadium::drives) {
+        const V3 half{.5f*(lane.x1-lane.x0),0,.5f*(lane.z1-lane.z0)};
+        const auto middle=V3{lane.x0,0,lane.z0}+half;
+        const auto span=half.x>half.z?V3{half.x,0,0}:V3{0,0,half.z};
+        bool joined=false;
+        for (int step=-30;step<=30;++step) {
+            const auto p=middle+span*(float(step)/31.f);
+            joined|=city.roadClearance(p)<0.f;
+            const auto surface=city.paving(p.x,p.z);
+            require(surface.road<=0.f && surface.kerb>0.f && city.ground(p.x,p.z).material.surface==Surface::Asphalt,
+                "A stadium driveway crosses a curb or loose ground");
+        }
+        require(joined,"Stadium driveway does not meet the street");
+    }
+    unsigned ramps=0;
+    for (const auto& ramp:city.highway().sections()) if (ramp.interchange==stadium::interchange) {
+        require(ramp.mergeHighway==0 && !ramp.connector(),"Stadium slip missed the M40 ring");
+        const auto bit=1u<<((ramp.mergeSide>0.f?2u:0u)+unsigned(ramp.entrance));
+        require(!(ramps&bit),"Duplicate stadium connection");
+        ramps|=bit;
+        Navigation nav;
+        const auto& approach=city.streets().at(ramp.street);
+        const auto from=approach.at(approach.length*.7f);
+        if (!ramp.entrance) nav.select(city,from,*stadiumPin);
+        else {
+            const auto entrance=std::ranges::find_if(pins,[&](const auto& p){return p.name==ramp.name;});
+            require(entrance!=pins.end(),"Missing stadium motorway return pin");
+            nav.select(city,stadiumPin->position,*entrance);
+        }
+        const auto path=nav.plannedPath();
+        require(!path.empty() && rf::flatDistance(path.back(),ramp.entrance?
+            ramp.stations.front().center:stadiumPin->position)<6.f,"Stadium ramp disconnected from parking");
+    }
+    require(ramps==15u,"Stadium interchange must serve both carriageways");
+}
+
+
+void checkBorrowedLanes(const OpenWorld& world,relay::app::drive::Itinerary route) {
+    using namespace relay::app::drive;
+    const auto& city=cityLayout();
+    const auto& ring=city.highway().sections().front();
+    const V3 up{0,1,0};
+    for (auto kind:{PassKind::Multiple,PassKind::Turn,PassKind::Opposing}) {
+        // Use the real outer carriageway and an undivided local road.
+        const bool opposed=kind==PassKind::Opposing;
+        const auto path=[&](float s) {
+            if (opposed) {
+                const auto& street=city.streets().at(2267);
+                auto p=street.at(39.f+s,street.laneCenter(true,0));
+                p.y=city.elevation(p.x,p.z);
+                return p;
+            }
+            return ring.at(1100.f+s).at(-Highway::laneCenter(2));
+        };
+        route.frames.clear();
+        for (int i=0;i<=1600;++i) {
+            const float s=float(i)*.1f;
+            route.frames.push_back({path(s),rf::normalized(path(s+.1f)-path(s-.1f)),s,14.f,0,"Test"});
+        }
+        route.ends.fill(160.f);
+        const auto p=route.frames.front();
+        const auto side=rf::normalized(rf::cross(up,p.heading));
+        Race actor(world,CarClass::FoundryGt,{},p.position,p.heading);
+        std::array<TrafficCar,3> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},701u),
+            TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},702u),
+            TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},703u)};
+        cars[0].vehicle.place(actor.world(),path(50.f),p.heading);
+        cars[1].vehicle.place(actor.world(),path(47.0f)+side*4.f,p.heading);
+        cars[2].vehicle.place(actor.world(),path(48.f)+side*8.f,p.heading);
+        const auto traffic=std::span<const TrafficCar>(cars);
+        const auto use=traffic.first(opposed?1:kind==PassKind::Multiple?2:3);
+        if (opposed) {
+            cars[1].vehicle.place(actor.world(),path(120.f)+side*2.95f,p.heading*-1.f);
+            auto state=cars[1].vehicle.state;
+            state.velocity=p.heading*-23.f;
+            cars[1].vehicle.restoreMotion(actor.world(),state);
+            relay::app::drive::Driver wait(route);
+            for (int i=0;i<80;++i) wait.tick(actor,traffic.first(2));
+            require(!wait.passAttempts,"Guide ignored an approaching car");
+        }
+        relay::app::drive::Driver driver(route);
+        float excursion=0;
+        for (int i=0;i<6000 && !driver.done();++i) {
+            driver.tick(actor,use);
+            const auto pose=driver.pose();
+            const auto lateral=rf::dot(pose.position-path(pose.metres),side);
+            if (std::abs(lateral)>std::abs(excursion)) excursion=lateral;
+            for (const auto& trafficCar:use) {
+                const auto delta=trafficCar.vehicle.state.position-pose.position;
+                require(std::abs(rf::dot(delta,p.heading))>4.9f || std::abs(rf::dot(delta,side))>2.25f,
+                        "Passing path clipped a vehicle");
+            }
+        }
+        require(driver.done() && driver.overtakes==1 && std::abs(rf::dot(driver.pose().position-path(160.f),side))<.2f,
+            "Guide did not return to its route after borrowing a lane");
+        if (opposed) require(driver.opposingOvertakes==1 && excursion>2.7f,"Missed opposing lane");
+        if (kind==PassKind::Multiple) require(driver.multiLaneOvertakes==1 && excursion>7.5f,"Missed second lane");
+        if (kind==PassKind::Turn) require(driver.turnLaneOvertakes==1 && excursion< -5.6f,"Missed exit lane");
+    }
+}
+
+
+void checkNarrowMeeting(const OpenWorld& world,const relay::app::drive::Itinerary& drive) {
+    // At the approach to Bracken Way a turning car can straddle the
+    // centreline while waiting for the guide. Recreate that standstill.
+    auto slice=drive;
+    slice.frames.clear();
+    for (unsigned i=0;i<=600;++i) {
+        const float distance=.1f*float(i);
+        auto frame=drive.at(8757.623f+distance);
+        frame.metres=distance;
+        frame.speed=i?8.f:.01f;
+        slice.frames.push_back(frame);
+    }
+    slice.ends.fill(60.f);
+    const auto start=slice.frames.front();
+    const auto side=rf::normalized(rf::cross(V3{0,1,0},start.heading));
+    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    std::array<TrafficCar,2> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},772u),
+        TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},773u)};
+    cars[0].vehicle.place(actor.world(),start.position+start.heading*6.8f+side*1.9f,start.heading*-1.f);
+    cars[1].vehicle.place(actor.world(),start.position+start.heading*4.f-side*3.1f,start.heading);
+    relay::app::drive::Driver guide(slice);
+    for (int i=0;i<720;++i) guide.tick(actor,cars);
+    require(guide.pose().metres<.2f,"Guide squeezed through a blocked verge");
+    for (int i=0;i<4800 && !guide.done();++i) {
+        guide.tick(actor,std::span<const TrafficCar>(cars).first(1));
+        const auto pose=guide.pose();
+        const auto gap=cars[0].vehicle.state.position-pose.position;
+        if (std::abs(rf::dot(gap,start.heading))<5.f)
+            require(rf::dot(gap,side)>2.35f,"Guide crowded a turning vehicle");
+    }
+    require(guide.done() && !guide.passAttempts && rf::flatDistance(guide.pose().position,slice.at(60.f).position)<.2f,
+        "Guide failed to give way and resume its lane");
+}
+
 void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route) {
     // Use a real two-lane stretch of the city approach. Hold the adjacent
     // lane until the guide has actually stopped behind the first car.
@@ -6336,10 +6486,12 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     route.frames.front().speed=8.f;
     route.ends.fill(route.frames.back().metres);
     Race actor(world,CarClass::FoundryGt,{},p.position,p.heading);
-    std::array<TrafficCar,2> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},501u),
+    std::array<TrafficCar,3> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},501u),
+                                 TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},503u),
                                  TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},502u)};
     cars[0].vehicle.place(actor.world(),point(24.f),p.heading);
     cars[1].vehicle.place(actor.world(),point(14.f)-left*3.65f,p.heading);
+    cars[2].vehicle.place(actor.world(),point(35.f)+left*3.65f,p.heading*-1.f);
     relay::app::drive::Driver guide(route);
     const auto traffic=std::span<const TrafficCar>(cars);
     for (unsigned i=0;i<6u*240u;++i) guide.tick(actor,traffic);
@@ -6386,6 +6538,9 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     using Route=relay::app::drive::Itinerary;
     using Kind=Route::Kind;
     const Route route(world);
+    checkStadium(world);
+    checkBorrowedLanes(world,route);
+    checkNarrowMeeting(world,route);
     checkBlockedPass(world,route);
     require(route.frames.size()>10000 && route.frames.size()<=24000,"Drive must fit the performance trace");
     require(route.poseAt(0.).metres==route.frames.front().metres &&

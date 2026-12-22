@@ -207,6 +207,9 @@ class DriveReportTest(unittest.TestCase):
                 self.directory = root / f"ApexRelay-FPS-{timestamp+i}"
                 self.directory.mkdir()
                 self.metadata.update(preset=preset)
+                if i == 2:
+                    self.metadata.update(recipe="glassport-4", opposing_overtakes=1, multilane_overtakes=0,
+                                         turn_lane_overtakes=0)
                 self.write()
                 bench.summarize(self.directory, target)
                 if i == 0:
@@ -214,6 +217,8 @@ class DriveReportTest(unittest.TestCase):
                         first = book.read(history.FIRST)
             # Regenerating a report must not record a fourth run.
             bench.summarize(self.directory, target)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("1 in an opposing lane", report)
         with ZipFile(target) as book:
             self.assertIsNone(book.testzip())
             self.assertEqual(book.read(history.FIRST), first)
@@ -226,6 +231,11 @@ class DriveReportTest(unittest.TestCase):
                 cells = {c.get("r"):c for c in root.iter(f"{{{history.MAIN}}}c")}
                 value = lambda ref: history._text(cells[ref], [])
                 self.assertEqual(value("B3"), s.get("name"))
+                if s.get("name").endswith("Max"):
+                    self.assertIn("Opposing 1", value("C51"))
+                    self.assertIn("Turn or exit 0", value("C51"))
+                else:
+                    self.assertIn("Block tries", value("C51"))
                 self.assertEqual(float(value("D15")), 35.)
                 self.assertEqual(float(value("G15")), 80.)
                 self.assertEqual(float(value("G41")), 1.)
