@@ -173,12 +173,13 @@ void speedwayServiceAndWear() {
     require(tread::loss(wheel,4000.f,1.f)==0.f,"Airborne wear");
     wheel.grounded=true;
     const float roll=tread::loss(wheel,4000.f,1.f);
-    require(roll>0 && std::abs(roll*20.f-.006f)<.00001f,"Wrong rolling wear per km");
+    require(roll>0 && std::abs(roll*20.f-.003f)<.00001f,"Wrong rolling wear per km");
     wheel.groundSpeed=0.f;
     require(tread::loss(wheel,4000.f,1.f)==0.f,"Parked tire wear");
     wheel.longitudinalForce=3000.f;
     wheel.longitudinalSlipSpeed=8.f;
     const auto spin=tread::loss(wheel,4000.f,1.f);
+    require(std::abs(spin-.001044f)<.000001f,"Slip wear did not halve");
     wheel.temperature=1.f;
     require(spin>roll && tread::loss(wheel,4000.f,1.f)>spin,"Wheelspin or heat failed to increase wear");
     require(tread::grip(0,true)==1.f && tread::grip(1,true)<tread::grip(1,false) &&
@@ -1691,12 +1692,14 @@ void pavementMaterials() {
     const auto road=makePavingMaps(PavingMix::Asphalt,n);
     const auto repeat=makePavingMaps(PavingMix::Asphalt,n);
     const auto slab=makePavingMaps(PavingMix::Sidewalk,n);
+    const auto kerb=makePavingMaps(PavingMix::Kerb,n);
     const auto cast=makePavingMaps(PavingMix::Cast,n);
     require(road.color.rgba==repeat.color.rgba && road.normal.rgba==repeat.normal.rgba &&
             road.orm.rgba==repeat.orm.rgba,"Pavement changed on reload");
     require(road.color.rgba!=slab.color.rgba && road.color.rgba!=cast.color.rgba &&
             cast.normal.rgba!=slab.normal.rgba,"Pavement finishes share identical maps");
-    for (const auto* maps:{&road,&slab,&cast}) {
+    require(kerb.normal.rgba!=slab.normal.rgba && kerb.color.rgba!=cast.color.rgba,"Granite curb lost its relief");
+    for (const auto* maps:{&road,&slab,&cast,&kerb}) {
         const auto& color=maps->color.rgba;
         const auto& orm=maps->orm.rgba;
         const auto& normal=maps->normal.rgba;
@@ -1744,6 +1747,25 @@ void pavementMaterials() {
 }
 
 void weatherAndSignals() {
+    for (unsigned tier=0;tier<4u;++tier) {
+        const float reach=scene_detail::opticRange(tier);
+        const float pool=scene_detail::entranceRange(tier);
+        require(pool>90.f && reach>=740.f && scene_detail::opticVisibility(500.f,reach)>.99f &&
+            scene_detail::opticVisibility(reach,reach)==0.f,
+            "An exterior lamp lost its long-range emitter or cut off before the fade");
+        float previous=1.f,filter=0.f;
+        for (unsigned i=0;i<=100u;++i) {
+            const float distance=reach*float(i)*.01f;
+            const float visibility=scene_detail::opticVisibility(distance,reach);
+            const float blur=scene_detail::fixtureFilter(distance,pool);
+            require(visibility<=previous && previous-visibility<.1f && blur>=filter,
+                "Spotlight filtering reversed or the far optic popped on approach");
+            previous=visibility;
+            filter=blur;
+        }
+        require(filter==1.f && scene_detail::fixtureFilter(1.f,pool)==0.f,
+            "Exterior spotlight filter did not resolve near the camera");
+    }
     {
         using namespace scenery;
         const auto mask=makeSkylineWindowMask();
@@ -2151,10 +2173,20 @@ void ambientTrafficFleet() {
             carrier.height>3.65f && carrier.mass>8000.f && carriers>samples*.26f && carriers<samples*.30f &&
             freight>samples*.45f && freight<samples*.53f,"Portliner specification or dock freight share changed");
     std::cout<<"Southhaven straight spawns "<<carriers<<" Portliners, "<<freight<<" trucks of "<<samples<<'\n';
+    for (auto model:AmbientTraffic::spawnModels) {
+        const auto cap=model==CarClass::GritlineLorry?80.f:100.f;
+        require(std::abs(3.6f*AmbientTraffic::motorwayLimit(model)-cap)<.01f,"Traffic speed class");
+    }
+    require(std::abs(3.6f*AmbientTraffic::motorwayLimit(CarClass::Portliner)-80.f)<.01f,
+        "Motorway container truck speed");
     float slowest=1.f,fastest=1.f;
     for (unsigned driver=1;driver<=samples;++driver) {
         const float pace=AmbientTraffic::cruiseFactor(driver);
         require(pace>=.8f && pace<=1.f,"Ambient cruise exceeds the posted limit or its pacing range");
+        const float citySpeed=AmbientTraffic::streetCruise(50.f/3.6f,pace)*3.6f;
+        require(citySpeed>=48.f && citySpeed<=50.01f &&
+            AmbientTraffic::streetCruise(80.f/3.6f,pace)<=50.f/3.6f &&
+            AmbientTraffic::streetCruise(15.f/3.6f,pace)<=15.f/3.6f,"Ambient street cruise lost its cap");
         slowest=std::min(slowest,pace);
         fastest=std::max(fastest,pace);
     }
@@ -6434,14 +6466,28 @@ void checkBorrowedLanes(const OpenWorld& world,relay::app::drive::Itinerary rout
 }
 
 
+float benchmarkStation(const relay::app::drive::Itinerary& route,V3 pin,V3 direction) {
+    float station=-1.f,best=2.5f;
+    for (const auto& p:route.frames) {
+        const float gap=rf::flatDistance(p.position,pin);
+        if (gap<best && rf::dot(p.heading,direction)>.90f) {
+            station=p.metres;
+            best=gap;
+        }
+    }
+    require(station>0.f,"Drive no longer visits the street under test");
+    return station;
+}
+
 void checkNarrowMeeting(const OpenWorld& world,const relay::app::drive::Itinerary& drive) {
     // At the approach to Bracken Way a turning car can straddle the
     // centreline while waiting for the guide. Recreate that standstill.
+    const float approach=benchmarkStation(drive,{-3081.f,0,-2722.f},{0,0,1});
     auto slice=drive;
     slice.frames.clear();
     for (unsigned i=0;i<=600;++i) {
         const float distance=.1f*float(i);
-        auto frame=drive.at(8757.623f+distance);
+        auto frame=drive.at(approach+distance);
         frame.metres=distance;
         frame.speed=i?8.f:.01f;
         slice.frames.push_back(frame);
@@ -6468,10 +6514,50 @@ void checkNarrowMeeting(const OpenWorld& world,const relay::app::drive::Itinerar
         "Guide failed to give way and resume its lane");
 }
 
+void checkFoxgloveMeeting(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
+    // v0.1.31 stopped at 10184.7 m. Both entry paths have changed, so
+    // locate the eastbound approach geographically, not by odometer.
+    const float junction=benchmarkStation(route,{-1924.9f,0,-2476.23f},{1,0,0});
+    auto section=route;
+    section.frames.clear();
+    for (unsigned i=0;i<=580;++i) {
+        auto frame=route.at(junction-12.f+.1f*float(i));
+        frame.metres=.1f*float(i);
+        frame.speed=4.f;
+        section.frames.push_back(frame);
+    }
+    section.ends.fill(58.f);
+    const auto start=section.frames.front();
+    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    std::array<TrafficCar,2> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},772u),
+        TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},773u)};
+    relay::app::drive::Driver guide(section);
+    for (int i=0;i<600;++i) guide.tick(actor,{});
+    const auto at=guide.pose();
+    const auto left=rf::normalized(rf::cross(V3{0,1,0},at.heading));
+    const auto obstacle=at.position+at.heading*8.15f+left*1.25f;
+    cars[0].vehicle.place(actor.world(),obstacle,rf::normalized(at.heading*-1.f-left*.25f));
+    cars[1].vehicle.place(actor.world(),at.position-at.heading*5.45f,at.heading);
+    float previous=at.metres;
+    bool reverse=false;
+    for (unsigned i=0;i<30u*240u && !guide.done();++i) {
+        guide.tick(actor,std::span<const TrafficCar>(cars).first(i<900u?2u:1u));
+        const auto p=guide.pose();
+        require(p.metres>=previous,"Yielding rewound the benchmark clock");
+        previous=p.metres;
+        const auto delta=obstacle-p.position;
+        if (std::abs(rf::dot(delta,at.heading))<4.6f)
+            require(rf::dot(delta,left)>2.6f,"Junction recovery crowded the oncoming car");
+        if (i<900u) require(rf::dot(p.position-at.position,at.heading)>-.1f,"Reversed into a queue");
+        if (guide.input.reverse && guide.input.throttle>0.f) reverse=true;
+    }
+    require(reverse && guide.done() && !guide.passAttempts,"Foxglove meeting failed to clear");
+}
+
 void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route) {
     // Use a real two-lane stretch of the city approach. Hold the adjacent
     // lane until the guide has actually stopped behind the first car.
-    const auto p=route.at(14980.f);
+    const auto p=route.at(benchmarkStation(route,{-259.2f,0,270.5f},{.88f,0,-.47f}));
     const auto left=rf::normalized(rf::cross(V3{0,1,0},p.heading));
     const auto point=[&](float d) {
         auto q=p.position+p.heading*d;
@@ -6504,6 +6590,7 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     require(!guide.passAttempts,"Guide cut off an approaching car");
     for (unsigned i=0;i<16u*240u && !guide.done();++i) {
         guide.tick(actor,traffic.first(1));
+        if (i==7u) require(guide.passAttempts==1,"Driver waited after the passing lane was clear");
         const auto pose=guide.pose();
         if (std::abs(pose.metres-24.f)<5.f)
             require(rf::dot(pose.position-p.position,left)<-2.85f,"Guide clipped the stopped car");
@@ -6511,6 +6598,25 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     require(guide.done() && guide.blockedOvertakes==1 && guide.blockedPassAttempts==1 &&
             guide.overtakes==1 && std::abs(rf::dot(guide.pose().position-p.position,left))<.2f,
             "Guide failed to pass a stationary blocker and return to the route");
+}
+
+void checkTightBends(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
+    const auto& start=route.frames.front();
+    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    relay::app::drive::Driver guide(route);
+    const auto& car=actor.racers.front().vehicle;
+    bool entry=false,slip=false,recovered=false;
+    for (unsigned i=0;i<60u*240u && guide.pose().metres<1000.f;++i) {
+        guide.tick(actor,{});
+        entry|=guide.input.handbrake>.2f;
+        if (i%8u || rf::length(car.state.velocity)<4.f) continue;
+        const auto forward=rf::transformVector(car.pose(1.f),{0,0,1});
+        const float cosine=rf::dot(forward,rf::normalized(car.state.velocity));
+        require(cosine>.96f,"Guided slide exceeded its yaw limit");
+        if (entry && cosine<.995f) slip=true;
+        if (slip && cosine>.9998f && !guide.input.handbrake) recovered=true;
+    }
+    require(entry && slip && recovered && guide.drifts>0,"No controlled brake, slip and recovery on the port bends");
 }
 
 void checkBenchmarkDrive(const OpenWorld& world) {
@@ -6538,10 +6644,17 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     using Route=relay::app::drive::Itinerary;
     using Kind=Route::Kind;
     const Route route(world);
+    for (unsigned i:{0u,1u}) {
+        const float end=route.ends[i];
+        require(rf::dot(route.at(end-5.f).heading,route.at(end+5.f).heading)>.95f,
+            "Through checkpoint sends the benchmark back down its arrival lane");
+    }
     checkStadium(world);
     checkBorrowedLanes(world,route);
     checkNarrowMeeting(world,route);
+    checkFoxgloveMeeting(world,route);
     checkBlockedPass(world,route);
+    checkTightBends(world,route);
     require(route.frames.size()>10000 && route.frames.size()<=24000,"Drive must fit the performance trace");
     require(route.poseAt(0.).metres==route.frames.front().metres &&
             route.poseAt(route.duration()+1.).metres==route.ends.back(),"Live drive endpoints changed");

@@ -6,6 +6,37 @@
 
 namespace relay::scene_detail {
 
+void FixtureOptics::emit(const gfx::Light& source,float power,float scale) const {
+    if (power<=0.f || source.intensity<=0.f || source.type!=gfx::LightType::Spot) return;
+    const auto toEye=view.origin-source.position;
+    const float squared=rf::dot(toEye,toEye);
+    if (squared>=reach*reach || !view.frustum.intersects({source.position,{.55f,.55f,.55f}})) return;
+    const float distance=std::sqrt(squared);
+    const float facing=rf::dot(toEye,source.direction)/std::max(.01f,distance);
+    const float aperture=smooth(-.52f,.45f,facing);
+    const float luminous=std::clamp(std::sqrt(source.intensity*.0026f),.32f,1.f);
+    // Expand unresolved sources to a filtered pixel and reduce their
+    // energy. Nearby, hand their core back to the physical diffuser.
+    const float filtered=smooth(16.f,162.f,distance);
+    const float radius=std::max(std::clamp(source.sourceRadiusMetres*1.65f,.14f,.38f),
+        distance*.00148f)*rf::mix(.79f,1.f,luminous);
+    const float glow=power*scale*opticVisibility(distance,reach)*aperture*luminous*
+        (.26f+.74f*smooth(1.6f,19.f,distance))*(1.f-.32f*filtered)/(1.f+extinction*distance);
+    if (glow<.004f) return;
+    auto color=colored(source.color,4.35f);
+    color.a=glow;
+    sprites.push_back({source.position,{},color,radius,0.f,0.f,.025f,0.f,gfx::ParticleStyle::Light,{}});
+}
+
+void FixtureOptics::filter(gfx::Light& light,float distance,float range,bool economy) {
+    if (light.type!=gfx::LightType::Spot) return;
+    const float detail=economy?0.f:1.f-fixtureFilter(distance,range);
+    light.sourceSpan=light.sourceSpan*detail;
+    light.sourceCrossSpan=light.sourceCrossSpan*detail;
+    light.fogScattering*=detail;
+    light.lensFlare*=detail;
+}
+
 void balanceStreetLampPools(WorldArt& world) {
     if (world.streetLightOverlapGain.size()==world.streetLights.size()) return;
     world.streetLightOverlapGain.assign(world.streetLights.size(),1.f);
@@ -88,7 +119,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     // surface model handles absorption. Only the path through rain and fog
     // reduces the illuminance at the street, even after the rain has stopped.
     const float poolTransmission=refined?std::exp(-.025f*moisture):rf::mix(1.f,wetStreetTransmission,film);
-    const float opticalExtinction=.00036f+.0030f*smooth(.16f,.92f,weather.fog)+.00125f*weather.rain;
+    const float opticalExtinction=airExtinction(weather);
     world.lampVisibility.query(inView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto id=world.streetLights[index];
         if (!inView(bounds) || broken(id)) return;
@@ -155,9 +186,9 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         const float far=smooth(465.f,streetLampVisibility,distance);
         const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale*
             (track?1.f+std::min(.65f,source.sourceRadiusMetres*1.35f):1.f);
-        const float opticReach=track?streetLampVisibility:std::array{740.f,1150.f,streetLampVisibility,streetLampVisibility}[quality];
+        const float opticReach=track?streetLampVisibility:opticRange(quality);
         if (distance>=opticReach) return;
-        const float fade=1.f-smooth(std::min(1662.f,opticReach*.82f),opticReach,distance);
+        const float fade=opticVisibility(distance,opticReach);
         const auto sightLine=view.origin-source.position;
         const float sightLength=std::sqrt(distanceSquared+sightLine.y*sightLine.y);
         const float facing=source.type==gfx::LightType::Spot?

@@ -8,6 +8,8 @@
 
 #include <limits>
 #include <numeric>
+#include <sstream>
+#include <iomanip>
 
 namespace relay {
 
@@ -16,8 +18,9 @@ using namespace hud_detail;
 MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std::optional<Venue> activeRoute,
                               const Navigation* navigation,const UiInput& input,int& focus,MapView& view,
                               const WorldArt& art,unsigned carClass,const Career* career,
-                              std::span<const airport::Aircraft> flights,double metroClock,const RaceRecords* records,DriverSkill mapSkill) {
-    header("GLASSPORT","City map");
+                              std::span<const airport::Aircraft> flights,double metroClock,const RaceRecords* records,DriverSkill mapSkill,
+                              const DriveMap* driveMap) {
+    header("GLASSPORT",driveMap?"Benchmark route":"City map");
     const unsigned driverLevel=career?career->level():careerMaximumLevel;
     constexpr Rect outline{MapView::left,MapView::top,MapView::width,MapView::height};
     for (const auto frame:{Rect{outline.x,outline.y,outline.w,MapView::frameHeight},Rect{834,124,398,522}}) {
@@ -349,6 +352,113 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
     const auto& metroLine=rail.mapLine();
     for (std::size_t i=1;i<metroLine.size();++i)
         line(metroLine[i-1u],metroLine[i],railMapColor,view.zoom>2.f?1.64f:1.16f);
+    if (driveMap) {
+        const auto& route=*driveMap;
+        const Color ink{.018f,.045f,.059f,1},track{.83f,.999f,.24f,1},night{.37f,.87f,1.f,1};
+        const auto distance=[](float metres) {
+            std::ostringstream s;
+            s.imbue(std::locale::classic());
+            s<<std::fixed<<std::setprecision(2)<<metres*.001f<<" km";
+            return s.str();
+        };
+        // Use the same projection as the interactive map.
+        // Overdraw both ends of each short segment to avoid visible joins.
+        renderer_.rect(outline.x+8.f,outline.y+8.f,outline.w-16.f,outline.h-8.f,{.006f,.019f,.035f,.25f});
+        std::vector<V3> path;
+        for (const auto p:route.line) {
+            const auto v=project(p);
+            if (path.empty() || rf::flatDistance(v,path.back())>.85f) path.push_back(v);
+        }
+        const auto centre=project(route.stops[2].position);
+        const auto split=std::size_t(std::ranges::min_element(path,{},[&](V3 p) {
+            return rf::flatDistance(p,centre);
+        })-path.begin());
+        // Route legs use the same street in opposite directions downtown.
+        // On this stretch preserve the inbound casing around the return line.
+        const auto shared=[&](std::size_t i) {
+            if (i<=split || i>split+180u) return false;
+            const auto first=path.begin()+std::ptrdiff_t(split>180u?split-180u:0u);
+            return std::any_of(first,path.begin()+std::ptrdiff_t(split),
+                [&](V3 p){return rf::flatDistance(p,path[i])<3.6f;});
+        };
+        for (float w:{8.f,4.5f}) for (std::size_t i=1;i<path.size();++i) {
+            const auto d=rf::normalized(path[i]-path[i-1])*(w*.18f);
+            renderer_.line(path[i-1].x-d.x,path[i-1].z-d.z,path[i].x+d.x,path[i].z+d.z,
+                           w>5.f?ink:i>split?night:track,w<5.f && shared(i)?2.0f:w);
+        }
+        float advance=0.f;
+        std::vector<V3> arrows;
+        for (std::size_t i=4;i+4<path.size();++i) {
+            advance+=rf::flatDistance(path[i-1],path[i]);
+            if (advance<68.f || shared(i)) continue;
+            const auto v=path[i];
+            if (std::ranges::any_of(route.stops,[&](const auto& stop){return rf::flatDistance(project(stop.position),v)<20.f;}))
+                continue;
+            if (std::ranges::any_of(arrows,[&](V3 p){return rf::flatDistance(v,p)<30.f;})) continue;
+            const auto d=rf::normalized(path[i+4]-path[i-4]);
+            if (rf::dot(path[i+4]-v,v-path[i-4])<12.f) continue;
+            for (float w:{5.8f,2.4f}) for (float side:{-1.f,1.f}) {
+                const auto back=v-d*3.f+V3{-d.z,0,d.x}*(3.7f*side),tip=v+d*1.65f;
+                renderer_.line(back.x,back.z,tip.x,tip.z,w>3.f?ink:i>split?night:track,w);
+            }
+            arrows.push_back(v);
+            advance=0.f;
+        }
+        const auto badge=[&](float x,float y,unsigned i) {
+            const auto digit=std::to_string(i+1u);
+            const auto tint=i<3u?track:night;
+            renderer_.roundedRect(x-13,y-13,26,26,13,ink);
+            renderer_.roundedRect(x-11,y-11,22,22,11,tint);
+            label(digit,x-.5f*measure(digit,14,Display),y-9.f,14,ink,Display);
+        };
+        for (unsigned i=0;i<route.stops.size();++i) {
+            const auto p=project(route.stops[i].position);
+            if (i!=2) {
+                const bool west=p.x<origin.x;
+                const Color key=i<3u?track:night;
+                const std::array names{"SOUTHHAVEN","GLASSPORT SIGN","","M40 STADIUM","AIRPORT"};
+                const float end=west?199.f:666.f;
+                const float textX=west?end-measure(names[i],12,Mono):end;
+                renderer_.line(end,p.z,p.x,p.z,{key.r,key.g,key.b,.55f},1.f);
+                renderer_.rect(end-2,p.z-2,4,4,key);
+                mono(names[i],textX,p.z-21.f,12,white);
+            }
+            badge(p.x,p.z,i);
+        }
+        // North arrow and metric reference share the map's unscaled margin.
+        mono("N",92,160,14,white);
+        renderer_.line(88,200,96,182,white,2.6f);
+        renderer_.line(96,182,104,200,white,2.6f);
+        renderer_.line(96,183,96,209,white,1.3f);
+        const float barEnd=75.f+1000.f*scale;
+        renderer_.line(75,617,barEnd,617,white,1.5f);
+        for (float x:{75.f,barEnd}) renderer_.line(x,612,x,622,white,1.5f);
+        mono("1 km",barEnd+12,609,13,white);
+        renderer_.line(206,617,234,617,track,4.f);
+        mono("To centre",245,609,13,white);
+        renderer_.line(355,617,383,617,night,4.f);
+        mono("To airport",394,609,13,white);
+        renderer_.line(512,617,540,617,motorwayMapColor,3.f);
+        mono("Motorway",551,609,13,white);
+        renderer_.line(661,617,695,617,railMapColor,1.5f);
+        mono("Rail",707,609,13,white);
+        mono("HEAVY RAIN   /   WET ROAD",858,149,14,night);
+        label(distance(route.stops.back().metres),856,176,35,white,Display);
+        right("16:00 - 22:00",1206,190,16,white,Mono);
+        renderer_.rect(858,235,348,1,rule);
+        mono("ROUTE",857,249,12,muted);
+        right("GAME TIME",1206,249,12,muted,Mono);
+        renderer_.line(872,311,872,583,{.23f,.38f,.46f,1.f},2.1f);
+        for (unsigned i=0;i<route.stops.size();++i) {
+            const auto& stop=route.stops[i];
+            const float y=310.f+float(i)*68.f;
+            badge(872,y,i);
+            label(stop.name,900,y-22,18,white,Display);
+            mono(distance(stop.metres),900,y+3,13,muted);
+            right(std::to_string(int(std::lround(stop.hour)))+":00",1206,y-11,16,i<3?track:night,Mono);
+        }
+        return {};
+    }
     const auto& places=world.waypoints();
     const auto target=navigation?navigation->target():std::optional<Waypoint>{};
     const auto waypointVisible=[&](const Waypoint& place) {

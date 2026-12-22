@@ -2,6 +2,7 @@
 #include "drive_driver.hpp"
 #include "loading_screen.hpp"
 #include "performance_trace.hpp"
+#include "screenshot.hpp"
 
 #include <deque>
 
@@ -44,7 +45,8 @@ struct Sample {
     std::size_t clusters{},textureRam{};
     float hour{};
     double advance{},hud{},submit{},wall{},guideTime{},navTime{},worldTime{},audioTime{};
-    double simStart{},submitStart{};
+    double simStart{},submitStart{},captureMs{};
+    bool captured{};
     bool rerouted{};
     std::optional<double> cpu,simCpu;
     unsigned compiled{},loaded{};
@@ -81,11 +83,13 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         if (loading) loading->update(phase,.94f+.055f*amount);
     };
     std::optional<Controls> controls;
+    bool requestShot=false;
     const auto pump=[&] {
         if (!controls) return;
         // Consume the same SDL event queue as a normal drive. Keep steering
         // scripted, and never time hidden or resized frames as full-screen work.
         const auto input=controls->poll(false,true,false);
+        if (input.screenshot && !input.lostFocus) requestShot=true;
         if (input.quit || input.ui.back) throw jsd::shell::StartupCancelled{};
         const int width=platform_.width,height=platform_.height;
         platform_.dimensions();
@@ -108,10 +112,31 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     float transfer=0.f;
     std::optional<drive::Driver> pilot;
     PerformanceTrace trace(platform_,out,true);
+    ScreenshotWriter shots(trace.directory());
+    unsigned saved=0,requested=0;
+    float toast=0.f;
+    const auto savedShot=[&] {
+        ++saved;
+        toast=2.4f;
+    };
+    // Read the back buffer exactly once on demand, before swapping. Use the
+    // normal PNG worker and keep the real readback cost in presentation time.
+    const auto capture=[&](Sample* sample=nullptr) {
+        if (!requestShot) return;
+        const auto start=Clock::now();
+        requestShot=false;
+        ++requested;
+        if (shots.finish()) savedShot();
+        shots.submit([&]{return renderer_.captureRgba();});
+        if (sample) {
+            sample->captured=true;
+            sample->captureMs=ms(Clock::now()-start);
+        }
+    };
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-5\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-7\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -127,6 +152,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     metadata.flush();
     std::cout<<"Driving "<<route.ends.back()<<" m with "<<vehicleAssetStem(model)<<", "<<presetName(preset)
              <<(live?", real-time frontend clock":sampled?", sampled test":", fixed-step test")<<"\n"
+             <<(platform_.window?"F12 saves a PNG in the run's screenshots folder.\n":"")
              <<"Reports in "<<jsd::path_utf8(trace.directory())<<std::endl;
     std::string error;
     if (!gfx::saveSettings(trace.directory()/"requested.ini",renderer_.settings().requested,error) ||
@@ -263,6 +289,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
                 audio_.radioNowPlaying():RadioInfo{};
             ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,true,actor.weather());
             if (displayFps>0.) ui_.fps(displayFps,true);
+            toast=std::max(0.f,toast-dt);
+            if (shots.saved()) savedShot();
+            if (toast>0.f && !requestShot) ui_.screenshotToast(rf::clamp(toast/.38f),true);
         }
         return beforeHud;
     };
@@ -277,6 +306,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         draw();
         renderer_.end();
         scene_.streamCity(dt);
+        capture();
         platform_.present();
         trace.collectGpu(renderer_.statistics());
     }
@@ -337,6 +367,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         const auto beforeCity=Clock::now();
         scene_.streamCity(dt);
         const auto beforePresent=Clock::now();
+        capture(&sample);
         platform_.present();
         const auto now=Clock::now();
         measure.finish();
@@ -404,6 +435,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         pump();
         draw();
         renderer_.end();
+        capture();
         // Take an optional reference from the last untimed output. Keep buffer
         // readback, file I/O and PNG encoding out of every measured interval.
         if (config.snapshot && j+1==drain) {
@@ -423,12 +455,13 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     renderer_.waitForGpu();
     trace.collectGpu(renderer_.statistics());
     trace.finish();
+    if (shots.finish()) savedShot();
     auto csv=reportFile(trace.directory()/"drive.csv");
     csv<<"step,scenario,metres,x,y,z,kmh,hour,traffic,kind,frame_id,physics_nav_audio_ms,wall_ms,process_cpu_ms,hud_ms,"
          "submit_join_ms,pending_clusters,pending_textures,visible_mips,pending_structures,waiting_buildings,texture_prepared_bytes,"
          "sim_start_ms,guide_ms,navigation_ms,route_changed,world_ticks_ms,audio_impacts_tires_ms,submit_start_ms,"
          "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
-         "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts\n";
+         "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts,handbrake,screenshot,screenshot_ms\n";
     // Include skipped draws in the clock. In a short run that stops before
     // the M40 marker no crossing is reported.
     std::uint64_t driveTicks=0;
@@ -455,12 +488,14 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         if (s.simCpu) csv<<*s.simCpu;
         if (kind(i)!=Kind::Skip) csv<<','<<s.compiled<<','<<s.compileTime<<','<<s.loaded<<','<<s.loadTime;
         else csv<<",,,,";
-        csv<<','<<s.physicsTicks<<','<<s.delta<<','<<s.control.throttle<<','<<s.control.brake<<','<<s.control.steer<<','<<s.times.npcContactStarts<<'\n';
+        csv<<','<<s.physicsTicks<<','<<s.delta<<','<<s.control.throttle<<','<<s.control.brake<<','<<s.control.steer<<','<<s.times.npcContactStarts
+           <<','<<s.control.handbrake<<','<<s.captured<<','<<s.captureMs<<'\n';
     }
     csv.close();
     metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks
             <<"\ndistance_m="<<samples.back().pose.metres<<"\nroute_complete="<<pilot->done()
             <<"\nnpc_contact_starts="<<pilot->contacts<<"\nbraking_ticks="<<pilot->brakingTicks
+            <<"\nscreenshot_requests="<<requested<<"\nscreenshots="<<saved<<"\ndrifts="<<pilot->drifts
             <<"\npass_attempts="<<pilot->passAttempts<<"\novertakes="<<pilot->overtakes
             <<"\nblocked_pass_attempts="<<pilot->blockedPassAttempts<<"\nblocked_overtakes="<<pilot->blockedOvertakes
             <<"\nmultilane_overtakes="<<pilot->multiLaneOvertakes<<"\nopposing_overtakes="<<pilot->opposingOvertakes

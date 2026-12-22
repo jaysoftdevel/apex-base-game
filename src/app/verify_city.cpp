@@ -1,5 +1,6 @@
 #include "city/port.hpp"
 #include "drive_route.hpp"
+#include <jsd/project.hpp>
 #include "airport.hpp"
 #include "game.hpp"
 #include "geometry.hpp"
@@ -495,6 +496,34 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
         std::clog<<stage<<'\n';
         previousStage=stage;
     });
+    if (focus==CityCheck::BenchmarkMap) {
+        const drive::Itinerary route(layout_);
+        DriveMap driveMap;
+        // Decimate for the overview only. Preserve every course change and
+        // sample both endpoints from the same itinerary as the actual pilot.
+        for (const auto& frame:route.frames)
+            if (driveMap.line.empty() || rf::flatDistance(driveMap.line.back(),frame.position)>=6.f)
+                driveMap.line.push_back(frame.position);
+        driveMap.line.push_back(route.frames.back().position);
+        const std::array at{0.f,route.ends[0],route.ends[1],route.stadiumPass,route.ends.back()};
+        const std::array names{"Southhaven docks","Glassport Sign overlook","City centre","M40 stadium pass","International Airport"};
+        for (unsigned i=0;i<at.size();++i)
+            driveMap.stops[i]={route.at(at[i]).position,names[i],at[i],route.hourAt(at[i])};
+        MapView display;
+        int selected=0;
+        renderer_.beginUi({.021f,.031f,.039f,1.f});
+        ui_.worldMap(layout_,route.frames.front().position,route.frames.front().heading,{},nullptr,{},
+                     selected,display,scene_.cityArt(),0,nullptr,{},0.,nullptr,DriverSkill::Skilled,&driveMap);
+        renderer_.end();
+        renderer_.validateFrame();
+        auto pixels=renderer_.captureRgba();
+        require(pixels.width>0 && pixels.height>0 &&
+                pixels.rgba.size()==std::size_t(pixels.width)*std::size_t(pixels.height)*4u,"Incomplete map capture");
+        for (std::size_t i=3;i<pixels.rgba.size();i+=4) pixels.rgba[i]=255;
+        jsd::project::writePng({pixels.width,pixels.height,4,std::move(pixels.rgba)},out/"benchmark-route.png");
+        std::cout<<"Captured benchmark-route.png at "<<pixels.width<<"x"<<pixels.height<<std::endl;
+        return;
+    }
     act({1});
     act({int(DriverSkill::Skilled)});
     const auto residency=scene_.cityResidency(race_->racers.front().vehicle.state.position,500.f);

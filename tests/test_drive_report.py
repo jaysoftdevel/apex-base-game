@@ -103,6 +103,19 @@ class DriveReportTest(unittest.TestCase):
         self.assertIn("95% of capacity",report)
         self.assertIn("--native",report)
 
+    def test_f12_and_drift_reporting(self):
+        self.metadata.update(recipe="glassport-7", overtakes=1, pass_attempts=1, braking_ticks=18,
+                             npc_contact_starts=0, drifts=3, screenshot_requests=2, screenshots=2)
+        for i, step in enumerate(self.steps):
+            step.update(screenshot=int(i in (1, 3)), screenshot_ms=2.3 if i in (1, 3) else 0,
+                        handbrake=.55 if i==4 else 0)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("3 controlled drifts", report)
+        self.assertIn("Saved 2 of 2 requested screenshots", report)
+
     def test_contact_location(self):
         self.metadata.update(recipe="glassport-2", overtakes=1, pass_attempts=1, braking_ticks=18, npc_contact_starts=1)
         for i, step in enumerate(self.steps):

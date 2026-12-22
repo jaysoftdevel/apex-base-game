@@ -100,6 +100,11 @@ struct MapChoice {
     std::optional<Waypoint> fastTravel;
     bool clear{};
 };
+struct DriveMap {
+    struct Stop { V3 position; std::string_view name; float metres, hour; };
+    std::array<Stop,5> stops{};
+    std::vector<V3> line;
+};
 struct MapView {
     static constexpr unsigned categoryCount=4,areaCount=3;
     // Only the upper canvas handles gestures. The bottom rail belongs to the scale and legend.
@@ -167,7 +172,8 @@ public:
     void setCompactDrivingHud(bool value) { compactDrivingHud_=value; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr,
-                      std::span<const airport::Aircraft> flights={},double metroClock=0.,const RaceRecords* records=nullptr,DriverSkill mapSkill=DriverSkill::Skilled);
+                      std::span<const airport::Aircraft> flights={},double metroClock=0.,const RaceRecords* records=nullptr,DriverSkill mapSkill=DriverSkill::Skilled,
+                      const DriveMap* driveMap=nullptr);
     std::optional<Waypoint> minimapPin(const Race&,float x,float y) const;
     void minimapPointer(const Race&,const UiInput&,float dt);
     void driving(const Race&,const OpenWorld&,const VehicleFitment&,CameraView,bool frontView,bool tournament,unsigned round,CareerCarRating,std::string_view message={},

@@ -33,6 +33,15 @@ inline PassRoad passRoad(const Pose& p) {
         const auto& road=city.highway().sections()[deck->section];
         const float side=std::copysign(1.f,deck->offset);
         const float sign=Highway::travelSign(side);
+        // The two lanes of a directional connector share a deck. Its
+        // centreline is a lane divider, not a second carriageway.
+        if (road.connector() && road.lanes()==2u) {
+            if (rf::dot(p.heading,deck->direction)<.97f ||
+                std::abs(std::abs(deck->offset)-Highway::rampLaneWidth*.5f)>.5f) return {};
+            r.road=&road;
+            r.add(-side*Highway::rampLaneWidth,PassKind::Regular);
+            return r;
+        }
         if (!road.mainline() || rf::dot(p.heading,deck->direction)*sign<.97f) return {};
         const float d=std::abs(deck->offset);
         const int base=int(std::round((d-Highway::laneCenter(0))/Highway::laneWidth));
@@ -77,11 +86,13 @@ inline PassRoad passRoad(const Pose& p) {
         road.length-q.along<city.junctions()[road.junctions[1]].radius+8.f) return {};
     r.road=&road;
     const auto& mark=city.roadMarkings(ref.street,!forward);
-    for (int delta:{1,-1}) {
+    for (int delta:{1,-1,2,-2}) {
         const int lane=base-delta;
         if (lane<0 || lane>=int(road.lanesPerDirection())) continue;
         const unsigned arrows=mark.movements[unsigned(lane)];
-        r.add(float(delta)*w,arrows && !(arrows&2u)?PassKind::Turn:PassKind::Regular);
+        const auto kind=arrows && !(arrows&2u)?PassKind::Turn:
+            std::abs(delta)>1?PassKind::Multiple:PassKind::Regular;
+        r.add(float(delta)*w,kind);
     }
     if (base==0 && !road.dividedParkway() && !road.airportAccess && road.kind!=StreetKind::Bridge)
         r.add(w,PassKind::Opposing);

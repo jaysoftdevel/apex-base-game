@@ -1081,6 +1081,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         sceneSprites_.push_back({p,{},color,radius,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
     };
     const bool economyLamps=outdoor && options_.localLights<=1;
+    const FixtureOptics optics{view,sceneSprites_,opticRange(options_.localLights),
+        outdoor?airExtinction(outdoor->weather):0.f};
+    const auto lampInView=[&](const rf::VisibilityBounds& bounds){return optics.visible(bounds);};
     const bool lampShadows=outdoor && capturesReflectionViews && options_.localLights>=3 &&
         settings.shadows>=gfx::Quality::Medium;
     StreetShadows streetShadows;
@@ -1098,11 +1101,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 if (light.intensity<.001f) continue;
                 light.castShadow=false;
                 light.contactShadowReach=0.f;
-                if (economyLamps) {
-                    light.sourceSpan={};
-                    light.sourceCrossSpan={};
-                    light.fogScattering=0.f;
-                }
+                FixtureOptics::filter(light,candidate.distance,entranceRange(tier),economyLamps);
                 renderer_.light(light);
             }
         };
@@ -1120,12 +1119,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             // selection would make patches of light chase the camera.
             std::array<Local,9u> ridgeLamps{};
             unsigned keyCount=0,accentCount=0,ridgeCount=0;
-            const auto visible=[&](const rf::VisibilityBounds& bounds) {
-                return bounds.distanceSquared(eye)<signReach*signReach && view.frustum.intersects(bounds);
-            };
-            world.monumentLightVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
-                if (!visible(bounds)) return;
+            world.monumentLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+                if (!lampInView(bounds)) return;
                 const auto& fixture=world.monumentSpots[index];
+                optics.emit(fixture.light,monumentPower,fixture.ridge?.30f:.65f);
                 if (fixture.accent && !accentSlots) return;
                 const auto& spot=fixture.light;
                 const float distance=rf::distance(eye,spot.position);
@@ -1145,64 +1142,64 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         if (lampStrength>0.f) {
             const unsigned slots=std::array{1u,2u,5u,7u}[tier];
-            const float walkReach=std::array{36.f,44.f,54.f,64.f}[tier];
-            constexpr float glowRange=255.f;
+            const float walkReach=entranceRange(tier);
             std::array<Local,8> paths{};
             unsigned count=0;
-            const auto visible=[&](const rf::VisibilityBounds& bounds) {
-                return lightBoundsDistanceSquared(eye,bounds)<glowRange*glowRange && view.frustum.intersects(bounds);
-            };
             // Share the existing nearest-light budget without treating fixed
             // station fixtures as destructible roadside furniture.
             const auto considerPath=[&](unsigned source,const rf::VisibilityBounds& bounds) {
-                if (!visible(bounds)) return;
+                if (!lampInView(bounds)) return;
                 const auto& light=world.lights[source];
                 const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
                 if (distance<walkReach) {
                     const float strength=lampStrength*(1.f-smooth(walkReach*.72f,walkReach,distance));
                     insert(paths,count,slots+1u,{&light,strength,distance});
                 }
-                if (distance<glowRange && view.frustum.intersects({light.position,{.45f,.45f,.45f}})) {
-                    const float glow=.38f*smooth(5.f,32.f,distance)*(1.f-smooth(185.f,glowRange,distance));
-                    addGlow(light.position,colored(light.color,3.5f),.19f,lampStrength*glow,distance,glowRange);
-                }
+                if (light.type==gfx::LightType::Spot) optics.emit(light,lampStrength);
+                else if (view.frustum.intersects({light.position,{.45f,.45f,.45f}}))
+                    addGlow(light.position,colored(light.color,3.5f),std::max(.19f,.0012f*distance),
+                        lampStrength*.38f*smooth(5.f,32.f,distance),distance,optics.reach);
             };
-            world.walkwayLightVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+            world.walkwayLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
                 const auto source=world.walkwayLights[index];
                 if (!brokenLight(source)) considerPath(source,bounds);
             });
-            world.plazaLightVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+            world.plazaLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
                 considerPath(world.plazaLights[index],bounds);
             });
             submitAccent(std::span(paths).first(count),slots,7.f);
-            // House lamps have their own compact budget. The luminous fixture is part of the building mesh.
-            const unsigned doorwaySlots=std::array{1u,2u,4u,6u}[tier];
-            const float entryReach=std::array{22.f,26.f,33.f,40.f}[tier];
-            std::array<Local,7> entries{};
+            // Entry optics are independent of streamed door trim and
+            // pool selection. Include one spare to blend at a rank change.
+            const unsigned doorwaySlots=std::array{3u,5u,8u,12u}[tier];
+            const float entryReach=entranceRange(tier);
+            std::array<Local,13> entries{};
             unsigned entryCount=0;
-            world.entryLightVisibility.query([&](const rf::VisibilityBounds& bounds) {
-                return lightBoundsDistanceSquared(eye,bounds)<entryReach*entryReach && view.frustum.intersects(bounds);
-            },[&](unsigned index,const rf::VisibilityBounds&) {
-                const auto& light=world.lights[world.entryLights[index]];
-                const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
-                if (distance<entryReach) insert(entries,entryCount,doorwaySlots+1u,
-                    {&light,lampStrength*(1.f-smooth(entryReach*.69f,entryReach,distance)),distance});
+            world.entryLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+                if (!lampInView(bounds)) return;
+                const auto id=world.entryLights[index];
+                if (brokenLight(id)) return;
+                const auto& light=world.lights[id];
+                optics.emit(light,lampStrength,1.22f);
+                const float squared=lightDistanceSquared(eye,light.position);
+                if (squared>=entryReach*entryReach) return;
+                const float distance=std::sqrt(squared);
+                insert(entries,entryCount,doorwaySlots+1u,
+                    {&light,lampStrength*(1.f-smooth(entryReach*.52f,entryReach,distance)),distance});
             });
-            submitAccent(std::span(entries).first(entryCount),doorwaySlots,5.f);
+            submitAccent(std::span(entries).first(entryCount),doorwaySlots,12.f);
         }
-        if (lampStrength>.01f && airport::contains(eye,310.f)) {
+        if (lampStrength>0.f && airport::contains(eye,optics.reach)) {
             const auto slots=std::array{2u,4u,8u,12u}[tier];
-            const auto reach=std::array{72.f,110.f,170.f,235.f}[tier];
+            const auto reach=std::array{105.f,165.f,230.f,320.f}[tier];
             std::array<Local,13> spots{};
             unsigned count=0;
-            const auto visible=[&](const rf::VisibilityBounds& bounds) {
-                return lightBoundsDistanceSquared(eye,bounds)<reach*reach && view.frustum.intersects(bounds);
-            };
-            world.airportSpotVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+            world.airportSpotVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+                if (!lampInView(bounds)) return;
                 const auto& spot=world.airportSpots[index];
+                optics.emit(spot,lampStrength);
                 const float distance=rf::distance(eye,spot.position);
                 const float strength=lampStrength*(1.f-smooth(reach*.70f,reach,distance));
-                if (strength>0.f && visible(bounds)) insert(spots,count,slots+1u,{&spot,strength,distance});
+                if (strength>0.f) insert(spots,count,slots+1u,{&spot,strength,distance});
             });
             submitAccent(std::span(spots).first(count),slots,10.f);
         }
@@ -1909,11 +1906,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (signPower>0.f) for (std::size_t i=0;i<world.highwaySignLights.size();++i) {
             if (broken(world.highwaySignLightOwners[i])) continue;
             const auto& fixture=world.highwaySignLights[i];
+            optics.emit(fixture,signPower,.68f);
             const V3 extent{fixture.radius,fixture.radius,fixture.radius};
             const float distanceSquared=boundsDistanceSquared(eye,fixture.position,extent);
             if (distanceSquared>=signRange*signRange || !view.sees(fixture.position,extent,signRange,.5f)) continue;
             auto light=fixture;
             light.intensity*=signPower*(1.f-smooth(signRange*.75f,signRange,std::sqrt(distanceSquared)));
+            FixtureOptics::filter(light,std::sqrt(distanceSquared),signRange,economyLamps);
             renderer_.light(light);
         }
         constexpr std::array<Color,3> signals{{{1.f,.007f,.003f,1},{1.f,.36f,.009f,1},{.012f,.99f,.21f,1}}};
@@ -1934,7 +1933,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const float spillPower=slots?rf::mix(.105f*roadFilm,.23f+.77f*roadFilm,signPower):0.f;
         world.signalVisibility.query([&](const rf::VisibilityBounds& bounds) {
             return (spillPower>0.f && bounds.distanceSquared(reflectionAnchor)<42.f*42.f) ||
-                (bounds.distanceSquared(eye)<lightVisibility*lightVisibility && view.frustum.intersects(bounds));
+                lampInView(bounds);
         },[&](unsigned index,const rf::VisibilityBounds& bounds) {
             const auto& head=world.signalHeads[index];
             if (broken(head.roadsideSign)) return;
@@ -1949,14 +1948,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 const auto metres=rf::length(head.position-reflectionAnchor);
                 if (metres<42.f) insert(spills,spillCount,slots+1u,{source,face,bright,metres});
             }
-            if (squared>=lightVisibility*lightVisibility || !view.frustum.intersects(bounds) ||
+            if (squared>=optics.reach*optics.reach || !view.frustum.intersects(bounds) ||
                 rf::dot(toEye,face)<-.14f) return;
             const float distance=std::sqrt(squared);
             if (aspect!=SignalAspect::Dark) {
                 const float facing=smooth(.04f,.78f,rf::dot(toEye,face)/std::max(distance,.1f));
                 const auto color=signals[bright];
-                addGlow(source,colored(color,5.25f),std::max(.18f,.0018f*distance),
-                    facing*(.36f*scatter+smooth(24.f,92.f,distance)),distance);
+                addGlow(source,colored(color,5.25f),std::max(.18f,.0018f*std::min(distance,640.f)+.00085f*std::max(0.f,distance-640.f)),
+                    facing*(.36f*scatter+smooth(24.f,92.f,distance))/(1.f+distance*optics.extinction),distance,optics.reach);
                 if (scatter>0.f && distance<148.f) {
                     const float halo=facing*scatter*smooth(1.f,7.f,distance)*(1.f-smooth(52.f,148.f,distance));
                     addGlow(source,colored(color,1.46f),.56f+.006f*distance,halo,distance);
@@ -2042,10 +2041,12 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     unsigned fixtureCount=0;
     if (fixtureBudget==0) return;
     const V3 anchor=outdoor || fixtureGain!=1.f?reflectionAnchor:eye;
+    const auto fixtureRange=entranceRange(options_.localLights);
     const auto considerFixture=[&](const gfx::Light& light,bool pump) {
         const V3 delta=light.position-anchor;
         const float squared=rf::dot(delta,delta);
-        const float reach=outdoor?std::min(84.f,light.radius*3.4f+16.f):light.radius+16.f;
+        const float reach=!outdoor?light.radius+16.f:
+            light.type==gfx::LightType::Spot?fixtureRange:std::min(84.f,light.radius*3.4f+16.f);
         const V3 influence{light.radius,light.radius,light.radius};
         if (squared>=reach*reach || (!outdoor && !view.sees(light.position,influence,limit,3.f))) return;
         const float distance=std::sqrt(squared);
@@ -2053,30 +2054,32 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         insert(fixtures,fixtureCount,fixtureBudget+unsigned(outdoor!=nullptr),
             {&light,power*(1.f-smooth(reach*.72f,reach,distance)),distance});
     };
-    if (economyLamps) {
-        for (const auto index:world.fuelLights) considerFixture(world.lights[index],true);
-        for (const auto index:world.hotelEntranceLights) considerFixture(world.lights[index],false);
-        if (airport::contains(anchor,84.f))
-            for (const auto index:world.airportFixtureLights) considerFixture(world.lights[index],true);
-    } else {
-        const float reach=outdoor?84.f:16.f;
-        world.fixtureVisibility.query([&](const rf::VisibilityBounds& bounds) {
-            return bounds.distanceSquared(anchor)<reach*reach;
-        },[&](unsigned index,const rf::VisibilityBounds&) {
-            const auto id=world.fixtureLights[index];
-            if (brokenLight(id)) return;
-            const bool fuel=std::binary_search(world.fuelLights.begin(),world.fuelLights.end(),id);
-            const auto& light=world.lights[id];
-            const bool airportFixture=std::binary_search(world.airportFixtureLights.begin(),world.airportFixtureLights.end(),id);
-            if (fuel || airportFixture || !outdoor || (outdoor->fixtures>=.18f && light.type!=gfx::LightType::Point))
-                considerFixture(light,fuel || airportFixture);
-        });
-    }
+    // Submit each fixture only once. The spatial index covers both the
+    // restricted direct-light budget and the much longer optical range.
+    const float range=outdoor?fixtureRange:16.f;
+    world.fixtureVisibility.query([&](const rf::VisibilityBounds& bounds) {
+        return bounds.distanceSquared(anchor)<range*range || (outdoor && lampInView(bounds));
+    },[&](unsigned index,const rf::VisibilityBounds& bounds) {
+        const auto id=world.fixtureLights[index];
+        const auto& light=world.lights[id];
+        const bool near=bounds.distanceSquared(anchor)<range*range;
+        if ((!near && light.type!=gfx::LightType::Spot) || brokenLight(id)) return;
+        const bool pump=std::binary_search(world.fuelLights.begin(),world.fuelLights.end(),id) ||
+            std::binary_search(world.airportFixtureLights.begin(),world.airportFixtureLights.end(),id);
+        if (outdoor && light.type==gfx::LightType::Spot)
+            optics.emit(light,pump?rf::mix(.16f,1.f,outdoor->fixtures):outdoor->fixtures,.68f);
+        if (!near) return;
+        const bool hotel=economyLamps &&
+            std::binary_search(world.hotelEntranceLights.begin(),world.hotelEntranceLights.end(),id);
+        if (!outdoor || pump || hotel || (!economyLamps && light.type==gfx::LightType::Spot))
+            considerFixture(light,pump);
+    });
     const float fixtureEdge=outdoor && fixtureCount>fixtureBudget?fixtures[fixtureBudget].distance:1.e6f;
     for (const auto& fixture:std::span(fixtures).first(std::min(fixtureCount,fixtureBudget))) {
         auto light=*fixture.light;
         light.intensity*=fixture.strength*smooth(0.f,8.f,fixtureEdge-fixture.distance);
         if (light.intensity<.001f) continue;
+        if (outdoor) FixtureOptics::filter(light,fixture.distance,fixtureRange,economyLamps);
         light.castShadow=light.castShadow && !outdoor && settings.shadows!=gfx::Quality::Off;
         light.contactShadowReach=0.f;
         renderer_.light(light);

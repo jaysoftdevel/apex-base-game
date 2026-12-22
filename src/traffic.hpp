@@ -36,7 +36,7 @@ private:
     float indicatorPhase{};
     int laneChangeSignal{};
     bool enterNext{},sawCrossing{},hornPending{},impactHorn{};
-    bool blockedByPlayer{},junctionGrant{},obstruction{};
+    bool blockedByPlayer{},junctionGrant{},obstruction{},signalStop{};
 };
 
 struct TrafficHorn {
@@ -56,6 +56,13 @@ public:
     static CarClass modelAt(unsigned seed,V3 position,bool carrierFits);
     static unsigned occupantsFor(CarClass model,unsigned seed);
     static float cruiseFactor(unsigned driver);
+    static constexpr float streetCruise(float posted,float driverFactor) {
+        // Keep low limits for terminal roads, checkpoints and paddocks.
+        return std::min(posted,50.f/3.6f)*(.90f+.10f*driverFactor);
+    }
+    static constexpr float motorwayLimit(CarClass model) {
+        return (model==CarClass::GritlineLorry || model==CarClass::Portliner?80.f:100.f)/3.6f;
+    }
     static void prepareNetwork();
     void clear(jsd::PhysicsWorld&);
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt,

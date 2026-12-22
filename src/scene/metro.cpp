@@ -1,5 +1,6 @@
 #include "scene.hpp"
 #include "metro_lift.hpp"
+#include "street_lighting.hpp"
 #include "draw_helpers.hpp"
 #include "view_bounds.hpp"
 
@@ -10,6 +11,8 @@ void Scene::drawMetro(const WorldArt& world,const scene_detail::ViewBounds& view
     constexpr V3 up{0,1,0};
     constexpr float mid=float(Railway::carriageCount-1u)*.5f;
     const float range=std::min(limit,options_.geometry>=2u?1250.f:780.f);
+    const scene_detail::FixtureOptics optics{view,sceneSprites_,std::min(range,scene_detail::opticRange(options_.localLights)),
+        scene_detail::airExtinction(weather.weather)};
     for (unsigned index=0;index<world.metroAccess.size();++index) {
         const auto& stop=world.metroAccess[index];
         const float rise=stop.liftTop.y-stop.lift.y;
@@ -110,10 +113,16 @@ void Scene::drawMetro(const WorldArt& world,const scene_detail::ViewBounds& view
                 material.castLocalShadow=false;
                 scene_detail::submit(renderer_,parts[part].mesh,material,model,id+part,squared<180.f*180.f);
             }
-            if (leading && weather.streetLamps>.10f && squared<95.f*95.f && beamCount<2u) {
+            if (leading && weather.streetLamps>0.f) {
                 auto light=gfx::spotLightLumens(position+forward*9.15f+up*1.55f,
                     rf::normalized(forward-up*.07f),1580.f*weather.streetLamps,46.f,.18f,.43f,
                     gfx::lightColorTemperature(4550.f));
+                optics.emit(light,weather.streetLamps);
+                const auto delta=light.position-view.origin;
+                const float distance=std::sqrt(rf::dot(delta,delta));
+                if (beamCount>=2u || distance>=155.f) continue;
+                light.intensity*=1.f-scene_detail::smooth(75.f,155.f,distance);
+                scene_detail::FixtureOptics::filter(light,distance,155.f,options_.localLights==0u);
                 light.stableDirectLighting=true;
                 renderer_.light(light);
                 ++beamCount;

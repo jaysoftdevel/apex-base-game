@@ -76,7 +76,7 @@ public:
     void verifySession();
     static const HighwayGuideSign* verifyMotorwaySigns(const CityLayout&,const WorldArt&);
     static void verifyAdvanceSigns(const CityLayout&,const WorldArt&);
-    enum class CityCheck { Complete, Barriers, DrivingHud, Entry, Speedway, Condition, Network, NetworkMap, Southhaven, Freight, Stadium, Materials };
+    enum class CityCheck { Complete, Barriers, DrivingHud, Entry, Speedway, Condition, Network, NetworkMap, BenchmarkMap, Southhaven, Freight, Stadium, Materials };
     void verifyCityUpdate(const std::filesystem::path&,CityCheck focus=CityCheck::Complete);
 private:
     void show(Screen next);

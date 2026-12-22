@@ -144,7 +144,7 @@ int runApexRelay(int argc,char** argv) {
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
             cinema=mode=="--capture-loading",workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
             verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update" ||
-            mode=="--verify-highway-barriers" || mode=="--verify-network" || mode=="--verify-network-map" || mode=="--verify-stadium" || mode=="--verify-materials" || mode=="--verify-southhaven" || mode=="--verify-freight" ||
+            mode=="--verify-highway-barriers" || mode=="--verify-network" || mode=="--verify-network-map" || mode=="--benchmark-map" || mode=="--verify-stadium" || mode=="--verify-materials" || mode=="--verify-southhaven" || mode=="--verify-freight" ||
             mode=="--verify-driving-hud" || mode=="--verify-northstar-entry" || mode=="--verify-speedway" || mode=="--verify-condition",
             captureFleet=mode=="--capture-fleet";
         const bool diagnostic=drive || capture || benchmark || benchmarkSuite || profile || routeProfile || nightReference || cinema || workshop || newCar || career ||
@@ -224,6 +224,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --verify-stadium DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --verify-southhaven DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --verify-freight DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --benchmark-map DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --verify-network-map DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --verify-highway-barriers DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --verify-city-update DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n";
@@ -400,7 +401,8 @@ int runApexRelay(int argc,char** argv) {
             return 0;
         }
         if (verifyCityUpdate) {
-            const auto focus=mode=="--verify-network-map"?Game::CityCheck::NetworkMap:
+            const auto focus=mode=="--benchmark-map"?Game::CityCheck::BenchmarkMap:
+                mode=="--verify-network-map"?Game::CityCheck::NetworkMap:
                 mode=="--verify-network"?Game::CityCheck::Network:
                 mode=="--verify-stadium"?Game::CityCheck::Stadium:
                 mode=="--verify-materials"?Game::CityCheck::Materials:

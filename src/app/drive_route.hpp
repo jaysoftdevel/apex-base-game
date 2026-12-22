@@ -69,6 +69,10 @@ struct Itinerary {
         if (!through.motorway || through.motorway->section!=0u || through.motorway->side>=0.f)
             throw std::runtime_error("Stadium benchmark marker is off the outer carriageway");
         stops={pin(DestinationKind::RidgeSign),world.roadWaypoint({0,0,0}),through,pin(DestinationKind::Airport)};
+        // Approach the overlook from the south and take Riverside Steps
+        // into Station Approach. Both stops are on the onward carriageway.
+        stops[0].arrivalDirection=-1;
+        stops[1].arrivalDirection=1;
         V3 start=pin(DestinationKind::Port).position;
         struct Point { V3 position; float metres,limit; };
         std::vector<Point> line;
@@ -79,6 +83,12 @@ struct Itinerary {
             if (path.size()<2 || rf::distance(start,path.front())>6.f ||
                 rf::distance(stops[leg].position,path.back())>6.f)
                 throw std::runtime_error("Benchmark route does not reach its waypoint");
+            if (leg && line.size()>=2) {
+                const auto inbound=start-line[line.size()-2].position;
+                const auto outbound=path[1]-path[0];
+                if (rf::dot(inbound,outbound)<0.f)
+                    throw std::runtime_error("Benchmark checkpoint reverses driving direction");
+            }
             for (const auto point:path) {
                 const float gap=line.empty()?0.f:rf::distance(point,line.back().position);
                 if (gap>6.f || !std::isfinite(gap)) throw std::runtime_error("Gap in benchmark route");

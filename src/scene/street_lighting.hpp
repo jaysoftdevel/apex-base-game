@@ -1,6 +1,7 @@
 #pragma once
 
 #include "view_bounds.hpp"
+#include "draw_helpers.hpp"
 #include "world_weather.hpp"
 
 #include <frontier/culling.hpp>
@@ -44,6 +45,38 @@ inline constexpr float streetPoolVisibility(float distance) {
     const float t=std::clamp((distance-920.f)/(streetPoolRange-920.f),0.f,1.f);
     return 1.f-t*t*(3.f-2.f*t);
 }
+
+// The emitter survives long after the footprint has fallen below the
+// local light budget. All exterior lamps share the same distance filter.
+inline constexpr float opticRange(unsigned tier) {
+    return std::array{740.f,1150.f,streetLampVisibility,streetLampVisibility}[tier];
+}
+inline float opticVisibility(float distance,float range) {
+    return 1.f-smooth(std::min(1662.f,range*.82f),range,distance);
+}
+inline float fixtureFilter(float distance,float reach) {
+    return smooth(.24f*reach,.86f*reach,distance);
+}
+inline constexpr float entranceRange(unsigned tier) {
+    return std::array{96.f,136.f,184.f,240.f}[tier];
+}
+inline float airExtinction(const WeatherFrame& weather) {
+    return .00036f+.0030f*smooth(.16f,.92f,weather.fog)+.00125f*weather.rain;
+}
+
+// A single, depth-tested optical source per physical fixture. Only the
+// closest spots below this layer need a full clustered lighting entry.
+struct FixtureOptics {
+    const ViewBounds& view;
+    std::vector<gfx::ParticleSprite>& sprites;
+    float reach,extinction;
+
+    bool visible(const rf::VisibilityBounds& bounds) const {
+        return bounds.distanceSquared(view.origin)<reach*reach && view.frustum.intersects(bounds);
+    }
+    void emit(const gfx::Light& source,float power,float scale=1.f) const;
+    static void filter(gfx::Light& light,float distance,float range,bool economy);
+};
 
 struct StreetShadows {
     std::array<std::pair<rf::V3,float>,2> volumes{};

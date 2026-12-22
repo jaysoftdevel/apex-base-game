@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+extern "C" U32 SDL_GetWindowID(SDL_Window*);
+
 namespace relay::app {
 
 namespace {
@@ -173,8 +175,14 @@ Input Controls::poll(bool allowOrbit,bool driving,bool mapOpen) {
     int width=0,height=0;
     SDL_GetWindowSize(platform_.window,&width,&height);
     const float sx=1280.f/float(std::max(1,width)),sy=720.f/float(std::max(1,height));
+    // Closing a separate startup window can leave focus-loss events in
+    // the queue after the driving window has already gained focus.
+    const U32 windowId=SDL_GetWindowID(platform_.window);
     SDL_Event event{};
     while (SDL_PollEvent(&event)) {
+        if (event.type==vl::sdl::window && event.window.windowID && event.window.windowID!=windowId) continue;
+        if ((event.type==vl::sdl::keyDown || event.type==vl::sdl::keyUp) &&
+            event.key.windowID && event.key.windowID!=windowId) continue;
         if (event.type==vl::sdl::quit) input.quit=true;
         if (event.type==vl::sdl::window) {
             if (event.window.event==sdl::windowClose) input.quit=true;
