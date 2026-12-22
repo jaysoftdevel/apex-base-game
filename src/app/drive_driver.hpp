@@ -15,7 +15,7 @@ class Driver {
     float target_{},room_{},wait_{},lastSteer_{};
     unsigned substep_{},passing_{},cooldown_{};
     unsigned following_{},followingTicks_{};
-    bool blockedPass_{};
+    bool blockedPass_{},emergency_{};
     static constexpr float step=1.f/240.f;
     static V3 left(V3 forward) { return rf::normalized(rf::cross(V3{0,1,0},forward)); }
     Pose shifted(float s,float offset) const {
@@ -280,7 +280,12 @@ class Driver {
         if (displacement>.1f) follow(gapAt(offset_),buffer);
         if (desiredOffset_!=0.f) follow(gapAt(desiredOffset_));
         if (yielding) target_=0.f;
-        if (brakeEarly) target_=std::min(target_,std::max(0.f,speed_-4.f));
+        // A vehicle turning across us can close the gap much faster than
+        // a stopped lead car. Reserve room to steer around a stopped nose
+        // before the short swept-box prediction starts overlapping.
+        emergency_=!meeting_ && home.id && !home.aligned && home.velocity<-.5f &&
+            home.metres<3.6f+speed_*speed_/15.8f+std::min(-home.velocity,8.f)*1.25f;
+        if (brakeEarly || emergency_) target_=std::min(target_,std::max(0.f,speed_-4.f));
         if (meeting_) {
             // Creep only into measured free space. Re-test the near side
             // and stop again if the approaching vehicle cuts the corner.
@@ -341,7 +346,7 @@ public:
         const float request=std::clamp((target_-speed_)*1.8f,-7.9f,5.25f);
         const float jerk=room_<3.f+speed_*.67f?58.f:11.f;
         accel_+=std::clamp(request-accel_,-jerk*step,jerk*step);
-        if (room_<(meeting_?.55f:1.55f)) accel_=-10.5f;
+        if (emergency_ || room_<(meeting_?.55f:1.55f)) accel_=-10.5f;
         speed_=std::max(0.f,speed_+accel_*step);
         if (room_<.65f || (speed_<.01f && target_<=0.f)) speed_=0.f;
         const float dv=(desiredOffset_-offset_)*8.6f-lateral_*5.55f;

@@ -25,8 +25,8 @@
 <button id="prev" aria-label="Previous measured frame">←</button><button id="next" aria-label="Next measured frame">→</button><button id="worst">Slowest frame</button></div></div>
 </article>
 <article><div class="flex"><h2>Route position</h2><small>North up</small></div>
-<svg id="map" viewBox="0 0 320 283" role="img" aria-label="Actual navigation path from the harbour across the hills through downtown to the airport"></svg>
-<p class="note" id="location"></p></article>
+<svg id="map" viewBox="0 0 320 283" role="img" aria-label="Driven route with the selected frame marked in orange"></svg>
+<p class="note" id="location"></p><button hidden id="stadium">Inspect stadium pass</button></article>
 </div>
 <article class="inspect"><div class="flex"><h2 id="frame"></h2><strong id="elapsed" class="warn"></strong></div><dl class="metric" id="details"></dl></article>
 <section><h2>Section comparison</h2><p class="note">Select a section to inspect its slowest frame. Times are in milliseconds.</p>
@@ -69,7 +69,7 @@ dl('usage',[
  ['Adapter VRAM peak',mib(t.adapter_vram_mib)],['GPU mean',time(t.gpu_ms)],
  ['System CPU mean',num(t.system_cpu_pct,1,' %')],['Adapter load mean',num(t.gpu_busy_pct,1,' %')],
  ['System RAM peak',mib(t.system_ram_peak_mib)],['Audio output',m.audio_device==null?'N/A':m.audio_device==='1'?'Active':'Unavailable']]);
-put('notes',(m.mode==='live'?'Every draw was submitted. The route follows elapsed time with 240 Hz physics and bounded catch-up. ':sampled?'Physics ran along the full route. Dots show frames from 14 timed windows. Sparse draws change streaming history. Frames between windows do not contribute to the distributions.':'The drive renders every fixed replay step. Each step advances eight 240 Hz physics ticks. ')+
+put('notes',(m.mode==='live'?'Every draw was submitted. The route follows elapsed time with 240 Hz physics and bounded catch-up. ':sampled?'Physics ran along the full route. Dots show frames from timed windows. Sparse draws change streaming history. Frames between windows do not contribute to the distributions.':'The drive renders every fixed replay step. Each step advances eight 240 Hz physics ticks. ')+
  ' CPU cores used is all-thread CPU time divided by measured wall time. Peak RAM is the highest process resident reading associated with a timed frame.');
 const map=el("map"), xy=(x,z)=>[154-x*.036,128-z*.036];
 for(let i=-3;i<=3;i++){
@@ -78,7 +78,13 @@ for(let i=-3;i<=3;i++){
  svg(map,'line',{y1:128+offset,y2:128+offset,x1:4,x2:310,stroke:'#233740'});
 }
 svg(map,"polyline",{points:route.map(p=>xy(...p).join(',')).join(' '),fill:'none',stroke:'#65cabe','stroke-linejoin':'round','stroke-width':2.6});
-for (const [name,x,z,dx,dz] of [['Docks',3782,-3380,8,2],['Overlook',-3080,-2784,-32,23],['Centre',0,13,7,18],['Airport',2561,2580,-19,-10]]){
+const pins=[['Docks',3782,-3380,8,2],['Overlook',-3080,-2784,-32,23],['Centre',0,13,7,18],['Airport',2347,2950,-19,-10]];
+if(m.stadium_m) pins.push(['Stadium',-2012,1900,6,-5]);
+if(m.stadium_sim_s){
+ const t=Math.round(+m.stadium_sim_s);
+ el('info').append('  ·  M40 stadium at 21:00, '+Math.floor(t/60)+':'+String(t%60).padStart(2,'0')+' into the simulation');
+}
+for (const [name,x,z,dx,dz] of pins){
  const [a,b]=xy(x,z);
  svg(map,'circle',{cx:a,cy:b,r:3,fill:'white'});
  svg(map,'text',{x:a+dx,y:b+dz},name);
@@ -101,7 +107,9 @@ function show(index){
  highlight.setAttribute('cx',cx);highlight.setAttribute('cy',distY(f[6]));
  marker.setAttribute('cx',x);marker.setAttribute('cy',y);
  put('frame',f[0]+'   /   frame '+f[1]+(f[19]?'   ·   spike':''));
- put('location',km(f[3])+' along route   ·   '+num(f[18],0,' km/h'));
+ const minutes=Math.round(f[49]*60);
+ const clock=f[49]==null?'':'  ·  '+String(Math.floor(minutes/60)%24).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+ put('location',km(f[3])+' along route   ·   '+num(f[18],0,' km/h')+clock);
  put('elapsed',time(f[6]));
  dl('details',[
   ['Main thread CPU',time(f[7])],['Scene setup',time(f[8])],['Submit and join',time(f[9])],['Present',time(f[10])],['City streaming',time(f[11])],
@@ -170,6 +178,17 @@ function selectGroup(){
  for(const tr of el('sections').children)tr.classList.toggle('active',tr.dataset.section===selector.value);
 }
 selector.onchange=selectGroup;
+if(m.stadium_sim_s && points.some(f=>f[0]==='Stadium at night')){
+ const pass=el('stadium');
+ pass.hidden=false;
+ pass.onclick=()=>{
+  selector.value='Stadium at night';
+  selectGroup();
+  // Sparse runs can straddle the exact crossing. Inspect the nearest draw.
+  const gap=f=>Math.abs(f[3]-Number(m.stadium_m));
+  show(subset.reduce((best,f,i)=>gap(f)<gap(subset[best])?i:best,0));
+ };
+}
 chart.onclick=ev=>{
  const x=(ev.clientX-chart.getBoundingClientRect().left)*chartWidth/chart.getBoundingClientRect().width;
  show(positions.reduce((best,p,i)=>Math.abs(x-p)<Math.abs(x-positions[best])?i:best,0));

@@ -85,7 +85,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             heading=carYaw+std::remainder(velocityYaw-carYaw,turn)*smooth(.65f,3.8f,planarSpeed);
         }
         followYaw_=cut_?heading:advanceChaseYaw(followYaw_,heading,dt);
-        follow=rf::forward(followYaw_,0.f);
+        follow=rf::forward(followYaw_+orbitInput.chaseYaw,0.f);
     }
 
     const auto& spec=player.spec();

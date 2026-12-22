@@ -46,8 +46,12 @@ void Scene::drawAircraft(const WorldArt& world,const scene_detail::ViewBounds& v
             gfx::Material hull{liveries[plane.livery]};
             hull.roughness=.38f;
             hull.metallic=.16f;
-            hull.clearcoat=.32f;
-            hull.clearcoatRoughness=.24f;
+            hull.clearcoat=.47f;
+            hull.clearcoatRoughness=.19f;
+            hull.surfaceWorld=false;
+            hull.wetness=plane.airborne()?0.f:.33f*outdoor.weather.wetness;
+            hull.probeReflectionsOnly=true;
+            if (detailed) hull.detail={54.f,.036f,.012f,.056f};
             hull.castShadow=distance<260.f && !plane.airborne();
             scene_detail::submit(renderer_,world.aircraftModels[detailed?1u:0u],hull,pose,identity);
             if (detailed && plane.gear>.015f) {

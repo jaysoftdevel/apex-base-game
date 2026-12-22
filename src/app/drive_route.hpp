@@ -1,6 +1,7 @@
 #pragma once
 
 #include "open_world.hpp"
+#include "city/stadium.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -20,9 +21,35 @@ struct Pose {
 // The live driver owns progress, gap selection and lateral movement.
 struct Itinerary {
     static constexpr unsigned hz=30;
-    std::array<Waypoint,3> stops;
-    std::array<float,3> ends{};
+    std::array<Waypoint,4> stops;
+    std::array<float,4> ends{};
+    float stadiumPass{};
+
+    unsigned legAt(float metres) const {
+        return unsigned(std::upper_bound(ends.begin(),ends.end()-1,metres)-ends.begin());
+    }
+
+    // Distance anchors keep the light identical for a slow traffic queue,
+    // a fast pass, and a sampled run. There is no clock jump at a waypoint.
+    float hourAt(float metres) const {
+        if (metres<ends[0]) return 16.f+2.f*rf::clamp(metres/ends[0]);
+        if (metres<ends[1]) return 18.f+2.f*(metres-ends[0])/(ends[1]-ends[0]);
+        if (metres<stadiumPass) return 20.f+(metres-ends[1])/(stadiumPass-ends[1]);
+        return 21.f+rf::clamp((metres-stadiumPass)/(ends.back()-stadiumPass));
+    }
     std::vector<Pose> frames;
+
+    // Ease toward the lit bowl while it is ahead, then return to the
+    // carriageway. Sampled and continuous runs use the same camera path.
+    float stadiumYaw(const Pose& pose) const {
+        const float d=pose.metres-stadiumPass;
+        if (d<=-690.f || d>=185.f) return 0.f;
+        const auto ease=[](float x) { x=rf::clamp(x); return x*x*(3.f-2.f*x); };
+        const auto delta=stadium::origin-pose.position;
+        const float heading=std::atan2(pose.heading.x,pose.heading.z);
+        const float azimuth=std::remainder(std::atan2(delta.x,delta.z)-heading,2.f*rf::pi);
+        return std::clamp(azimuth*.82f,-1.13f,1.13f)*ease((d+690.f)/330.f)*ease((185.f-d)/230.f);
+    }
 
     explicit Itinerary(const OpenWorld& world) {
         const auto& city=cityLayout();
@@ -30,7 +57,18 @@ struct Itinerary {
             for (const auto& dest:world.waypoints()) if (dest.destination==kind) return dest;
             throw std::runtime_error("Missing drive benchmark destination");
         };
-        stops={pin(DestinationKind::RidgeSign),world.roadWaypoint({0,0,0}),pin(DestinationKind::Airport)};
+        // Use the outer through lane past the bowl. A stadium destination
+        // would send the guide down the exit ramp into the parking lot.
+        const auto& ring=city.highway().sections().front();
+        if (!ring.ring()) throw std::runtime_error("Missing M40 beltway");
+        const auto nearest=std::min_element(ring.stations.begin(),ring.stations.end(),[](auto& a,auto& b){
+            return rf::flatDistance(a.center,stadium::origin)<rf::flatDistance(b.center,stadium::origin);
+        });
+        const auto marker=ring.atRouteDistance(nearest->distance+155.f);
+        const auto through=world.mapWaypoint(marker.at(-Highway::laneCenter(Highway::lanesPerDirection-1u)),.5f);
+        if (!through.motorway || through.motorway->section!=0u || through.motorway->side>=0.f)
+            throw std::runtime_error("Stadium benchmark marker is off the outer carriageway");
+        stops={pin(DestinationKind::RidgeSign),world.roadWaypoint({0,0,0}),through,pin(DestinationKind::Airport)};
         V3 start=pin(DestinationKind::Port).position;
         struct Point { V3 position; float metres,limit; };
         std::vector<Point> line;
@@ -50,6 +88,16 @@ struct Itinerary {
             start=line.back().position;
             ends[leg]=line.back().metres;
         }
+        float nearestMetres=1.e6f;
+        for (const auto& p:line) if (p.metres>ends[1] && p.metres<=ends[2]) {
+            const auto distance=rf::flatDistance(p.position,stadium::origin);
+            if (distance<nearestMetres) {
+                stadiumPass=p.metres;
+                nearestMetres=distance;
+            }
+        }
+        if (nearestMetres>360.f || stadiumPass<=ends[1]+1800.f || stadiumPass>=ends.back()-1500.f)
+            throw std::runtime_error("Missing stadium flyby on M40");
         const auto pointAt=[&](float s) {
             const auto next=std::upper_bound(line.begin(),line.end(),s,[](float d,const Point& p){return d<p.metres;});
             if (next==line.begin()) return next->position;
@@ -63,14 +111,16 @@ struct Itinerary {
             if (d<ends[0]+1800.f) return "Hills";
             if (d<ends[1]-1200.f) return "East approach";
             if (d<ends[1]+1200.f) return "City centre";
-            if (d<ends[2]-1100.f) return "Airport approach";
+            if (d<stadiumPass-690.f) return "M40 approach";
+            if (d<stadiumPass+270.f) return "Stadium at night";
+            if (d<ends.back()-1100.f) return "Airport approach";
             return "Airport";
         };
         // Slow for bends, then enforce acceleration and braking constraints in
-        // both directions. The three legs use one continuous simulation clock.
+        // both directions. All four legs use one continuous simulation clock.
         for (auto& p:line) {
             const auto s=sector(p.metres);
-            const float top=s=="City centre" || s=="Southhaven" || s=="Airport"?37.f:s=="Hills"?50.f:76.f;
+            const float top=s=="City centre" || s=="Southhaven" || s=="Airport"?37.f:s=="Hills" || s=="Stadium at night"?50.f:76.f;
             const auto bend=rf::length(pointAt(p.metres-10.f)+pointAt(p.metres+10.f)-p.position*2.f);
             p.limit=std::clamp(std::sqrt(1000.f/std::max(bend,.01f)),6.f,top);
         }
@@ -93,7 +143,7 @@ struct Itinerary {
             const auto& b=line[next];
             const auto speed=rf::mix(a.limit,b.limit,(d-a.metres)/(b.metres-a.metres));
             const auto heading=rf::normalized(pointAt(d+2.f)-pointAt(d-2.f));
-            frames.push_back({pointAt(d),heading,d,speed,d<ends[0]?0u:d<ends[1]?1u:2u,sector(d)});
+            frames.push_back({pointAt(d),heading,d,speed,legAt(d),sector(d)});
             if (d>=ends.back()) break;
             d=std::min(ends.back(),d+speed/float(hz));
         }
@@ -121,7 +171,7 @@ struct Itinerary {
         const auto& b=frames[i+1];
         const float d=rf::mix(a.metres,b.metres,u);
         return {rf::mix(a.position,b.position,u),rf::normalized(rf::mix(a.heading,b.heading,u)),
-                d,rf::mix(a.speed,b.speed,u),d<ends[0]?0u:d<ends[1]?1u:2u,u<.5f?a.sector:b.sector};
+                d,rf::mix(a.speed,b.speed,u),legAt(d),u<.5f?a.sector:b.sector};
     }
 
     enum class Kind { Skip, Lead, Timed };
@@ -139,7 +189,8 @@ struct Itinerary {
         if (frames.size()<lead+count) throw std::runtime_error("Benchmark route too short");
         for (float station:std::array{70.f,780.f,2380.f,4750.f,ends[0]-985.f,ends[0]-90.f,
                 ends[0]+1040.f,ends[1]-2740.f,ends[1]-620.f,ends[1]-10.f,ends[1]+475.f,
-                ends[1]+2580.f,ends[2]-720.f,ends.back()}) {
+                ends[1]+2580.f,stadiumPass-570.f,stadiumPass-310.f,stadiumPass-45.f,
+                stadiumPass+175.f,ends.back()-720.f,ends.back()}) {
             const auto start=std::lower_bound(frames.begin(),frames.end(),station,
                 [](const Pose& p,float s){return p.metres<s;});
             auto i=std::clamp(std::size_t(start-frames.begin()),lead,frames.size()-count);

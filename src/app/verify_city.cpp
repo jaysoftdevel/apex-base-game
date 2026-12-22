@@ -1,4 +1,6 @@
 #include "city/port.hpp"
+#include "drive_route.hpp"
+#include "airport.hpp"
 #include "game.hpp"
 #include "geometry.hpp"
 #include "northstar.hpp"
@@ -505,7 +507,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
         <<" mesh bytes, "<<nearby.textures.readyBytes<<" / "<<nearby.textures.targetBytes<<" texture bytes"<<std::endl;
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
-    if (focus==CityCheck::Southhaven || focus==CityCheck::Freight || focus==CityCheck::Stadium) {
+    if (focus==CityCheck::Southhaven || focus==CityCheck::Freight ||
+        focus==CityCheck::Stadium || focus==CityCheck::Materials) {
         if (focus!=CityCheck::Stadium) {
             const auto& counts=worldArt.portBuildings;
             const auto total=std::accumulate(counts.begin(),counts.end(),0u);
@@ -578,6 +581,54 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             renderer_.screenshot(out/file);
             std::cout<<"Captured "<<file<<std::endl;
         };
+        if (focus==CityCheck::Materials) {
+            require(worldArt.facadeAtlases.size()==120u,"Incomplete facade map set");
+            require(std::ranges::any_of(worldArt.batches,[](const auto& b) {
+                return b.ledDisplay && b.material.emissive.b>5.f && b.material.emissive.r<1.f;
+            }),"Missing saturated neon finishes");
+            // Frame checks use the same material streaming and camera path
+            // as gameplay. Only the viewpoint, weather and light clock are fixed.
+            const drive::Itinerary route(layout_);
+            auto at=route.at(route.stadiumPass-160.f);
+            race_=std::make_unique<Race>(layout_,CarClass::FoundryGt,Tune{},at.position,at.heading);
+            race_->carLights=true;
+            auto& vehicle=race_->racers.front().vehicle;
+            vehicle.bodyStyle.paint=7u;
+            vehicle.bodyWetness=.95f;
+            vehicle.brake=1.f;
+            race_->setWeather({Weather::HeavyRain,120.,route.hourAt(at.metres),.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+            scene_.prepareDrivingVehicles(*race_,{});
+            scene_.warmCity(at.position,520.f);
+            scene_.cameraCut();
+            OrbitInput orbit{};
+            orbit.chaseYaw=route.stadiumYaw(at);
+            for (int i=0;i<32;++i) {
+                scene_.race(*race_,effects_,CameraView::Chase,1.f,0.f,orbit,nullptr,false,nullptr,{},true);
+                renderer_.preloadSceneResources();
+                if (i>=3 && !scene_.missingProfiledCityMeshes() && !renderer_.statistics().pendingVisibleTextures) break;
+            }
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,orbit);
+            renderer_.end();
+            renderer_.validateFrame();
+            renderer_.screenshot(out/"m40.ppm");
+            std::cout<<"Captured M40 stadium approach at "<<route.hourAt(at.metres)<<" h"<<std::endl;
+            shoot({-1986,41.1f,1722},{-2012,56,1827},58.f,21.5f,"stadium.ppm");
+            shoot({-1746,38,4231},{-1772,42,4196},52.f,21.f,"pit-lane.ppm");
+            shoot(airport::toWorld({1731,28,2618}),airport::toWorld({1697,30,2649}),47.f,16.3f,"airport.ppm");
+            shoot({3848,34,-3550},{3920,36,-3410},49.f,16.8f,"southhaven.ppm");
+            shoot({3894,3.43f,-3405},{3899,2.38f,-3399},41.f,20.15f,"paint.ppm",true);
+            const auto cityPin=route.stops[1].position;
+            shoot(cityPin+V3{-164,110,183},cityPin+V3{45,56,-31},51.f,16.65f,"skyline.ppm");
+            const auto shop=std::ranges::find_if(worldArt.signs,[](const auto& sign) {
+                return sign.type==CitySignType::Storefront && sign.width>=5.6f &&
+                    rf::flatDistance(sign.center,{})<530.f;
+            });
+            require(shop!=worldArt.signs.end(),"Missing downtown retail frontage");
+            const auto right=rf::cross(V3{0,1,0},shop->normal);
+            const auto base=shop->center;
+            shoot(base+shop->normal*12.f-right*10.f-V3{0,1.42f,0},base+right*2.7f,53.f,21.1f,"neon.ppm");
+            return;
+        }
         if (focus==CityCheck::Stadium) {
             shoot({-1850,162,1650},{-2012,61,1892},48.f,20.8f,"stadium.ppm");
             shoot({-1986,41.1f,1722},{-2012,56,1827},58.f,21.5f,"stadium-south.ppm");

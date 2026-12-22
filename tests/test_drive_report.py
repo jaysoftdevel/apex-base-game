@@ -195,6 +195,52 @@ class DriveReportTest(unittest.TestCase):
         self.assertEqual(matches[0]["spikes"], 2)
         self.assertTrue((first / "matched-sections.csv").exists())
 
+    def test_stadium_workbook(self):
+        target = self.directory / history.DEFAULT_NAME
+        self.metadata.update(recipe="glassport-5", mode="live", steps=9, expected_frames=9, timed_ms=240, stadium_m=19508, stadium_sim_s=1180.12)
+        names = ["Southhaven", "South motorway", "Hills", "East approach", "City centre",
+                 "M40 approach", "Stadium at night", "Airport approach", "Airport"]
+        for i, name in enumerate(names):
+            if i >= len(self.steps):
+                self.steps.append(dict(self.steps[-1], step=i, frame_id=i+1, metres=i))
+                self.frames.append(dict(self.frames[-1], frame_id=i+1))
+            self.steps[i]["scenario"] = self.frames[i]["scenario"] = name
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory, target)
+            bench.summarize(self.directory, target)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("19.51 km after 19:40", report)
+        with ZipFile(target) as book:
+            self.assertEqual(len(ET.fromstring(book.read(history.BOOK)).findall(".//{*}sheet")), 1)
+            tab = ET.fromstring(book.read(history.FIRST))
+            cells = {c.get("r"): history._text(c, []) for c in tab.iter(f"{{{history.MAIN}}}c")}
+            for start in (15, 27):
+                self.assertEqual(cells[f"B{start-2}"], "Route section")
+                self.assertEqual([cells[f"B{i}"] for i in range(start, start+9)], names)
+            self.assertEqual(cells["B52"], "Trace ID")
+            self.assertIn("M40 stadium 21:00 after 19m 40s", cells["C8"])
+            first = book.read(history.FIRST)
+        # A time-limited run appended to the full itinerary must restore the
+        # shorter section table without moving the first run's headers.
+        self.directory = self.directory / "short"
+        self.directory.mkdir()
+        self.metadata.update(route_complete=0, steps=4, expected_frames=4, timed_ms=80)
+        del self.metadata["stadium_sim_s"]
+        self.steps, self.frames = self.steps[:4], self.frames[:4]
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory, target)
+        self.assertNotIn("21:00", (self.directory / "report.md").read_text(encoding="utf-8"))
+        with ZipFile(target) as book:
+            self.assertEqual(first, book.read(history.FIRST))
+            tab = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            cells = {c.get("r"): c for c in tab.iter(f"{{{history.MAIN}}}c")}
+            for start in (14, 26):
+                self.assertEqual(history._text(cells[f"B{start}"], []), "Route section")
+                for spacer in (start-1, start+9):
+                    self.assertEqual(cells[f"C{spacer}"].get("s"), cells["C11"].get("s"))
+
     def test_workbook_history(self):
         target = self.directory / history.DEFAULT_NAME
         root = self.directory

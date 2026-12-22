@@ -8,6 +8,8 @@ struct OrbitInput {
     bool dragging{};
     float panX{}, panY{}, zoom{};
     bool panning{};
+    // Absolute chase offset for a guided pass. Independent of mouse deltas.
+    float chaseYaw{};
 };
 
 class CameraOrbit {

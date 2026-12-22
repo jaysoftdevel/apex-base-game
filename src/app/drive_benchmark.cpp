@@ -111,7 +111,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-4\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-5\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -119,12 +119,13 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         <<"\nvsync_disabled="<<unsynced<<"\naudio_device="<<audio_.available()<<"\nrequested_seconds="<<config.seconds
         <<"\npreset="<<presetName(preset)<<"\nrender_scale="<<settings.renderScale
         <<"\nmode="<<(live?"live":sampled?"sampled":"continuous")<<"\ncar="<<vehicleAssetStem(model)
-        <<"\nweather=heavy rain, saturated roads, 16:00 to 22:00\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / Glassport International Airport"
-        <<"\nroute_length_m="<<route.ends[2]<<"\noverlook_m="<<route.ends[0]<<"\ncentre_m="<<route.ends[1]
+        <<"\nweather=heavy rain, saturated roads, 16:00 to 22:00\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / M40 Stadium at night / Glassport International Airport"
+        <<"\nroute_length_m="<<route.ends.back()<<"\noverlook_m="<<route.ends[0]<<"\ncentre_m="<<route.ends[1]
+        <<"\nstadium_m="<<route.stadiumPass<<"\nstadium_hour="<<route.hourAt(route.stadiumPass)
         <<"\nphysics_hz="<<drivingHz<<"\nticks_per_step="<<(live?0:ticks)
         <<"\nwarmup="<<warmup<<"\n";
     metadata.flush();
-    std::cout<<"Driving "<<route.ends[2]<<" m with "<<vehicleAssetStem(model)<<", "<<presetName(preset)
+    std::cout<<"Driving "<<route.ends.back()<<" m with "<<vehicleAssetStem(model)<<", "<<presetName(preset)
              <<(live?", real-time frontend clock":sampled?", sampled test":", fixed-step test")<<"\n"
              <<"Reports in "<<jsd::path_utf8(trace.directory())<<std::endl;
     std::string error;
@@ -154,6 +155,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     ui_.setCompactDrivingHud(menu_.compactDrivingHud);
     ui_.setUnits(menu_.units);
     Navigation nav;
+    unsigned selectedLeg=0;
     // The next sample is created by the simulation worker. References into a
     // deque survive an append, even on runs longer than the gameplay trace ring.
     std::deque<Sample> samples;
@@ -190,14 +192,17 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         }
         row.pose=pilot->pose();
         const auto& pose=row.pose;
-        const float hour=16.f+6.f*pose.metres/route.ends.back();
+        const float hour=route.hourAt(pose.metres);
         actor.setWeather({Weather::HeavyRain,120.+elapsed,hour,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
         row.simStart=ms(began-launched);
         const auto beforeNav=Clock::now();
         const auto revision=nav.revision();
-        if (!i || samples[i-1].pose.leg!=pose.leg)
+        // Each stored pose is the result of the previous step. Compare the
+        // current leg with the active waypoint, even across a skipped draw.
+        if (!i || selectedLeg!=pose.leg) {
             nav.select(cityLayout(),pose.position,route.stops[pose.leg]);
-        else nav.update(cityLayout(),pose.position);
+            selectedLeg=pose.leg;
+        } else nav.update(cityLayout(),pose.position);
         const auto afterNav=Clock::now();
         row.rerouted=nav.revision()!=revision;
         row.guideTime=ms(beforeNav-began);
@@ -242,7 +247,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         benchmarkEffects_.update(actor,actor.takeImpacts(),dt,roadside);
     };
     const auto draw=[&] {
-        const auto camera=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,dt,{},nullptr,false,&nav);
+        OrbitInput view{};
+        view.chaseYaw=route.stadiumYaw(samples.back().pose);
+        const auto camera=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,dt,view,nullptr,false,&nav);
         const auto beforeHud=Clock::now();
         const auto& car=actor.racers.front().vehicle;
         audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,false,false,dt);
@@ -422,8 +429,14 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
          "sim_start_ms,guide_ms,navigation_ms,route_changed,world_ticks_ms,audio_impacts_tires_ms,submit_start_ms,"
          "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
          "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts\n";
+    // Include skipped draws in the clock. In a short run that stops before
+    // the M40 marker no crossing is reported.
+    std::uint64_t driveTicks=0;
     for (std::size_t i=0;i<samples.size();++i) {
         const auto& s=samples[i];
+        driveTicks+=s.physicsTicks;
+        if (i && samples[i-1].pose.metres<route.stadiumPass && s.pose.metres>=route.stadiumPass)
+            metadata<<"stadium_sim_s="<<double(driveTicks)/drivingHz<<"\nstadium_step="<<i<<'\n';
         const auto& p=s.pose;
         csv<<i<<','<<p.sector<<','<<p.metres<<','<<p.position.x<<','<<p.position.y<<','<<p.position.z
            <<','<<3.6f*p.speed<<','<<s.hour<<','<<s.traffic<<','

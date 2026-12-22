@@ -6558,9 +6558,15 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     }
     const auto full=route.schedule(false),sample=route.schedule(true);
     require(std::ranges::all_of(full,[](auto k){return k==Kind::Timed;}),"Missing frame in continuous drive");
-    require(std::count(sample.begin(),sample.end(),Kind::Timed)==14*18 && sample.back()==Kind::Timed,
+    require(std::count(sample.begin(),sample.end(),Kind::Timed)==18*18 && sample.back()==Kind::Timed,
             "Sampled route is missing a window or the airport");
     bool ridge=false,core=false;
+    unsigned stadiumFrames=0;
+    float lastHour=16.f;
+    const auto& stop=route.stops[2];
+    require(stop.motorway && stop.motorway->section==0u && stop.motorway->side<0.f &&
+            route.hourAt(route.stadiumPass)==21.f && route.hourAt(route.ends.back())==22.f,
+            "Stadium pass must stay on the M40 through lane at night");
     float last=-1.f;
     unsigned windows=0;
     for (std::size_t i=0;i<route.frames.size();++i) {
@@ -6568,7 +6574,18 @@ void checkBenchmarkDrive(const OpenWorld& world) {
         require(p.metres>last && p.metres-last<2.6f && std::abs(rf::length(p.heading)-1.f)<.001f,
                 "Drive has discontinuous stationing or heading");
         last=p.metres;
+        const float hour=route.hourAt(p.metres);
+        require(hour>=lastHour && hour-lastHour<.002f && p.leg==route.legAt(p.metres),
+                "Route clock jumped or the guide selected a different leg");
+        lastHour=hour;
         if (sample[i]!=Kind::Timed) continue;
+        if (p.sector=="Stadium at night") {
+            const auto road=cityLayout().highway().contact(p.position,.4f);
+            require(core && road && road->section==0u && hour>20.75f && hour<21.1f &&
+                    rf::flatDistance(stadium::origin,p.position)<740.f,
+                    "Timed stadium window missed the M40 or the night lighting");
+            ++stadiumFrames;
+        }
         if (!i || sample[i-1]!=Kind::Timed) {
             require(i>=4 && std::all_of(sample.begin()+i-4,sample.begin()+i,
                     [](auto k){return k==Kind::Lead;}),"Sample timing includes a gap");
@@ -6577,9 +6594,9 @@ void checkBenchmarkDrive(const OpenWorld& world) {
         ridge|=p.position.y>85.f && p.position.x<-2500.f && p.position.z<-2350.f;
         core|=ridge && rf::flatDistance(p.position,{})<80.f;
     }
-    require(windows==14 && core && route.frames.front().sector=="Southhaven" &&
+    require(windows==18 && stadiumFrames==72 && core && route.frames.front().sector=="Southhaven" &&
             rf::flatDistance(route.frames.back().position,cityLayout().roadPosition(cityLayout().airportArrival()))<6.f,
-            "Expected the docks, ridge, downtown and airport in that order");
+            "Expected docks, ridge, downtown, M40 stadium and airport in that order");
 }
 
 void southhavenAccess() {

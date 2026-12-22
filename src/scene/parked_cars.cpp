@@ -14,7 +14,9 @@ void Scene::drawParkedCars(const ParkedTraffic& parking,const scene_detail::View
         VehicleLook look{car.paint};
         look.headlampGain=0.f;
         look.wetness=car.sheltered?0.f:wetness;
-        look.dirt=.13f;
+        // Stable finish variation even when the visibility list is re-sorted.
+        const float grime=float((index*2654435761u)>>24u)/255.f;
+        look.dirt=car.sheltered?.038f+.07f*grime:.095f+.26f*grime;
         const float distance=rf::distance(view.origin,bounds.center);
         const auto id=(1ull<<50)+std::uint64_t(index)*256u;
         vehicleArt(car.model).draw(car.pose(),look,{},distance,id,false,options_.geometry);

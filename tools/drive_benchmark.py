@@ -66,7 +66,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4"}:
+    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5"}:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -239,7 +239,7 @@ def dashboard(folder, run, steps, frames, sections, overall, findings):
             "preparation_workers","worker_command_lists","indirect_commands",
             "gpu_geometry_ms","gpu_post_ms","gpu_transparency_ms","gl_timer_gap_ms",
             "traffic_update_ms","physics_solve_ms","light_cluster_references","local_lights",
-            "gl_light_grid_cpu_ms","gl_instance_stream_cpu_ms","brake","steer","throttle")]])
+            "gl_light_grid_cpu_ms","gl_instance_stream_cpu_ms","brake","steer","throttle","hour")]])
     coords = [[round(float(s["x"])), round(float(s["z"]))] for s in steps[::12]+[steps[-1]]]
     data = {"meta":run, "findings":findings, "points":compact, "route":coords, "sections":sections, "total":overall}
     encoded = json.dumps(data, ensure_ascii=True, separators=(",",":"), allow_nan=False).replace("<", "\\u003c")
@@ -275,6 +275,10 @@ def summarize(folder, workbook=None):
              "Adaptive scaling and frame interpolation are off. " +
              ("**The driver declined the VSync setting. Refresh rate may limit this run.**"
               if run.get("vsync_disabled") == "0" else "VSync is off.")]
+    if "stadium_sim_s" in run:
+        seconds = round(float(run["stadium_sim_s"]))
+        lines.append(f"The car passed Glassport Stadium on the M40 at {float(run['stadium_m']) / 1000:.2f} km "
+                     f"after {seconds//60}:{seconds%60:02d} of simulated driving. The in-game clock read 21:00.")
     if "worker_threads" in run:
         lines.append(f"The process has access to {run['logical_cpus']} logical CPUs. "
                      f"The renderer has {run['worker_threads']} worker threads. "
@@ -291,8 +295,10 @@ def summarize(folder, workbook=None):
         lines.append("**Software rendering** uses the CPU for graphics. Driver timestamps describe software work. "
                      "Hardware GPU load, graphics memory and desktop GPU frame rates cannot be inferred.")
     if sampled:
+        windows = sum(step["kind"] == "timed" and (not i or steps[i-1]["kind"] != "timed")
+                      for i, step in enumerate(steps))
         lines.append(f"**Sampled run.** All {len(steps):,} simulation steps ran. {n} consecutive frame intervals "
-                     f"across 14 windows were timed. {sum(s['kind']=='lead' for s in steps)} other draws fed streaming or settled the camera. "
+                     f"across {windows} windows were timed. {sum(s['kind']=='lead' for s in steps)} other draws fed streaming or settled the camera. "
                      "Gaps are excluded from FPS. Streaming history differs from continuous playback.")
     lines.append(table(["Time", "Seconds"], [
         ["Startup through scene preparation", fmt(float(run["load_ms"])/1000)],
@@ -492,7 +498,7 @@ def summarize(folder, workbook=None):
 
 
 def select_preset():
-    print("Southhaven > Glassport Hills > City Centre > Airport")
+    print("Southhaven > Glassport Hills > City Centre > M40 Stadium (21:00) > Airport")
     print("1  Minimal     2  Performance     3  High     4  Max")
     while True:
         reply = input("Graphics preset [1]  ").strip().lower() or "1"
@@ -511,7 +517,7 @@ def main():
     playback = parser.add_mutually_exclusive_group()
     playback.add_argument("--seconds", type=int, help="Short live check in wall seconds after warmup. Default runs to the airport.")
     playback.add_argument("--fixed-step", action="store_true", help="Advance exactly eight physics ticks per draw.")
-    playback.add_argument("--sampled", action="store_true", help="Fixed-step diagnostic with 14 timed windows.")
+    playback.add_argument("--sampled", action="store_true", help="Fixed-step diagnostic with 18 timed windows, including four at the stadium.")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--fullscreen", action="store_true", help="Use the desktop fullscreen game window (default).")
     display.add_argument("--windowed", action="store_true", help="Use a visible window at 1280x720 or --size.")

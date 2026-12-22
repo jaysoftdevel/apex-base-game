@@ -1,5 +1,6 @@
 """Populate the shipped Excel layout after presentation and timing have stopped."""
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime
 import hashlib
 import json
@@ -59,22 +60,27 @@ def values(run, total, sections, stages, clock, trace):
     device = "Software" if run["software"] == "1" else "Hardware"
     cells["C7"] = f"{run['adapter']}   /   {run['backend']}   /   {device}"
     cells["C8"] = f"{coverage}   /   {run.get('car', 'Foundry GT')}   /   {run['weather']}"
+    if "stadium_sim_s" in run:
+        seconds = round(number("stadium_sim_s"))
+        cells["C8"] += f"   /   M40 stadium 21:00 after {seconds // 60}m {seconds % 60:02d}s"
     cells["C9"] = (f"{clock}   /   Apex {run['game']}   /   JSD {run.get('engine', 'n.a.')}   /   "
                    f"{run['recipe']}   /   {run['physics_hz']} Hz physics")
     cells["C10"] = (f"{mode}   /   {surface}   /   Output {run['output_width']} × {run['output_height']}"
                     f"   /   Render {run['width']} × {run['height']}")
-    if len(sections) > 7:
-        raise ValueError("This route exceeds the seven sections supported by the benchmark layout.")
+    if len(sections) > 9:
+        raise ValueError("This route exceeds the nine sections supported by the benchmark layout.")
+    wide = len(sections) > 7
+    first = 14 if wide else 15
     for i, data in enumerate([total, *sections]):
         label = "All timed frames" if not i else data["section"]
-        row(15+i, label, *(data[k] for k in ("frames", "avg_fps", "low_1pct_fps", "median_ms",
+        row(first+i, label, *(data[k] for k in ("frames", "avg_fps", "low_1pct_fps", "median_ms",
                                              "p95_ms", "p99_ms", "worst_ms", "missed_30")))
-        row(27+i, label, data["cpu_cores"], data["main_cpu_ms"], data["gpu_ms"],
+        row(first+12+i, label, data["cpu_cores"], data["main_cpu_ms"], data["gpu_ms"],
             percentage(data["system_cpu_pct"]), percentage(data["gpu_busy_pct"]),
             data["peak_rss_mib"], data["adapter_vram_mib"], data["spikes"])
-    for i in range(len(sections)+1, 8):
+    for i in range(len(sections)+1, 10 if wide else 8):
         for col in "BCDEFGHIJ":
-            cells[f"{col}{15+i}"] = cells[f"{col}{27+i}"] = ""
+            cells[f"{col}{first+i}"] = cells[f"{col}{first+12+i}"] = ""
     ticks = number("physics_ticks")
     if ticks is None:
         ticks = number("steps") * number("ticks_per_step")
@@ -109,16 +115,44 @@ def _text(cell, strings):
     return strings[int(v)] if cell.get("t") == "s" else v
 
 
-def _sheet(template, data, original):
+def _sheet(template, data, original, prior_strings):
     """Populate only designated cells. Use inline strings, including for formula-like adapter names."""
     root = ET.fromstring(template.read(FIRST))
+    # Reuse the two spacer rows around each table for M40 and the stadium.
+    # Preserve the trace ID location, existing Excel styles and historical tabs.
+    wide = "B14" in data
+    prior_wide = _text(original.get("B13"), prior_strings) == "Route section"
+    table = root.find(f"{{{MAIN}}}sheetData")
+    rows = {int(r.get("r")): r for r in table}
+    sources = {}
+    for header in (14, 26):
+        if wide:
+            for i in range(-1, 10):
+                target = rows[header+i]
+                source = rows[header+min(i+1, 8)]
+                if source is not target:
+                    target.set("ht", source.get("ht", "14"))
+                    target[:] = deepcopy(list(source))
+                    for cell in target:
+                        cell.set("r", re.sub(r"\d+$", str(header+i), cell.get("r")))
+        if prior_wide != wide:
+            for row in range(header-1, header+10):
+                if wide:
+                    sources[row] = min(row+1, header+8)
+                elif header <= row <= header+8:
+                    sources[row] = row-1
+                else:
+                    # An earlier full run used both spacer rows. A later
+                    # short drive needs the plain spacer style again.
+                    sources[row] = 11
     cells = {c.attrib["r"]: c for c in root.iter(f"{{{MAIN}}}c")}
     strings = _shared(template)
     for address, cell in cells.items():
         # Excel may renumber formats on save. Reuse the matching format
         # from a previous run without copying any edits to its contents.
-        if address in original:
-            cell.set("s", original[address].get("s", "0"))
+        prior = re.sub(r"\d+$", lambda m: str(sources.get(int(m[0]), m[0])), address)
+        if prior in original:
+            cell.set("s", original[prior].get("s", "0"))
         if address not in data and cell.get("t") not in {"s", "str"}:
             continue
         value = data[address] if address in data else _text(cell, strings)
@@ -195,7 +229,7 @@ def _append(target, item):
                    ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
         else:
             sheets[0].setAttribute("name", name)
-        sheet = _sheet(template, {**item["cells"], "B3": name}, original)
+        sheet = _sheet(template, {**item["cells"], "B3": name}, original, shared if exists else [])
         # Never truncate the previous history. Close both handles before
         # replacing the file, as required on Windows.
         with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".xlsx", delete=False) as f:
