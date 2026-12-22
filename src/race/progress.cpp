@@ -1,4 +1,5 @@
 #include "race.hpp"
+#include "northstar.hpp"
 #include "legacy_vehicle_limits.hpp"
 
 #include <jsd/project.hpp>
@@ -52,6 +53,15 @@ void Progress::update(const Track& track,V3 position,float elapsed,unsigned tota
     relocate(track,position);
     if (done())
         return;
+    // Northstar's working lane crosses the very same timing planes as the
+    // main straight. Accept only the surveyed strip and retain gate order,
+    // direction, height and anti-teleport checks on both routes.
+    const auto onPit=[&](V3 p) {
+        return northstarRace(track.venue()) && p.z>northstar::origin.z+214.f &&
+            std::abs(p.x-northstar::origin.x)<231.f &&
+            std::abs(p.y-northstar::origin.y)<4.f &&
+            northstar::edge(p,northstar::Route::Pit)<=.12f;
+    };
     const float next=track.gateDistance(passed);
     const auto gate=track.at(next);
     V3 forward=gate.tangent;
@@ -62,7 +72,8 @@ void Progress::update(const Track& track,V3 position,float elapsed,unsigned tota
         const float fraction=-a/(b-a);
         const V3 crossing=rf::mix(from,position,fraction);
         const float lateral=rf::dot(crossing-gate.position,gate.side);
-        if (std::abs(lateral)<=track.gateHalfWidth(passed)+.12f && std::abs(crossing.y-gate.position.y)<4.f) {
+        if ((std::abs(lateral)<=track.gateHalfWidth(passed)+.12f || onPit(crossing)) &&
+            std::abs(crossing.y-gate.position.y)<4.f) {
             if (passed%track.gateCount()==0) {
                 const float crossedAt=std::max(0.f,elapsed-tickSeconds*(1.f-fraction));
                 if (passed>0) {
@@ -77,7 +88,7 @@ void Progress::update(const Track& track,V3 position,float elapsed,unsigned tota
             ++passed;
         }
     }
-    if (projection.distance<track.edgeOffset()+.40f) {
+    if (projection.distance<track.edgeOffset()+.40f || onPit(position)) {
         const float checkpoint=track.gateDistance(passed);
         const float previousGate=passed>0?track.gateDistance(passed-1):-35.f;
         const float span=checkpoint-previousGate;

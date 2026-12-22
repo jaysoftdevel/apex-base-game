@@ -1,10 +1,41 @@
 #include "hud_detail.hpp"
+#include "loading_cinema.hpp"
 
 #include <array>
 #include <cmath>
 
 namespace relay {
 using namespace hud_detail;
+
+void Interface::loadingStrip(const LoadingCar& car,std::string_view phase,float completion,
+                             float seconds,bool cancelable) {
+    const auto& spec=carSpec(car.model);
+    const auto power=std::to_string(int(std::lround(tunedPowerKw(spec,car.setup))))+" kW";
+    const auto value=rf::clamp(completion);
+    const auto percent=std::to_string(value>=1.f?100:int(value*100.f))+"%";
+    constexpr Color matte{.011f,.021f,.029f,.96f};
+    renderer_.rect(0,0,1280,48,matte);
+    renderer_.rect(0,632,1280,88,matte);
+    for (int i=0;i<3;++i) {
+        const float x=42.f+float(i)*7.f;
+        renderer_.line(x,32,x+7.f,15,lime,4.f);
+    }
+    label("APEX RELAY",77,9,23,white,Display);
+    right(cancelable?"ESC  /  B    CANCEL":"GLASSPORT",1237,15,13,muted,Mono);
+    const float nameSize=std::min(32.f,32.f*580.f/std::max(1.f,measure(spec.name,32.f,Display)));
+    label(spec.name,42,642,nameSize,white,Display);
+    label(upper(spec.drivetrain)+"    /    "+power,44,682,14,lime,Mono);
+    right(upper(phase),1151,652,14,white,Mono);
+    right(percent,1237,646,22,lime,Mono);
+    constexpr float x=715.f,width=521.f;
+    renderer_.rect(x,685,width,3,{.14f,.19f,.21f,1.f});
+    if (value>0.f) renderer_.rect(x,685,width*value,3,lime);
+    if (value<1.f) {
+        const float head=width*value;
+        const float pulse=.55f+.40f*std::sin(seconds*rf::pi*2.f);
+        renderer_.rect(x+head-1.f,682,3,9,{.95f,1.f,.92f,pulse});
+    }
+}
 
 void Interface::hubBackdrop() {
     if (!titleShade_.value) {

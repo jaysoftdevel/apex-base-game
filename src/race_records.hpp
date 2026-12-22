@@ -42,6 +42,7 @@ struct RecordedRun {
 class RaceRecords {
 public:
     const EventLeaderboard* find(RaceEventKey) const;
+    unsigned courseBest(Venue,unsigned laps) const;
     RecordedRun record(RaceEventKey,TimeRecord);
     void save(const std::filesystem::path&) const;
     static RaceRecords load(const std::filesystem::path&);

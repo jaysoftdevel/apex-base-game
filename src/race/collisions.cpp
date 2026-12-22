@@ -147,7 +147,7 @@ void Race::fragment(const Vehicle& vehicle,const Impact& impact,CrashPart panel)
     debris_.push_back({body,vehicle.model,panel,vehicle.bodyStyle,vehicle.setup.aeroTier,vehicle.color,pivot,
         vehicle.damage.scars,wheel?uint8_t{}:vehicle.damage.scarCount,extents,meshRotation,0.f});
 }
-void Race::collisions(float dt) {
+void Race::collisions(float dt,DriveTimes* timing) {
     struct Participant {
         Vehicle* vehicle{};
         Racer* racer{};
@@ -192,6 +192,11 @@ void Race::collisions(float dt) {
         return found==roadsideSignBodies_.end()?nullptr:&roadsideSigns_[found->second];
     };
     for (const auto& event:world_.contacts()) {
+        if (timing && event.began && !event.sensor) {
+            const auto driver=racers.front().vehicle.body;
+            if ((event.a==driver && traffic_.find(event.b)) ||
+                (event.b==driver && traffic_.find(event.a))) ++timing->npcContactStarts;
+        }
         const float closing=event.closingSpeedMps;
         if (!event.began || event.sensor || closing<.45f || event.estimatedNormalImpulseNs<=0.f) continue;
         const auto a=actor(event.a),b=actor(event.b);

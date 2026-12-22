@@ -1,6 +1,7 @@
 #pragma once
 
 #include "airport/air_traffic.hpp"
+#include "benchmark_telemetry.hpp"
 #include "race.hpp"
 #include "career_workshops.hpp"
 
@@ -8,12 +9,19 @@
 #include "race_records.hpp"
 #include "units.hpp"
 #include "hud/map_district.hpp"
+#include "hud/vehicle_diagram.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <map>
 
 namespace relay {
 struct BenchmarkReadout;
+struct DriveReadout {
+    std::string_view preset,sector;
+    float progress{};
+    double wallSeconds{};
+    BenchmarkUsage usage;
+};
 enum class CareerCharacter : unsigned char;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics, GraphicsTest,
     Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
@@ -89,28 +97,42 @@ struct TuningDisplay {
 };
 struct MapChoice {
     std::optional<Waypoint> waypoint;
-    std::optional<Venue> fastTravel;
+    std::optional<Waypoint> fastTravel;
     bool clear{};
 };
 struct MapView {
     static constexpr unsigned categoryCount=4,areaCount=3;
-    static constexpr float left=48.f,top=124.f,width=768.f,height=522.f;
-    static bool contains(float x,float y,float inset=0.f) {
+    // Only the upper canvas handles gestures. The bottom rail belongs to the scale and legend.
+    static constexpr float left=48.f,top=124.f,width=768.f,frameHeight=522.f,height=470.f;
+    static constexpr float minZoom=1.f,maxZoom=20.f;
+    static constexpr bool contains(float x,float y,float inset=0.f) {
         return x>=left+inset && x<left+width-inset && y>=top+inset && y<top+height-inset;
     }
+    static float steppedZoom(float current,int steps) {
+        const auto factor=std::pow(1.27f,float(std::clamp(steps,-20,20)));
+        return std::clamp(current*factor,minZoom,maxZoom);
+    }
+    static int scaleBar(float scale,bool imperial) {
+        constexpr std::array metres{1000,500,200,100,50,20,10};
+        constexpr std::array feet{3000,1500,750,300,150,75,30};
+        const auto& lengths=imperial?feet:metres;
+        for (auto length:lengths) if (length*scale*(imperial?.3048f:1.f)<=55.f) return length;
+        return lengths.back();
+    }
     V3 center{};
-    float zoom=1.f;
+    float zoom=minZoom;
     int listOffset{};
     unsigned category{},area{};
     std::optional<V3> distanceOrigin;
     std::vector<float> distances;
-    bool ready{};
+    bool ready{},previewDestination{};
 };
 
 class Interface {
 public:
     Interface(gfx::Renderer&,const std::filesystem::path& assets);
     ~Interface();
+    void loadingStrip(const LoadingCar&,std::string_view phase,float completion,float seconds,bool cancelable);
     Choice menu(Screen,const MenuState&,const Championship&,const Race*,const UiInput&,int& focus,
         const EventLeaderboard* records=nullptr,const RecordedRun* result=nullptr,std::string_view recordsStatus={},
         const BodyStyle& look={},const GarageSite* site=nullptr);
@@ -138,19 +160,22 @@ public:
         unsigned level,const WorkshopAccess& access={});
     Choice careerEvent(const Career&,const Track&,RaceRules,std::string_view status,const UiInput&,int& focus);
     void fps(double framesPerSecond,bool racing);
-    void screenshotToast(float opacity);
+    void screenshotToast(float opacity,bool driving=false);
     void radioToast(std::string_view station,std::string_view track,float opacity,bool driving=false);
     void radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,const WeatherFrame&);
     void setUnits(UnitSystem units) { units_=units; }
     void setCompactDrivingHud(bool value) { compactDrivingHud_=value; }
     MapChoice worldMap(const OpenWorld&,V3 position,V3 heading,std::optional<Venue> activeRoute,const Navigation*,
                       const UiInput&,int& focus,MapView&,const WorldArt&,unsigned carClass,const Career* career=nullptr,
-                      std::span<const airport::Aircraft> flights={},double metroClock=0.);
-    void driving(const Race&,const OpenWorld&,CameraView,bool frontView,bool tournament,unsigned round,CareerCarRating,std::string_view message={},
+                      std::span<const airport::Aircraft> flights={},double metroClock=0.,const RaceRecords* records=nullptr,DriverSkill mapSkill=DriverSkill::Skilled);
+    std::optional<Waypoint> minimapPin(const Race&,float x,float y) const;
+    void minimapPointer(const Race&,const UiInput&,float dt);
+    void driving(const Race&,const OpenWorld&,const VehicleFitment&,CameraView,bool frontView,bool tournament,unsigned round,CareerCarRating,std::string_view message={},
                  const Navigation* navigation=nullptr,std::span<const MapBuilding> buildings={},const Career* career=nullptr,
-                 float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f);
+                 float dt=1.f/60.f,const EventLeaderboard* records=nullptr,float interpolation=1.f,const DriveReadout* drive=nullptr);
 private:
-    void freeRoamStatus(const Career*,CareerCarRating,float integrity);
+    void drivingCondition(const Vehicle&,const VehicleFitment&);
+    void drivingStatus(const Career*,CareerCarRating,float integrity);
     enum Face { Regular, Display, Mono };
     struct Glyph {
         int width{},height{},x{},y{};
@@ -216,11 +241,16 @@ private:
     mutable std::array<TextFace,3> textFaces_;
     int atlasWidth_{},atlasHeight_{};
     gfx::TextureId titleShade_{};
+    gfx::TextureId diagramAtlas_{};
+    hud_detail::VehicleDiagram diagram_;
     std::array<gfx::TextureId,2> careerPortraitAtlases_{};
     gfx::TextureId careerRosterPhoto_{};
     bool careerPortraitsPrepared_{};
     UnitSystem units_=UnitSystem::Metric;
     bool compactDrivingHud_{};
+    struct MinimapPin { V3 badge; Waypoint place; };
+    std::vector<MinimapPin> minimapPins_;
+    float pointerTime_{};
     float minimapRange_{};
     const Race* minimapRace_{};
     hud_detail::MinimapDistrict minimapDistrict_;
@@ -228,5 +258,9 @@ private:
     std::vector<std::size_t> minimapBuildings_;
     V3 minimapBuildingCenter_{};
     float minimapBuildingRange_{};
+    std::vector<const CityStreet*> minimapRoads_;
+    std::vector<unsigned> minimapJunctions_;
+    V3 minimapRoadCenter_{};
+    float minimapRoadRange_{};
 };
 }

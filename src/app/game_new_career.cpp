@@ -39,9 +39,7 @@ void Game::startNewCareer() {
     pendingCareerCharacter_.reset();
     Career starter(character);
     const auto launch=newCareerSpawn();
-    auto next=prepareOpenWorldRace(starter.active(),starter.car().tune,launch);
-    next->keepPlayerCondition();
-    starter.car().install(next->racers.front().vehicle);
+    auto next=prepareOpenWorldRace(starter.active(),starter.car().tune,launch,&starter.car());
     WorldWeather firstMorning(std::random_device{}(),6.+34./60.);
     prepareDrivingView(*next,firstMorning.sample(),lightsOn_,character);
 

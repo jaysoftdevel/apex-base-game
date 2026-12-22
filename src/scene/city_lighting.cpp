@@ -3,6 +3,7 @@
 #include "city_environment.hpp"
 #include "view_bounds.hpp"
 #include "street_lighting.hpp"
+#include "driving_optics.hpp"
 
 namespace relay {
 
@@ -209,9 +210,8 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     environment.speedEffects=speedEffects;
     const float speedExposure=rf::mix(.16f,1.21f,smooth(5.f,60.f,roadSpeed));
     const float cameraExposure=rf::mix(1.f,.24f,smooth(0.f,.85f,inspect));
-    const float boostExposure=1.f-.35f*rf::clamp(speedEffects.radialBlur);
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
-        speedExposure*cameraExposure*boostExposure*(1.f+.64f*speedEffects.travel):0.f;
+        speedExposure*cameraExposure*drivingShutterGain(speedEffects.travel,speedEffects.radialBlur):0.f;
     renderer_.begin(camera,environment);
     primeCityView(view);
     drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);

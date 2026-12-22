@@ -236,6 +236,12 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         if (m.graphics==lastStock) m.graphics=updated;
         if (current==GraphicsPreset::Minimal) {
             auto original=updated;
+            original.renderer.anisotropy=2;
+            original.materialDetail=original.terrainDetail=0;
+            if (m.graphics==original) m.graphics=updated;
+            auto shortRange=original;
+            shortRange.renderer.viewDistance*=.5f;
+            if (m.graphics==shortRange) m.graphics=updated;
             original.renderer.renderScale=.50f;
             original.renderer.upscaler=rf::gfx::Upscaler::Off;
             original.renderer.anisotropy=1;

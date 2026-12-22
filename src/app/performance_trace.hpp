@@ -9,7 +9,13 @@
 namespace rf { class Platform; }
 namespace rf::gfx { struct Statistics; }
 
+namespace relay { struct BenchmarkUsage; }
 namespace relay::app {
+
+// Sum of CPU time on all process threads, independent of host core count.
+std::optional<double> processMilliseconds() noexcept;
+// CPU charged to this thread only. Reads must bracket work on the same thread.
+std::optional<double> currentThreadMilliseconds() noexcept;
 
 struct FramePhases {
     double frameMs{},simulationMs{},renderMs{},presentMs{},cityMs{},sceneMs{};
@@ -34,13 +40,14 @@ private:
 
 class PerformanceTrace {
 public:
-    PerformanceTrace(const rf::Platform&,const std::filesystem::path& output);
+    PerformanceTrace(const rf::Platform&,const std::filesystem::path& output,bool fullDrive=false);
     ~PerformanceTrace();
     void observeInterval(double seconds) noexcept;
     void record(const FramePhases&,const rf::gfx::Statistics&,float speedMetresPerSecond,bool vsync,
         std::string_view scenario={});
     void collectGpu(const rf::gfx::Statistics&);
     void finish();
+    BenchmarkUsage lastUsage() const;
     const std::filesystem::path& directory() const;
 private:
     struct State;

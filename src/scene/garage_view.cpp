@@ -1,4 +1,6 @@
 #include "scene.hpp"
+#include "app/startup_film.hpp"
+#include "vehicle_contacts.hpp"
 #include "draw_helpers.hpp"
 #include "view_bounds.hpp"
 #include "scenery/workshop_interiors.hpp"
@@ -8,6 +10,50 @@ namespace relay {
 using namespace scene_detail;
 
 namespace {
+// Practical lighting around the existing gallery. Keep the centre clear for
+// the moving camera. Reuse a resident bevel mesh and one light per wall.
+void galleryLighting(gfx::Renderer& renderer,gfx::MeshId block,const gfx::Camera& lens) {
+    constexpr Color daylight{.62f,.84f,1.f,1.f},gold{1.f,.64f,.35f,1.f},lime{.76f,1.f,.12f,1.f};
+    for (unsigned index=0;index<4;++index) {
+        const auto angle=float(index)*rf::pi*.5f;
+        const auto normal=rf::rotate({0,0,1},angle);
+        const auto centre=normal*(-12.19f);
+        const auto frame=objectBasis(centre,angle);
+        const auto color=index==0 || index==3?daylight:gold;
+        gfx::Light wash{centre+V3{0.f,2.1f,0.f}+normal*1.07f,5.75f,color,5.2f};
+        wash.sourceSpan=rf::rotate({2.95f,0,0},angle);
+        wash.sourceCrossSpan={0,.36f,0};
+        wash.stableDirectLighting=true;
+        renderer.light(wash);
+        // Off-camera strips still light the set, but need no geometry submission.
+        if (rf::dot(lens.direction,centre-lens.position)<-6.f) continue;
+        std::uint64_t id=(1ull<<44)+64u*index;
+        const auto trim=[&](V3 p,V3 size,Color tint,float emission,float tilt=0.f,bool matte=false) {
+            gfx::Material mat{tint};
+            mat.castShadow=mat.castLocalShadow=false;
+            mat.roughness=matte?.91f:.34f;
+            mat.metallic=emission==0.f && !matte?.72f:0.f;
+            mat.emissive=colored(tint,emission);
+            const rf::Quat q{0,0,std::sin(tilt*.5f),std::cos(tilt*.5f)};
+            submit(renderer,block,mat,frame*rf::compose(p,q,size),id++,false);
+        };
+        constexpr Color gunmetal{.14f,.18f,.22f,1.f};
+        trim({0,.165f,0},{16.2f,.34f,.23f},gunmetal,0.f);
+        trim({0,.328f,.126f},{16.1f,.024f,.025f},color,.88f);
+        for (const float side:{-1.f,1.f}) {
+            trim({side*6.9f,3.04f,0},{.40f,5.97f,.29f},gunmetal,0.f);
+            trim({side*6.9f,2.70f,.16f},{.071f,4.67f,.052f},color,1.65f);
+            trim({side*4.29f,3.74f,.067f},{4.70f,.042f,.045f},color,1.27f);
+        }
+        if (index%2u==0u) {
+            // Three inset slashes repeat the loading strip's identity.
+            trim({0,2.64f,.04f},{3.74f,2.48f,.17f},{.021f,.034f,.046f,1.f},0.f,0.f,true);
+            for (float x:{-.53f,0.f,.53f})
+                trim({x,2.64f,.156f},{.216f,1.55f,.08f},lime,.94f,-.35f);
+        }
+    }
+}
+
 float keepWorkshopCameraClear(V3& eye,V3& target,const WorkshopCameraBounds& room,
                              WorkshopRoom role,const GarageSite* site) {
     target.y=std::clamp(target.y,room.minimum.y+.08f,room.maximum.y-.10f);
@@ -65,24 +111,54 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
 }
 
 void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Environment environment,V3 pivot,
-                              CarClass model,const VehicleLook& look,float rideOffset) {
-    environment.contactShadows=false;
+                              CarClass model,const VehicleLook& look,float rideOffset,bool cinema) {
+    const unsigned detail=cinema?3u:options_.geometry;
+    environment.contactShadows=cinema && options_.geometry>0;
     auto& art=vehicleArt(model);
     const float distance=rf::distance(camera.position,pivot);
     const VehicleStructureView vehicleStructures(camera,aspect_);
     renderer_.begin(camera,environment);
-    if (garagePreviewModel_!=model || garagePreviewRoom_!=&room || garagePreviewDetail_!=options_.geometry) {
+    if (garagePreviewModel_!=model || garagePreviewRoom_!=&room || garagePreviewDetail_!=detail) {
         // This preload drains the staged body mesh requests synchronously.
         // Present the selected car and room together on the first frame.
-        art.preloadParked(distance,options_.geometry);
+        art.preloadParked(distance,detail);
         renderer_.resetHistory(false);
         garagePreviewModel_=model;
         garagePreviewRoom_=&room;
-        garagePreviewDetail_=options_.geometry;
+        garagePreviewDetail_=detail;
     }
-    drawWorld(room,camera,ViewBounds(camera,aspect_),environment.atmosphere.time,pivot);
+    drawWorld(room,camera,ViewBounds(camera,aspect_),environment.atmosphere.time,pivot,nullptr,cinema?.13f:1.f);
     if (!sceneSprites_.empty()) renderer_.particles(sceneSprites_);
-    art.park(distance,look,rideOffset,options_.geometry,&vehicleStructures);
+    if (cinema) {
+        const auto& spec=carSpec(model);
+        if (&room==showcase_.get()) galleryLighting(renderer_,markerMesh_,camera);
+        const auto pose=rf::compose({0,spec.ride+rideOffset,spec.massCenter()});
+        std::array<Wheel,4> tires{};
+        for (unsigned j=0;j<tires.size();++j) {
+            auto& wheel=tires[j];
+            wheel.grounded=true;
+            wheel.normal={0,1,0};
+            wheel.contactBlend=1.f;
+            wheel.springLength=spec.ride+rideOffset+wheelMountHeight-spec.radius(j<2);
+            wheel.contact=rf::transformPoint(pose,spec.wheelMount(j));
+            wheel.contact.y=0.f;
+        }
+        vehicleContacts(spec,pose,tires,*look.damage,tyreShade_,1ull<<42,1.f,.88f,
+            [&](const gfx::Draw& draw){renderer_.submit(draw);},1.f,.008f);
+
+        // Long, diffused emitters carve out the sill and the opposite roof line.
+        // Lighting is anchored to the room so reflections move with the lens.
+        for (const float side:{-1.f,1.f}) {
+            gfx::Light softbox{{side*2.9f,side<0.f?2.45f:1.55f,-.35f},5.7f,
+                side<0.f?Color{.55f,.81f,1.f,1.f}:Color{1.f,.69f,.42f,1.f},2.1f};
+            softbox.sourceRadiusMetres=.26f;
+            softbox.sourceSpan={0,0,1.8f};
+            softbox.sourceCrossSpan={0,.18f,0};
+            softbox.stableDirectLighting=true;
+            renderer_.light(softbox);
+        }
+    }
+    art.park(distance,look,rideOffset,detail,&vehicleStructures);
 }
 
 void Scene::PreviewFraming::apply(const OrbitInput& input,V3& eye,V3& target) {
@@ -177,6 +253,32 @@ void Scene::preparePreviewRoom(WorkshopRoom role) {
         cached=std::make_unique<WorldArt>(buildGarage(renderer_,role));
         cached->indexBatches();
     }
+}
+
+void Scene::loadingShot(const LoadingCar& car,float seconds) {
+    const auto slide=LoadingSlide::at(seconds);
+    const auto key=std::pair{car.model,unsigned(car.style.paint)};
+    if (loadingModel_!=key || loadingPaint_.r!=car.paint.r || loadingPaint_.g!=car.paint.g || loadingPaint_.b!=car.paint.b) {
+        for (auto& texture:loadingImages_) {
+            if (texture.value) renderer_.destroyTexture(texture);
+            texture={};
+        }
+        loadingModel_=key;
+        loadingPaint_=car.paint;
+    }
+    const auto photo=[&](unsigned index) {
+        auto& handle=loadingImages_[index];
+        if (!handle.value) {
+            const auto still=app::loadingStill(car,index);
+            handle=renderer_.createTexture(still.width,still.height,still.rgba,false);
+        }
+        return handle;
+    };
+    const auto current=photo(slide.first);
+    const auto next=slide.mix>0.f?photo(slide.next):gfx::TextureId{};
+    renderer_.beginUi({.01f,.018f,.024f,1.f});
+    renderer_.image(current,0,0,1280,720);
+    if (next.value) renderer_.image(next,0,0,1280,720,{1,1,1,slide.mix});
 }
 
 void Scene::previewGarage(const gfx::Camera& shot,V3 target,float time,float dt,CarClass model,

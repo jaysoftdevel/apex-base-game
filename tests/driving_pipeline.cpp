@@ -16,7 +16,7 @@ void check(bool valid,const char* text) {
 
 struct Command {
     struct { bool back{},accept{}; } ui;
-    bool quit{},lostFocus{},displayChanged{},map{},recover{},camera{},lights{},transmission{},screenshot{};
+    bool quit{},lostFocus{},displayChanged{},map{},recover{},service{},camera{},lights{},transmission{},screenshot{};
     unsigned serial{};
 };
 struct Controls {
@@ -78,9 +78,9 @@ void exercise(rf::Jobs& pool) {
     };
     auto& c=controls.pending;
     transition(c.quit); transition(c.lostFocus); transition(c.displayChanged); transition(c.ui.back);
-    transition(c.ui.accept); transition(c.map); transition(c.recover); transition(c.camera);
+    transition(c.ui.accept); transition(c.map); transition(c.recover); transition(c.service); transition(c.camera);
     transition(c.lights); transition(c.transmission); transition(c.screenshot);
-    check(draws==523,"transition dropped a render");
+    check(draws==524,"transition dropped a render");
 }
 
 void failures(rf::Jobs& pool) {

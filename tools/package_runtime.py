@@ -243,6 +243,11 @@ def stage(game, sdl, engine, packs, out, platform="", runtimes=()):
         shutil.copy2(game, root / game.name)
         shutil.copy2(sdl, root / sdl_name)
         shutil.copy2(GAME_ASSETS / STARTUP_ART, root / "startup-splash.jpg")
+        if windows:
+            shutil.copy2(GAME / "desktop/apex-relay.ico", root / "apex-relay.ico")
+        else:
+            shutil.copytree(GAME / "desktop/icons", root / "desktop/icons")
+            shutil.copy2(GAME / "desktop/install-desktop.sh", root / "desktop/install-desktop.sh")
         shutil.copy2(GAME / "tools/compare_benchmarks.py", root / "compare_benchmarks.py")
         shutil.copy2(GAME / "tools/compare_route_profiles.py", root / "compare_route_profiles.py")
         # Music is distributed as a separate collection of freely licensed recordings.
@@ -317,6 +322,8 @@ def stage(game, sdl, engine, packs, out, platform="", runtimes=()):
                             "or higher and the current driver for that adapter.\n")
         if windows and not runtimes:
             requirements += "Requires the Microsoft Visual C++ x64 Redistributable for this toolset.\n"
+        if not windows:
+            requirements += "Run bash desktop/install-desktop.sh --desktop for an app menu entry and desktop shortcut.\n"
         if platform.endswith("-headless"):
             requirements += "This Linux build uses the EGL validation backend and requires desktop headers to build a desktop player.\n"
         (root / "README.txt").write_text(

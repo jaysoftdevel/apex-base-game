@@ -16,24 +16,35 @@ struct RecoveryPose {
 };
 
 template<class Clear>
-std::optional<RecoveryPose> motorwayRecovery(const Highway& highway,const HighwayContact& hit,V3 heading,Clear&& clear) {
+std::optional<RecoveryPose> motorwayRecovery(const Highway& highway,const HighwayContact& hit,V3 heading,
+                                             std::span<const V3> route,Clear&& clear) {
     const auto& section=highway.sections()[hit.section];
-    const float side=std::abs(hit.offset)>1.f?std::copysign(1.f,hit.offset):
-        rf::dot(heading,hit.direction)<0.f?1.f:-1.f;
-    const float direction=section.mainline()?Highway::travelSign(side):(section.entrance?1.f:-1.f);
+    // A spin can put the car over the median. Choose the carriageway by travel,
+    // then search only legal lanes on that side.
+    float along=rf::dot(heading,hit.direction);
+    // At an exit, the first route point can jump laterally to the exit lane.
+    // Read the next local tangent before deciding which carriageway to use.
+    for (std::size_t i=2;i<route.size() && i<=5u && std::abs(along)<.5f;++i) {
+        auto leg=route[i]-route[i-1];
+        leg.y=0.f;
+        if (rf::dot(leg,leg)<.01f) continue;
+        const float candidate=rf::dot(rf::normalized(leg),hit.direction);
+        if (std::abs(candidate)>std::abs(along)) along=candidate;
+    }
+    const float side=std::abs(along)>.15f?(along<0.f?1.f:-1.f):std::copysign(1.f,hit.offset);
+    const float direction=section.mainline()?Highway::travelSign(side):
+        section.connector() && std::abs(along)>.15f?std::copysign(1.f,along):(section.entrance?1.f:-1.f);
     for (const float offset:searchOffsets) {
         const float station=hit.distance+offset*direction;
         if (!section.closed && (station<3.f || station>section.length()-3.f)) continue;
         const auto crossSection=section.atRouteDistance(station);
         const auto before=section.atRouteDistance(station-1.f).center;
         const auto after=section.atRouteDistance(station+1.f).center;
-        const auto forward=rf::normalized(V3{after.x-before.x,0.f,after.z-before.z})*direction;
+        const auto forward=rf::normalized(after-before)*direction;
         if (!section.mainline()) {
-            const float lane=section.connector()?std::copysign(Highway::rampLaneWidth*.5f,hit.offset):0.f;
+            const float lane=section.connector()?-direction*Highway::rampLaneWidth*.5f:0.f;
             const auto point=crossSection.at(lane);
-            if (clear(point,forward)) return RecoveryPose{point,forward};
-            if (section.connector() && clear(crossSection.at(-lane),forward))
-                return RecoveryPose{crossSection.at(-lane),forward};
+            if (clear(point,forward,true)) return RecoveryPose{point,forward};
             continue;
         }
         std::array<unsigned,Highway::lanesPerDirection> lanes{0u,1u,2u};
@@ -45,7 +56,7 @@ std::optional<RecoveryPose> motorwayRecovery(const Highway& highway,const Highwa
             const auto lateral=Highway::laneCenter(lane);
             if (lateral+Highway::rampClearance>std::abs(section.edge(crossSection,side))) continue;
             const auto point=crossSection.at(side*lateral);
-            if (clear(point,forward)) return RecoveryPose{point,forward};
+            if (clear(point,forward,true)) return RecoveryPose{point,forward};
         }
     }
     return std::nullopt;
@@ -110,35 +121,77 @@ std::optional<RecoveryPose> streetRecovery(const CityLayout& city,V3 position,V3
 }
 }
 
-bool Race::resetPlayer() {
+void Race::rememberHeading() {
+    const auto& car=racers.front().vehicle;
+    const auto pose=car.pose(1.f);
+    auto nose=rf::transformVector(pose,{0,0,1});
+    auto motion=car.state.velocity;
+    nose.y=motion.y=0.f;
+    // A slide, tumble, short reverse or impact must not overwrite the approach.
+    if (rf::dot(motion,motion)<4.f || rf::transformVector(pose,{0,1,0}).y<.65f ||
+        std::abs(car.state.angularVelocity.y)>1.65f) return;
+    if (rf::dot(rf::normalized(motion),rf::normalized(nose))>.78f)
+        lastDrivingHeading_=rf::normalized(motion);
+}
+
+V3 Race::recoveryHeading(std::span<const V3> route) const {
+    const auto& car=racers.front().vehicle;
+    auto heading=lastDrivingHeading_;
+    if (rf::dot(heading,heading)<.5f) {
+        heading=rf::transformVector(car.pose(1.f),{0,0,1});
+        heading=rf::normalized({heading.x,0.f,heading.z});
+    }
+    // The first directed leg follows actual bends and ramps. A straight line
+    // to the destination would point across medians and hairpins.
+    for (std::size_t i=1;i<route.size();++i) {
+        auto leg=route[i]-route[i-1];
+        leg.y=0.f;
+        if (rf::dot(leg,leg)<.01f) continue;
+        heading=rf::normalized(leg);
+        break;
+    }
+    return heading;
+}
+
+bool Race::resetPlayer(ResetMode mode,std::span<const V3> route) {
     auto& player=racers.front();
     auto& car=player.vehicle;
     if (!freeDrive_ && (finished_ || player.progress.done() || countdown_>0.f)) return false;
 
+    const auto heading=recoveryHeading(route);
     RecoveryProbe probe(world_,car);
-    const auto clear=[&](V3 ground,V3 heading) {
-        const auto forward=rf::normalized(V3{heading.x,0.f,heading.z});
-        return probe.clear(ground,forward) && roadsideSpawnClear(probe.center(ground),probe.halfExtent(),forward);
+    const auto clear=[&](V3 ground,V3 tangent,bool graded=false) {
+        const auto forward=rf::normalized(V3{tangent.x,0.f,tangent.z});
+        auto extent=probe.halfExtent();
+        if (graded) extent.y+=extent.z*std::abs(tangent.y);
+        return probe.clear(ground,graded?tangent:forward,graded) &&
+            roadsideSpawnClear(probe.center(ground),extent,forward);
     };
     const auto service=[&] {
-        if (!freeDrive_ || persistentCondition_) return;
+        if (mode!=ResetMode::Service || !freeDrive_ || persistentCondition_) return;
         car.damage={};
         car.bodyDirt=car.bodyWetness=0.f;
         for (auto& wheel:car.wheels) wheel.soil=0.f;
-        if (!openWorld_) car.fuel=car.spec().tank*.45f;
+        if (!openWorld_) car.fuel=std::max(car.fuel,car.spec().tank*.45f);
         else if (car.fuel<=.001f) car.fuel=2.f;
         car.nitrousKg=car.setup.nitrousCapacity;
     };
     if (openWorld_) {
         const auto& city=cityLayout();
-        const auto heading=rf::transformVector(car.pose(1.f),{0.f,0.f,1.f});
         const auto position=car.state.position;
         const auto deck=city.highway().contact(position);
-        const auto safe=(deck && position.y-deck->height<=3.5f)?
-            motorwayRecovery(city.highway(),*deck,heading,clear):streetRecovery(city,position,heading,clear);
+        const bool onDeck=deck && position.y-deck->height<=3.5f;
+        const auto safe=onDeck?motorwayRecovery(city.highway(),*deck,heading,route,clear):
+            streetRecovery(city,position,heading,clear);
         if (!safe) return false;
         service();
+        setArrivalHeading(safe->heading);
         car.place(world_,safe->ground,safe->heading);
+        if (onDeck && std::abs(safe->heading.y)>.001f) {
+            auto state=car.state;
+            state.rotation=RecoveryProbe::roadRotation(safe->heading);
+            car.restoreMotion(world_,state);
+        }
         car.settleWheelContacts(terrain());
         player.input={};
         ++player.recoveries;
@@ -153,9 +206,12 @@ bool Race::resetPlayer() {
         const float station=retreat-shift;
         const float side=freeDrive_?std::clamp(player.gridLane,-margin,margin):0.f;
         for (const float lane:{side,std::min(2.35f,margin),-std::min(2.35f,margin),margin,-margin}) {
-            if (!clear(track.lane(station,lane),track.at(station).tangent)) continue;
+            const auto tangent=track.at(station).tangent;
+            const float sign=freeDrive_ && rf::dot(tangent,heading)<0.f?-1.f:1.f;
+            if (!clear(track.lane(station,lane),tangent*sign)) continue;
             service();
-            placeReset(player,station,lane);
+            lastDrivingHeading_=tangent*sign;
+            placeReset(player,station,lane,sign);
             return true;
         }
     }

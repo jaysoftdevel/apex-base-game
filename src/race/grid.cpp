@@ -10,7 +10,7 @@ std::array<GridEntry,fieldSize> classGrid(Venue venue,CarClass player,const Tune
         if (const auto setup=tuneForRaceClass(model,target)) opponents.push_back({model,*setup});
     };
     for (const auto model:playableCars) consider(model);
-    for (unsigned model=unsigned(CarClass::GritlineCompact);model<carModelCount;++model)
+    for (unsigned model=unsigned(CarClass::GritlineCompact);model<unsigned(CarClass::Portliner);++model)
         consider(CarClass(model));
 
     // Include a same-model entry when a class has fewer alternatives than grid slots.

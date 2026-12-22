@@ -1,0 +1,200 @@
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import drive_benchmark as bench
+
+
+class DriveReportTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        self.metadata = dict(recipe="glassport-1", complete=1, mode="continuous", software=1,
+                             preset="Minimal", steps=7, expected_frames=7, timed_ms=200,
+                             game="test", adapter="software", backend="GL", driver="test", route="port / airport",
+                             distance_m=1000, weather="rain", output_width=1280, output_height=720, width=1280,
+                             height=720, load_ms=3000, warmup_ms=20, warmup=2, drive_ms=200,
+                             launch_to_report_ms=3250, physics_hz=240, ticks_per_step=8, process_cpu_ms=400)
+        self.steps, self.frames = [], []
+        for i, t in enumerate([20]*5+[80,20]):
+            self.steps.append(dict(frame_id=i+1, step=i, scenario="Port", metres=i, x=i, z=2*i, kmh=120, wall_ms=t, kind="timed",
+                                   physics_nav_audio_ms=1, process_cpu_ms=t*2, submit_join_ms=10, hud_ms=1))
+            self.frames.append(dict(frame_id=i+1, scenario="Port", frame_interval_ms=t, main_cpu_ms=6, draws=15,
+                                    present_wait_ms=1, game_scene_setup_ms=4, city_build_ms=1,
+                                    gpu_ms=16, mesh_upload_bytes=0, mip_upload_bytes=0,
+                                    mesh_resident_mib=5, texture_resident_mib=3, signal="test"))
+
+    def write(self):
+        bench.write_csv(self.directory / "frames.csv", self.frames)
+        bench.write_csv(self.directory / "drive.csv", self.steps)
+        (self.directory / "run.txt").write_text("".join(f"{k}={v}\n" for k,v in self.metadata.items()))
+
+    def test_summary(self):
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            total = bench.summarize(self.directory)
+        self.assertEqual(total["avg_fps"], 35)
+        self.assertEqual(total["p95_ms"], 80)
+        self.assertEqual(total["spikes"], 1)
+        self.assertEqual(total["missed_30"], 1)
+        self.assertEqual(total["cpu_cores"], 2)
+        self.assertIsNone(total["gpu_ms"])
+        self.assertIsNone(total["adapter_vram_mib"])
+        self.assertTrue((self.directory / "report.md").is_file())
+        self.assertNotIn("REPORT_DATA_GOES_HERE",(self.directory / "report.html").read_text(encoding="utf-8"))
+        self.assertEqual(next(bench.read_rows(self.directory / "slow-frames.csv"))["step"], "5")
+
+    def test_missing_gpu_and_sample_boundaries(self):
+        self.steps[5]["step"] = 20
+        self.steps[6]["step"] = 21
+        self.frames[5]["gpu_ms"] = ""
+        self.frames[5].update(vram_local_used_mib=90, vram_local_budget_mib=100)
+        for f in self.frames:
+            f.setdefault("vram_local_used_mib", "")
+            f.setdefault("vram_local_budget_mib", "")
+        self.write()
+        _, _, rows = bench.load_run(self.directory)
+        total = bench.describe("GPU", rows, False)
+        self.assertEqual(total["spikes"], 0)
+        self.assertEqual(total["gpu_ms"], 16)
+        self.assertEqual(total["peak_local_budget_pct"], 90)
+
+    def test_frontend_metrics_and_sync_warning(self):
+        for frame in self.frames:
+            frame.update(system_cpu_percent=32, adapter_gpu_percent=87, ram_used_mib=6200, metrics_age_ms=100,
+                         preparation_workers=5, worker_command_lists=8, indirect_commands=52)
+        self.metadata.update(software=0, vsync_disabled=0, presentation="windowed", audio_device=1)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            total = bench.summarize(self.directory)
+        self.assertEqual(total["system_cpu_pct"], 32)
+        self.assertEqual(total["gpu_busy_pct"], 87)
+        self.assertEqual(total["system_ram_peak_mib"], 6200)
+        self.assertIn("declined the VSync setting", (self.directory / "report.md").read_text(encoding="utf-8"))
+        self.assertIn("Worker command lists", (self.directory / "report.html").read_text(encoding="utf-8"))
+
+    def test_guided_drive_and_opengl_timer_coverage(self):
+        self.metadata.update(recipe="glassport-2", backend="System OpenGL", software=0, height=2160,
+                             overtakes=1, pass_attempts=2, braking_ticks=18, npc_contact_starts=0)
+        for frame in self.frames:
+            frame.update(gpu_geometry_ms=8, gpu_post_ms=2, vram_used_mib=4080,
+                         vram_total_mib=4096, gl_light_grid_cpu_ms=1, gl_instance_stream_cpu_ms=2)
+        self.frames[5]["gpu_ms"]=78
+        self.write()
+        _, _, rows = bench.load_run(self.directory)
+        self.assertAlmostEqual(rows[5]["gl_timer_gap_ms"],68.)
+        self.assertGreater(rows[5]["adapter_pressure_pct"],99.)
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("68.00 ms outside named GL timers",report)
+        self.assertIn("1 of 2 attempted passes",report)
+        self.assertIn("95% of capacity",report)
+        self.assertIn("--native",report)
+
+    def test_contact_location(self):
+        self.metadata.update(recipe="glassport-2", overtakes=1, pass_attempts=1, braking_ticks=18, npc_contact_starts=1)
+        for i, step in enumerate(self.steps):
+            step["npc_contact_starts"] = int(i==4)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory)
+        self.assertIn("Port at 0.004 km (step 4)", (self.directory/"report.md").read_text(encoding="utf-8"))
+
+    def test_worker_and_build_counters(self):
+        for i, step in enumerate(self.steps):
+            step.update(simulation_thread_cpu_ms=i,programs_compiled=int(i==5),program_compile_ms=12 if i==5 else 0,
+                        programs_loaded=0,program_load_ms=0)
+        self.metadata.update(startup_programs_compiled=8,startup_compile_ms=17,
+                             startup_programs_loaded=32,startup_program_load_ms=5)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory)
+        _, _, rows = bench.load_run(self.directory)
+        self.assertEqual(rows[5]["next_sim_thread_cpu_ms"],6)
+        self.assertIsNone(rows[-1]["next_sim_thread_cpu_ms"])
+        self.assertIn("All route draws | 1 | 12.00",(self.directory / "report.md").read_text(encoding="utf-8"))
+
+    def test_broken_join(self):
+        self.frames[-1]["frame_id"] = 45
+        self.write()
+        with self.assertRaises(ValueError):
+            bench.load_run(self.directory)
+
+    def test_pairing_uses_positions_and_matching_settings(self):
+        self.write()
+        first = self.directory
+        self.directory = first / "second"
+        self.directory.mkdir()
+        for step, frame in zip(self.steps, self.frames):
+            step["frame_id"] += 100
+            frame["frame_id"] += 100
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            paired = bench.compare([first, self.directory], first)
+        self.assertEqual(paired[5]["spikes"], 2)
+        self.metadata["preset"] = "High"
+        self.write()
+        with self.assertRaises(ValueError):
+            bench.compare([first, self.directory], first)
+
+    def test_frontend_and_explicit_modes(self):
+        for flags, surface in (([], "fullscreen"), (["--size", "1920x1080", "--snapshot"], "windowed"),
+                               (["--offscreen", "--sampled"], "offscreen")):
+            root = self.directory / surface
+            observed = []
+
+            def execute(argv, cwd):
+                observed.extend(argv)
+                folder = Path(argv[argv.index("--drive-benchmark")+1]) / "ApexRelay-FPS-probe"
+                folder.mkdir()
+                (folder / "run.txt").write_text(f"presentation={surface}\n")
+                return bench.subprocess.CompletedProcess(argv, 0)
+
+            args = ["benchmark", "--preset", "max", "--output", str(root), *flags]
+            with patch.object(sys, "argv", args), patch.object(bench.subprocess, "run", execute), \
+                    patch.object(bench, "summarize"), contextlib.redirect_stdout(io.StringIO()):
+                bench.main()
+            self.assertIn("--release", observed)
+            self.assertEqual(observed[observed.index("--preset")+1], "max")
+            self.assertEqual("--windowed" in observed, surface == "windowed")
+            self.assertEqual("--offscreen" in observed, surface == "offscreen")
+            self.assertEqual("--sampled" in observed, surface == "offscreen")
+            self.assertEqual("--snapshot" in observed, "--snapshot" in flags)
+            self.assertNotIn("--fixed-step", observed)
+
+    def test_live_runs_match_by_distance(self):
+        self.metadata.update(mode="live", presentation="fullscreen", audio_device=1,
+                             physics_ticks=48, ticks_per_step=0, route_complete=0)
+        self.write()
+        first = self.directory
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(first)
+        self.assertIn("Short run", (first / "report.md").read_text(encoding="utf-8"))
+        self.directory = first / "faster"
+        self.directory.mkdir()
+        self.frames.pop()
+        self.steps.pop()
+        self.metadata.update(steps=6, expected_frames=6, timed_ms=180)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            matches = bench.compare([first, self.directory], first)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["metres"], 0)
+        self.assertEqual(matches[0]["spikes"], 2)
+        self.assertTrue((first / "matched-sections.csv").exists())
+
+    def test_selector(self):
+        for i, label in enumerate(bench.PRESETS):
+            with patch("builtins.input", side_effect=["unknown", str(i+1)]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(bench.select_preset(), label)
+
+
+if __name__ == "__main__":
+    unittest.main()

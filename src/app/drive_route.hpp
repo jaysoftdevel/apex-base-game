@@ -1,0 +1,152 @@
+#pragma once
+
+#include "open_world.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+
+namespace relay::app::drive {
+
+struct Pose {
+    V3 position,heading;
+    float metres,speed;
+    unsigned leg;
+    std::string_view sector;
+};
+
+// The same directed lane centreline supplies the preview and speed envelope.
+// The live driver owns progress, gap selection and lateral movement.
+struct Itinerary {
+    static constexpr unsigned hz=30;
+    std::array<Waypoint,3> stops;
+    std::array<float,3> ends{};
+    std::vector<Pose> frames;
+
+    explicit Itinerary(const OpenWorld& world) {
+        const auto& city=cityLayout();
+        const auto pin=[&](DestinationKind kind) {
+            for (const auto& dest:world.waypoints()) if (dest.destination==kind) return dest;
+            throw std::runtime_error("Missing drive benchmark destination");
+        };
+        stops={pin(DestinationKind::RidgeSign),world.roadWaypoint({0,0,0}),pin(DestinationKind::Airport)};
+        V3 start=pin(DestinationKind::Port).position;
+        struct Point { V3 position; float metres,limit; };
+        std::vector<Point> line;
+        for (unsigned leg=0;leg<stops.size();++leg) {
+            Navigation route;
+            route.select(city,start,stops[leg]);
+            const auto path=route.plannedPath();
+            if (path.size()<2 || rf::distance(start,path.front())>6.f ||
+                rf::distance(stops[leg].position,path.back())>6.f)
+                throw std::runtime_error("Benchmark route does not reach its waypoint");
+            for (const auto point:path) {
+                const float gap=line.empty()?0.f:rf::distance(point,line.back().position);
+                if (gap>6.f || !std::isfinite(gap)) throw std::runtime_error("Gap in benchmark route");
+                if (!line.empty() && gap<.01f) continue;
+                line.push_back({point,line.empty()?0.f:line.back().metres+gap,0});
+            }
+            start=line.back().position;
+            ends[leg]=line.back().metres;
+        }
+        const auto pointAt=[&](float s) {
+            const auto next=std::upper_bound(line.begin(),line.end(),s,[](float d,const Point& p){return d<p.metres;});
+            if (next==line.begin()) return next->position;
+            if (next==line.end()) return line.back().position;
+            const auto& prev=*(next-1);
+            return rf::mix(prev.position,next->position,(s-prev.metres)/(next->metres-prev.metres));
+        };
+        const auto sector=[&](float d)->std::string_view {
+            if (d<1000.f) return "Southhaven";
+            if (d<ends[0]-1800.f) return "South motorway";
+            if (d<ends[0]+1800.f) return "Hills";
+            if (d<ends[1]-1200.f) return "East approach";
+            if (d<ends[1]+1200.f) return "City centre";
+            if (d<ends[2]-1100.f) return "Airport approach";
+            return "Airport";
+        };
+        // Slow for bends, then enforce acceleration and braking constraints in
+        // both directions. The three legs use one continuous simulation clock.
+        for (auto& p:line) {
+            const auto s=sector(p.metres);
+            const float top=s=="City centre" || s=="Southhaven" || s=="Airport"?37.f:s=="Hills"?50.f:76.f;
+            const auto bend=rf::length(pointAt(p.metres-10.f)+pointAt(p.metres+10.f)-p.position*2.f);
+            p.limit=std::clamp(std::sqrt(1000.f/std::max(bend,.01f)),6.f,top);
+        }
+        line.front().limit=12.f;
+        line.back().limit=10.f;
+        for (auto i=line.size()-1;i>0;--i) {
+            const auto& next=line[i];
+            auto& p=line[i-1];
+            p.limit=std::min(p.limit,std::sqrt(next.limit*next.limit+20.f*(next.metres-p.metres)));
+        }
+        for (std::size_t i=1;i<line.size();++i) {
+            const auto& prev=line[i-1];
+            auto& p=line[i];
+            p.limit=std::min(p.limit,std::sqrt(prev.limit*prev.limit+13.f*(p.metres-prev.metres)));
+        }
+        std::size_t next=1;
+        for (float d=0.f;;) {
+            while (next+1<line.size() && line[next].metres<d) ++next;
+            const auto& a=line[next-1];
+            const auto& b=line[next];
+            const auto speed=rf::mix(a.limit,b.limit,(d-a.metres)/(b.metres-a.metres));
+            const auto heading=rf::normalized(pointAt(d+2.f)-pointAt(d-2.f));
+            frames.push_back({pointAt(d),heading,d,speed,d<ends[0]?0u:d<ends[1]?1u:2u,sector(d)});
+            if (d>=ends.back()) break;
+            d=std::min(ends.back(),d+speed/float(hz));
+        }
+    }
+
+    std::size_t indexAt(float metres) const {
+        const auto it=std::lower_bound(frames.begin(),frames.end(),metres,
+            [](const Pose& p,float s){return p.metres<s;});
+        return std::min(frames.size()-1,std::size_t(it-frames.begin()));
+    }
+    Pose at(float metres) const {
+        const auto i=indexAt(metres);
+        if (!i || metres>=ends.back()) return frames[i];
+        const float u=rf::clamp((metres-frames[i-1].metres)/(frames[i].metres-frames[i-1].metres));
+        return poseAt((double(i-1)+u)/hz);
+    }
+
+    double duration() const { return double(frames.size()-1)/hz; }
+    Pose poseAt(double seconds) const {
+        const double frame=std::max(0.,seconds)*hz;
+        if (frame>=double(frames.size()-1)) return frames.back();
+        const auto i=std::size_t(frame);
+        const float u=float(frame-double(i));
+        const auto& a=frames[i];
+        const auto& b=frames[i+1];
+        const float d=rf::mix(a.metres,b.metres,u);
+        return {rf::mix(a.position,b.position,u),rf::normalized(rf::mix(a.heading,b.heading,u)),
+                d,rf::mix(a.speed,b.speed,u),d<ends[0]?0u:d<ends[1]?1u:2u,u<.5f?a.sector:b.sector};
+    }
+
+    enum class Kind { Skip, Lead, Timed };
+    std::vector<Kind> schedule(bool sampled) const {
+        std::vector<Kind> plan(frames.size(),sampled?Kind::Skip:Kind::Timed);
+        if (!sampled) return plan;
+        // Transfer draws feed the streamer. Only consecutive 30 Hz windows
+        // after four lead-in draws contribute to the sampled frame distribution.
+        float nextDraw=0.f;
+        for (std::size_t i=0;i<frames.size();++i) if (frames[i].metres>=nextDraw) {
+            plan[i]=Kind::Lead;
+            nextDraw+=160.f;
+        }
+        constexpr std::size_t lead=4,count=18;
+        if (frames.size()<lead+count) throw std::runtime_error("Benchmark route too short");
+        for (float station:std::array{70.f,780.f,2380.f,4750.f,ends[0]-985.f,ends[0]-90.f,
+                ends[0]+1040.f,ends[1]-2740.f,ends[1]-620.f,ends[1]-10.f,ends[1]+475.f,
+                ends[1]+2580.f,ends[2]-720.f,ends.back()}) {
+            const auto start=std::lower_bound(frames.begin(),frames.end(),station,
+                [](const Pose& p,float s){return p.metres<s;});
+            auto i=std::clamp(std::size_t(start-frames.begin()),lead,frames.size()-count);
+            std::fill_n(plan.data()+(i-lead),lead,Kind::Lead);
+            std::fill_n(plan.data()+i,count,Kind::Timed);
+        }
+        return plan;
+    }
+};
+}

@@ -48,7 +48,7 @@ STREET_MATERIALS = {
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
                      "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt", "aster-gts")
 TRAFFIC_VARIANTS = ("gritline-compact", "gritline-sedan", "gritline-wagon", "gritline-roadster",
-                    "gritline-van", "gritline-pickup", "gritline-lorry")
+                    "gritline-van", "gritline-pickup", "gritline-lorry", "gritline-portliner")
 GRITLINE_VEHICLES = ("gritline-16", *TRAFFIC_VARIANTS)
 VEHICLES = ("daybreak-20", *GRITLINE_VEHICLES, *IMPORTED_VEHICLES)
 GENERATED_VEHICLE_MAPS = {
@@ -271,6 +271,9 @@ def check_engine_bank(directory):
 def check_vehicles(assets):
     require_files(assets, ("audio/engines/gritline-16/profile.txt",))
     check_vehicle_fleet(assets / "vehicles")
+    require_files(assets, tuple(f"loading/{model}-{angle}-{light}.jpg"
+                                for model in ("daybreak-20", "gritline-16", *IMPORTED_VEHICLES)
+                                for angle in range(3) for light in range(2)))
     for model in IMPORTED_VEHICLES:
         check_engine_bank(assets/"audio"/"engines"/model)
 

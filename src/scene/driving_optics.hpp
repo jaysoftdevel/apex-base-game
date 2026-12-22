@@ -8,15 +8,33 @@ namespace relay::scene_detail {
 // remains available to drivers who switch blur off.
 inline float shutterTravel(float metresPerSecond,float strength,float inspection,bool driving) {
     if (!driving || strength<=0.f) return 0.f;
-    const float t=std::clamp((metresPerSecond-26.f)/48.f,0.f,1.f);
+    const float t=std::clamp((metresPerSecond-16.f)/50.f,0.f,1.f);
     return t*t*(3.f-2.f*t)*std::min(1.f,strength*5.f)*(1.f-inspection);
 }
 
+// Keep the low-speed exposure unchanged. The high-speed shutter grows
+// progressively, using the existing motion vectors and protected subject.
+inline float drivingShutterGain(float travel,float radial) {
+    return (1.f+1.40f*travel)*(1.f-.22f*radial);
+}
+
+inline float boostShutter(float strength,float boost,float zoom,float onset) {
+    const float amount=boost*(.36f+.42f*zoom)+.21f*onset;
+    return std::clamp(strength*5.f,0.f,1.f)*std::min(amount,.90f);
+}
+
 // Keep urban speeds near the chosen FOV and continue tightening the lens
-// above the shutter's 74 m/s ceiling, even on the fastest cars.
+// above the shutter's 66 m/s ceiling, even on the fastest cars.
 inline float roadZoom(float metresPerSecond) {
     const float speed=std::max(0.f,metresPerSecond-16.f);
     return speed*speed/(speed*speed+54.f*54.f);
+}
+
+// Minimal uses the camera lens alone. Keep the speed-only framing unchanged
+// and give even a low-speed injection a visible, bounded tightening.
+inline float minimalBoostFov(float cruising,bool mounted,float travel,float flow) {
+    const float reduction=(.073f+.042f*std::clamp(travel,0.f,1.f))*(mounted?.52f:1.f);
+    return cruising*(1.f-reduction*std::clamp(flow,0.f,1.f));
 }
 
 // Multiply focal lengths, not angles. A second gain from the open valve

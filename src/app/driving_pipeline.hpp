@@ -75,7 +75,7 @@ public:
 private:
     static bool ordinaryDrive(const Commands& c) {
         return !c.quit && !c.lostFocus && !c.displayChanged && !c.ui.back && !c.ui.accept &&
-            !c.map && !c.recover && !c.camera && !c.lights && !c.transmission && !c.screenshot;
+            !c.map && !c.recover && !c.service && !c.camera && !c.lights && !c.transmission && !c.screenshot;
     }
     Slot& poll(bool orbit,bool driving,bool map) {
         auto& next=slots_[current_^1u];

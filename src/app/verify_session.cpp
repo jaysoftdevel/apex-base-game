@@ -185,6 +185,7 @@ void Game::verifySession() {
         loading.update("Loading interface",.43f);
         require(!loading.screenshots().finish() && std::filesystem::is_empty(folder),
                 "A held F12 key saved a second loading frame");
+        loading.select(scene_,ui_,renderer_,LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed));
         loading.beginCancelable("Preparing Glassport");
         loadKey(vl::sdl::key::f12);
         loadKey(vl::sdl::key::esc);
@@ -197,6 +198,15 @@ void Game::verifySession() {
         loadingScreen_=nullptr;
         std::cout<<"F12 title, loading, repeat suppression and simultaneous cancellation verified\n";
     }
+    loadKey(vl::sdl::key::r);
+    const auto positionOnly=mouse.poll(false,true,false);
+    loadKey(sdl::keyO);
+    const auto withService=mouse.poll(false,true,false);
+    loadKey(sdl::keyO,true);
+    require(positionOnly.recover && !positionOnly.service && withService.service && !withService.recover &&
+            !mouse.poll(false,true,false).service,"R and O must be distinct one-shot driving actions");
+    loadKey(sdl::keyO);
+    require(!mouse.poll(false,true,true).service,"Opening the map admitted a service input");
     SDL_Event wheel{};
     wheel.wheel.type=vl::sdl::mouseWheel;
     wheel.wheel.y=2;
@@ -364,7 +374,9 @@ void Game::verifySession() {
             }
             return affected*50u>unsigned((x1-x0)*(y1-y0));
         };
-        require(hasOverlay(1055,1244,9,30),"The top-right radio panel is missing or leaked into the clean screenshot");
+        require(hasOverlay(0,18,0,8) && hasOverlay(1262,1280,0,8) && hasOverlay(980,1251,8,35),
+            "Driving status should cover both screen corners and the cash panel");
+        require(hasOverlay(1055,1244,56,78),"The top-right radio panel is missing or leaked into the clean screenshot");
         require(hasOverlay(30,190,696,714),"The FPS counter is missing below the minimap");
         screenshotToastTime_=0.f;
         std::cout<<"Free-drive radio stays out of the clean screenshot\n";
@@ -494,7 +506,8 @@ void Game::verifySession() {
         withKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
         car.applyTune(withKit);
         car.nitrousFlow=1.f;
-        require(hoodFov()<ordinary-.4f && renderer_.statistics().speedEffectsApplied,
+        const bool cameraOnly=menu_.graphics==graphics(GraphicsPreset::Minimal);
+        require(hoodFov()<ordinary-.4f && renderer_.statistics().speedEffectsApplied!=cameraOnly,
             "An equipped car missed the tighter nitrous lens or effects");
         car.applyTune(withoutKit);
         require(std::abs(hoodFov()-ordinary)<.001f && !renderer_.statistics().speedEffectsApplied,
@@ -615,10 +628,10 @@ void Game::verifySession() {
         require(wheel.z-cabin.hips.z>.25f && wheel.z-cabin.hips.z<.60f,
             "The driver's seat is outside its usable distance from the wheel");
     }
-    const float buildingDistance=scene_detail::buildingViewDistance(renderer_.settings().effective.viewDistance,
-        menu_.graphics.materialDetail>=3);
-    require(driver.farPlane==std::max(buildingDistance,scene_detail::streetLampVisibility),
-        "The open-world camera clips the skyline or distant streetlights");
+    const auto range=std::max(cityMinimumViewDistance,renderer_.settings().effective.viewDistance);
+    const float buildingDistance=scene_detail::buildingViewDistance(range,menu_.graphics.materialDetail>=3);
+    require(driver.farPlane==std::max({buildingDistance,scene_detail::streetLampVisibility,scene_detail::ridgeViewDistance}),
+        "The open-world camera range does not match the buildings, distant streetlights and ridge");
     view_=previousView;
     scene_.cameraCut();
     car.fuel=car.spec().tank*.31f;
@@ -770,10 +783,21 @@ void Game::verifySession() {
         race_->weather().seconds==weatherTime && race_->countdown()==gridCountdown,
         "Toggling back from the race grid changed the countdown or the simulation clock");
     goBack();
-    const auto& lateBraker=race_->opponent(1);
-    const auto& developingRival=race_->opponent(fieldSize-1u);
-    require(lateBraker.pace>developingRival.pace+.10f && lateBraker.reaction>developingRival.reaction+1.f,
+    // Since the 50-driver roster, one grid spans only its own difficulty
+    // band. Verify the full spread across the roster and every selected
+    // driver against the Expert event's relative pace and reactions.
+    require(relay::driver(rivalCount).pace>relay::driver(1).pace+.10f && relay::driver(rivalCount).reaction>relay::driver(1).reaction+1.f,
         "The opponent profiles lack a meaningful spread of pace and reactions");
+    const auto& lead=gridDriver(start.venue,DriverSkill::Expert,1);
+    for (unsigned i=1;i<fieldSize;++i) {
+        const auto& expected=gridDriver(start.venue,DriverSkill::Expert,i);
+        const auto& actual=race_->opponent(i);
+        const auto& first=race_->opponent(1);
+        require(actual.identity==expected.identity && actual.pace>0.f && actual.reaction>0.f &&
+            std::abs(actual.pace/first.pace-expected.pace/lead.pace)<1.e-5f &&
+            std::abs(actual.reaction/first.reaction-expected.reaction/lead.reaction)<1.e-5f,
+            "The active event lost its selected driver or skill profile");
+    }
     const auto expertPace=race_->opponent(1).pace;
     for (unsigned i=0;i<690;++i) race_->tick(1.f/120.f,{.throttle=.6f});
     const auto rival=race_->racers[3].vehicle.state;
@@ -897,6 +921,26 @@ void Game::verifySession() {
             persisted->character()==character && persisted->experience()==career_.experience() &&
             std::abs(persisted->owned(careerStarterCar)->wear.body-.26f)<1e-5f,
             "The safehouse did not persist the parked car or restore the cars' saved configurations");
+        auto& pendingService=race_->racers.front().vehicle;
+        pendingService.damage.engine=1.f;
+        pendingService.damage.tires[1]=.7f;
+        const auto balance=career_.funds();
+        const auto count=race_->racers.front().recoveries;
+        Input reset;
+        reset.recover=true;
+        tick(0.f,reset);
+        require(screen_==Screen::Race && pendingService.disabled() && pendingService.damage.tires[1]==.7f &&
+            race_->racers.front().recoveries==count+1,"R serviced a Career car or opened the tow menu");
+        Input requestService;
+        requestService.service=true;
+        tick(0.f,requestService);
+        require(screen_==Screen::Repair && !towPending_ && !activeRepair_ && pendingService.disabled() &&
+            career_.funds()==balance && race_->racers.front().recoveries==count+2,
+            "O did not reset before offering a paid roadside service");
+        act({0});
+        require(!pendingService.disabled() && pendingService.damage.tires[1]<.7f,
+            "Confirmed roadside service did not repair the active Career car");
+        act({2});
         career_=initialCareer;
         careerHub();
         std::cout<<"Private garage career ownership and saved car condition verified\n";

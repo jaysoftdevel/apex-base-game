@@ -41,7 +41,6 @@ std::string upper(std::string_view text) {
     return out;
 }
 std::string gearLabel(int gear) { return gear<0?"R":gear==0?"N":std::to_string(gear); }
-std::string driverName(unsigned id) { return std::string(driver(id).name); }
 }
 
 void Interface::panel(Rect shape,Color background,Color accent) {

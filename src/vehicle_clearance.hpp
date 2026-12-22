@@ -27,14 +27,21 @@ public:
 
     V3 center(V3 ground) const { return ground+V3{0,height_,0}; }
     V3 halfExtent() const { return half_; }
-    bool clear(V3 ground,V3 forward) {
-        const float yaw=std::atan2(forward.x,forward.z)*.5f;
+    // Local pitch followed by world yaw. On a climb an upright clearance box
+    // would sweep the road itself at the uphill end of the car.
+    static rf::Quat roadRotation(V3 tangent) {
+        const float yaw=.5f*std::atan2(tangent.x,tangent.z);
+        const float pitch=-.5f*std::atan2(tangent.y,std::hypot(tangent.x,tangent.z));
+        const float sy=std::sin(yaw),cy=std::cos(yaw),sp=std::sin(pitch),cp=std::cos(pitch);
+        return {cy*sp,sy*cp,-sy*sp,cy*cp};
+    }
+    bool clear(V3 ground,V3 forward,bool graded=false) {
         const auto origin=center(ground);
         const jsd::QueryFilter filter{.ignore=ignored_};
         // A ray starting inside a solid also catches a candidate fully enclosed
         // by a convex object, where a short cast can miss the object's boundary.
         if (world_.rayCast(origin,origin+V3{0,.16f,0},filter)) return false;
-        world_.teleport(body_,origin,{0.f,std::sin(yaw),0.f,std::cos(yaw)});
+        world_.teleport(body_,origin,roadRotation(graded?forward:V3{forward.x,0.f,forward.z}));
         return !world_.sweep(body_,forward*.28f-V3{0,.025f,0},filter) &&
                !world_.sweep(body_,forward*-.22f+V3{0,.015f,0},filter);
     }

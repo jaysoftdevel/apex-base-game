@@ -40,7 +40,7 @@ void Game::prepareBenchmarkLevel() {
     settings.renderer.gpuProfiling=false;
     renderer_.setSettings(settings.renderer);
     scene_.setGraphics(settings);
-    benchmarkEffects_.configure(settings.particles,settings.decals);
+    benchmarkEffects_.configure(settings.particles,settings.decals,level.preset==GraphicsPreset::Minimal);
     benchmarkTitle_=std::string(presetName(level.preset))+"  /  "+
         std::to_string(int(std::lround(settings.renderer.renderScale*100.f)))+"% scale";
     benchmarkLight_=benchmarkFrame_=0;
@@ -193,7 +193,7 @@ void Game::prepareBenchmarkPass() {
     options.renderer.gpuProfiling=false;
     renderer_.setSettings(options.renderer);
     scene_.setGraphics(options);
-    benchmarkEffects_.configure(options.particles,options.decals);
+    benchmarkEffects_.configure(options.particles,options.decals,pass.preset==GraphicsPreset::Minimal);
     benchmarkEffects_.clear();
     scene_.cameraCut();
     benchmarkFrame_=0;

@@ -96,9 +96,9 @@ void Interface::standings(const Championship& series,float x,float y,float w) {
         const float at=y+53.f+float(row)*36.7f;
         if (id==0) renderer_.rect(x+9,at-2,w-18,34,{.20f,.30f,.13f,.61f});
         renderer_.rect(x+17,at+32,w-34,1,{rule.r,rule.g,rule.b,.34f});
-        renderer_.rect(x+52,at+9,4,12,driver(id).color);
+        renderer_.rect(x+52,at+9,4,12,series.entrant(id).color);
         mono(std::to_string(row+1),x+23,at+3,14,id==0?lime:muted);
-        label(driverName(id),x+64,at+2,15,id==0?lime:white,Mono);
+        label(series.entrant(id).name,x+64,at+2,15,id==0?lime:white,Mono);
         right(std::to_string(entry.wins),x+w-103,at+3,14,muted,Mono);
         right(std::to_string(entry.points),x+w-22,at+0,18,id==0?lime:white,Mono);
     }
@@ -241,7 +241,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         label(complete?"ALL FOUR ROUNDS COMPLETE":live?"ROUND "+std::to_string(series.round+1)+" OF 4":
             "EIGHT-CAR CHAMPIONSHIP",62,140,13,lime,Mono);
         label(live?carSpec(series.model).name:spec.name,62,168,28,white,Display);
-        if (complete) label(driverName(series.standings()[0])+" WINS THE SERIES",62,203,13,lime,Mono);
+        if (complete) label(std::string(series.entrant(series.standings()[0]).name)+" WINS THE SERIES",62,203,13,lime,Mono);
         else label(upper(skillNames[unsigned(live?series.difficulty:m.difficulty)])+" DIFFICULTY",62,203,13,muted,Mono);
         const auto& courses=championshipCourses(series.active?series.model:m.model,series.active?series.tune:m.tune);
         for (unsigned i=0;i<courses.size();++i) {
@@ -289,14 +289,14 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
     } else if (screen==Screen::Controls) {
         header("DRIVING", "Controls");
         panel({43,120,607,540},ink,lime);
-        constexpr std::array<std::array<std::string_view,3>,21> keys{{
+        constexpr std::array<std::array<std::string_view,3>,22> keys{{
             {{"Throttle","W / UP","RIGHT TRIGGER"}},{{"Brake / reverse","S / DOWN","LEFT TRIGGER"}},
             {{"Steering","A D / LEFT RIGHT","LEFT STICK"}},{{"Handbrake","SPACE","X"}},{{"NOS (fitted and charged)","SHIFT","LEFT-STICK CLICK"}},
             {{"Gear down / up","Q / E","LB / RB"}},
             {{"Orbit showroom camera","MIDDLE MOUSE / DRAG","RIGHT STICK"}},{{"Automatic / manual","SHIFT+T","Y"}},{{"Change camera","V","RIGHT-STICK CLICK"}},
             {{"Look back (hold)","C","RIGHT STICK DOWN"}},
             {{"Horn (hold)","F","RIGHT STICK UP"}},
-            {{"Reset / service car","R","VIEW / BACK (TAP)"}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
+            {{"Reset position","R","VIEW / BACK (TAP)"}},{{"Reset + service","O",""}},{{"Full map","M","D-PAD DOWN"}},{{"Enter facility / refuel","ENTER","A"}},
             {{"Toggle car lights","L","D-PAD UP"}},
             {{"Toggle FPS counter","F3",""}},{{"Capture screenshot","F12",""}},{{"Pause","ESC","START"}},
             {{"Toggle radio","T","VIEW + D-PAD UP"}},{{"Next song / station","+ / #","VIEW + D-PAD L/R"}},{{"Mute / unmute radio","-","VIEW + D-PAD DOWN"}}
@@ -332,7 +332,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         panel({43,76,461,579},ink,lime);
         label(upper(trackInfo(race->venue()).name),63,122,14,lime,Mono);
         label(race->freeDrive()?"Drive paused":"Race paused",60,154,53,white,Display);
-        rows={{"Resume driving",""},{race->freeDrive()&&!m.careerMode?"Reset and service car":"Reset car","",false,race->countdown()<=0.f && !race->racers.front().progress.done()},
+        rows={{"Resume driving",""},{"Reset position","",false,race->countdown()<=0.f && !race->racers.front().progress.done()},
               {race->openWorld()?"Rejoin the road":race->freeDrive()?"Restart drive":"Restart race",""},{"Settings",""},{"Controls",""},
               {m.careerMode?"Career garage":m.worldReturn?"Return to open world":"Main menu",""},{"Tow to repair shop",""},
               {"Save Game",""},{"Load Game","",false,m.hasManualSave},{"Save and exit to main menu",""}};
@@ -372,7 +372,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             const float y=188.f+float(i)*44.6f;
             if (id==0) renderer_.rect(53,y-1,348,39,{.22f,.33f,.125f,.67f});
             if (!solo) mono(std::to_string(i+1),64,y+5,16,id==0?lime:muted);
-            label(solo?"ELAPSED":driverName(id),solo?67.f:96.f,y+5,16,id==0?lime:white,Mono);
+            label(solo?"ELAPSED":race->opponent(id).name,solo?67.f:96.f,y+5,16,id==0?lime:white,Mono);
             right(r.progress.finish>0?timeText(r.progress.finish):"DNF",390,y+4,16,id==0?lime:white,Mono);
             renderer_.rect(61,y+39,331,1,{rule.r,rule.g,rule.b,.40f});
         }

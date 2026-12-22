@@ -410,7 +410,7 @@ void Game::capture(const std::filesystem::path& out) {
     goBack();
     frame(1.f/60.f,worldMap);
     Input overview;
-    overview.ui.mapZoom=-8;
+    overview.ui.mapZoom=-20;
     frame(1.f/60.f,overview);
     Input pin;
     pin.ui={.x=580.f,.y=473.f,.click=true};
@@ -881,7 +881,7 @@ void Game::capture(const std::filesystem::path& out) {
     race_->racers.front().vehicle.damage.engine=.99f;
     captureFrame("free-drive-wrecked");
     Input service;
-    service.recover=true;
+    service.service=true;
     tick(1.f/60.f,service);
     if (race_->racers.front().vehicle.condition()!=1.f || resetNotice_<=0.f)
         throw std::runtime_error("Free Drive car service did not clear damage");

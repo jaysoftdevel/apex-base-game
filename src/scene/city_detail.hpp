@@ -1,5 +1,7 @@
 #pragma once
 
+#include "route_corridor.hpp"
+
 #include "geometry.hpp"
 #include "world_art.hpp"
 
@@ -75,33 +77,6 @@ inline constexpr float cityTextureReach=1450.f;
 inline constexpr float buildingTextureReach=2200.f;
 inline constexpr std::array cityTextureBands{200.f,530.f,cityTextureReach,buildingTextureReach};
 
-// A quick exclusion test for the exact route-segment clipping in a forecast
-// refresh. Bound every bend, including approaches that double back. A little
-// padding covers floating point error in the segment endpoint reconstruction.
-struct ForecastBounds {
-    float west{},east{},south{},north{};
-    explicit ForecastBounds(std::span<const V3> points,float corridor) {
-        if (points.empty()) return;
-        west=east=points.front().x;
-        south=north=points.front().z;
-        for (auto point:points) {
-            west=std::min(west,point.x);
-            east=std::max(east,point.x);
-            south=std::min(south,point.z);
-            north=std::max(north,point.z);
-        }
-        const float pad=corridor+.1f;
-        west-=pad;
-        east+=pad;
-        south-=pad;
-        north+=pad;
-    }
-    bool overlaps(V3 center,V3 half) const {
-        return center.x+half.x>=west && center.x-half.x<=east &&
-            center.z+half.z>=south && center.z-half.z<=north;
-    }
-};
-
 inline float buildingStreetDistanceSquared(V3 eye,const rf::VisibilityBounds& bounds) {
     // A driver close to a tower needs its continuous facade treatment from the base to the roof.
     eye.y=bounds.center.y;
@@ -134,11 +109,6 @@ inline constexpr int facadeSurfaceEdge(float metres,int colorEdge,float screenSc
 
 static_assert(buildingTextureEdge(20.f,4096,1.f)==4096 && buildingTextureEdge(190.f,4096,1.f)==512);
 static_assert(buildingTextureEdge(1000.f,4096,1.42f)==128 && windowTextureEdge(340.f,1024,1.f)==128);
-
-struct ForecastSegment {
-    V3 origin, direction;
-    float start, length;
-};
 
 // A wide forecast corridor is useful for missing geometry but is a poor
 // estimate of texture footprint. A tower 130 m beside the car is still

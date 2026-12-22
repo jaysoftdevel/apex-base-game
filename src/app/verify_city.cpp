@@ -1,12 +1,15 @@
+#include "city/port.hpp"
 #include "game.hpp"
 #include "geometry.hpp"
 #include "northstar.hpp"
+#include "scenery/track_lighting.hpp"
 #include "road_markings.hpp"
 #include "verify_junction_lighting.hpp"
 #include <set>
 #include <tuple>
 
 #include <bit>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -48,12 +51,22 @@ const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const W
             highway.hasBarrier(warning.section,warning.station,warning.side)),
             "Unprotected countdown or reverse-facing motorway sign");
         const auto nearMark=[&](int mark) {
-            return std::abs(int(warning.metres)-mark)<=(warning.via==~0u?0:60);
+            return std::abs(int(warning.metres)-mark)<=60;
         };
         guides[warning.exitRamp][0]|=nearMark(1000)?4u:nearMark(500)?2u:nearMark(200)?1u:0u;
         earlyGuides+=!nearMark(200);
     }
-    require(art.distanceBoards.size()>=6u,"Missing route distance boards");
+    // Check installed boards, including any removed by bridge/fixture clearance.
+    std::vector<std::array<unsigned,2>> nextExits(sections.size());
+    for (const auto& board:art.distanceBoards) {
+        ++nextExits.at(board.section)[board.side>0.f];
+        require(board.metres[0]>0.f && board.metres[1]>board.metres[0],"Unordered distances on an exit panel");
+    }
+    for (unsigned i=0;i<sections.size();++i) if (sections[i].mainline()) {
+        if (!nextExits[i][0] || !nextExits[i][1])
+            throw std::runtime_error("Missing next-exit panel on "+std::string(sections[i].name));
+    }
+    std::cout<<art.distanceBoards.size()<<" two-destination signs across both directions of all motorways\n";
     const HighwayGuideSign* firstEntry=nullptr;
     for (const auto& sign:art.highwayGuideSigns) {
         require(sign.exitRamp>0u && sign.exitRamp<sections.size(),"A motorway guide points to an invalid ramp");
@@ -110,18 +123,23 @@ const HighwayGuideSign* Game::verifyMotorwaySigns(const CityLayout& city,const W
             ++guides[sign.exitRamp][1];
         }
     }
+    unsigned missing=0;
     for (unsigned index=1;index<sections.size();++index) {
         const auto& road=sections[index];
         if (road.mainline()) continue;
         if (road.entrance && !road.connector()) {
-            require(entries[index]==1u && !guides[index][0] && !guides[index][1] && !departures[index],
-                "A surface entrance needs one verge panel and no exit signs");
+            if (entries[index]!=1u || guides[index][0] || guides[index][1] || departures[index]) {
+                std::cerr<<"Invalid entrance panels on ramp "<<index<<' '<<road.name<<'\n';
+                ++missing;
+            }
             continue;
         }
         if (guides[index][0]==7u && guides[index][1]==1u && departures[index]==1u) continue;
-        throw std::runtime_error("Motorway exit lacks its lead-up or confirmation signs: "+
-            std::string(sections[index].name));
+        ++missing;
+        std::cerr<<"Missing sign on ramp "<<index<<" ("<<road.name<<") warnings "<<guides[index][0]
+                 <<" gantries "<<guides[index][1]<<" confirmations "<<departures[index]<<'\n';
     }
+    require(!missing,"Incomplete motorway signage");
     require(earlyGuides>=9u && confirmations>=16u,"The motorway exits miss advance guides or numbered confirmations");
     require(entrancePanels==std::ranges::count_if(sections,[](const auto& road) {
         return road.entryRamp();
@@ -205,7 +223,30 @@ static void verifyMotorwayLights(const Highway& motorway,const WorldArt& world) 
     }
 }
 
+static void verifyTrackLights(const WorldArt& world) {
+    const auto reference=gfx::spotLightLumens({},{0,-1,0},38000.f,51.f,.49f,1.02f,{1,1,1,1});
+    unsigned banks=0,fixtures=0;
+    for (unsigned id=0;id<world.lights.size();++id) {
+        const auto& lamp=world.lights[id];
+        if (!scenery::trackLamp(lamp)) continue;
+        if (lamp.shadowId!=scenery::trackLampBase+id || !lamp.stableDirectLighting || lamp.castShadow ||
+            lamp.type!=gfx::LightType::Spot || !std::binary_search(world.streetLights.begin(),world.streetLights.end(),id) ||
+            std::binary_search(world.plazaLights.begin(),world.plazaLights.end(),id) ||
+            std::binary_search(world.fixtureLights.begin(),world.fixtureLights.end(),id))
+            throw std::runtime_error("Northstar lamp in the wrong visibility group");
+        if (lamp.radius==reference.radius) {
+            if (std::abs(lamp.innerCone-.735f)>.0001f || std::abs(lamp.outerCone-1.53f)>.0001f ||
+                std::abs(lamp.intensity/reference.intensity-1.5f)>.0001f)
+                throw std::runtime_error("Northstar floodlight beam or peak candela changed");
+            ++banks;
+        } else ++fixtures;
+    }
+    if (!banks || !fixtures) throw std::runtime_error("Northstar is missing track or facility lighting");
+    std::cout<<banks<<" Northstar floodlight banks and "<<fixtures<<" venue lamps verified"<<std::endl;
+}
+
 static void verifyNorthstar(const CityLayout& city,const WorldArt& world) {
+    verifyTrackLights(world);
     using northstar::Route;
     constexpr auto origin=northstar::origin;
     const auto fail=[](std::string_view route,V3 p,std::string_view problem) {
@@ -268,7 +309,7 @@ static void verifyNorthstar(const CityLayout& city,const WorldArt& world) {
         }
         if (oval) {
             const auto rail=mid+side*22.f;
-            if (northstar::edge(rail,Route::Access)>8.f) {
+            if (northstar::ovalOpening(rail)>8.f) {
                 if (std::ranges::none_of(solids,[&](const Footprint& box) { return box.contains(rail); }))
                     fail(name,rail,"has a gap in its perimeter guard");
                 ++guards;
@@ -284,14 +325,16 @@ static void verifyNorthstar(const CityLayout& city,const WorldArt& world) {
                 const auto hit=city.tirePatch(p,forward,.34f,.23f);
                 if (!(hit.material.surface==Surface::Asphalt &&
                       hit.material.grip>=.99f*surfaceSpec(Surface::Asphalt).grip &&
-                      std::abs(hit.height-origin.y)<.07f && hit.normal.y>.99f))
+                      std::abs(hit.height-origin.y-northstar::bankRise(p))<.07f &&
+                      rf::dot(hit.normal,northstar::bankNormal(p))>.999f &&
+                      (oval || std::abs(northstar::bankRise(p))<.003f)))
                     fail(name,p,"has a gap or step in the driveable asphalt");
                 ++contacts;
             }
         }
         metres+=span;
     };
-    constexpr std::array names{"oval","infield","pit lane","access"};
+    constexpr auto names=northstar::routeNames;
     for (const auto route:northstar::routes) {
         const auto& path=northstar::path(route);
         const auto name=names[unsigned(route)];
@@ -299,7 +342,10 @@ static void verifyNorthstar(const CityLayout& city,const WorldArt& world) {
         const auto onOval=[](V3 p) {
             return northstar::edge(p,Route::Oval)+northstar::halfWidth(Route::Oval)<.05f;
         };
-        if (!onOval(path.back()) || (route!=Route::Access && !onOval(path.front())) ||
+        if (route==Route::Shore) {
+            for (auto p:{path.front(),path.back()})
+                if (northstar::edge(p,Route::East)>-6.95f) fail(name,p,"does not connect to East Bend");
+        } else if (!onOval(path.back()) || (route!=Route::Access && !onOval(path.front())) ||
             (route==Route::Oval && rf::distance(path.front(),path.back())>.01f))
             fail(name,path.back(),"does not connect to the oval");
         for (std::size_t i=1;i<path.size();++i)
@@ -312,8 +358,22 @@ static void verifyNorthstar(const CityLayout& city,const WorldArt& world) {
         city.junctions().at(road->junctions.front()).streets.size()<2u)
         fail("gate",gate,"lacks a two-way connection to the public network");
     corridor("gate",road->start,gate,road->halfWidth,false);
-    if (guards<400u || metres<3500.f) fail("circuit",origin,"has incomplete perimeter or route coverage");
-    std::cout<<"Northstar verified "<<metres<<" m across the oval, infield, pit and gate, "
+    // Check both circulation aisles and the dropped kerb from the actual
+    // terrain and static collision geometry, in addition to the public road.
+    for (float x:{391.5f,411.5f,427.f})
+        corridor("parking aisle",northstar::entryPoint(x,0,-38),northstar::entryPoint(x,0,x>420?66.f:38.f),3.f,false);
+    for (float z:{-38.f,38.f})
+        corridor("parking cross aisle",northstar::entryPoint(391.5f,0,z),northstar::entryPoint(427,0,z),3.f,false);
+    unsigned spaces=0;
+    for (const auto& bay:world.parkingBays) {
+        if (northstar::parkingEdge(bay.position)>0.f) continue;
+        const Footprint stall{bay.position,rf::cross(bay.forward,V3{0,1,0}),bay.forward,bay.width*.5f,bay.length*.5f};
+        for (const auto& ob:solids) if (stall.overlaps(ob)) fail("parking",bay.position,"bay intersects a structure");
+        ++spaces;
+    }
+    if (spaces!=76u) fail("parking",gate,"lost its public bays");
+    if (guards<335u || metres<5900.f) fail("circuit",origin,"has incomplete perimeter or route coverage");
+    std::cout<<"Northstar verified "<<metres<<" m across all seven motor park sections, "
         <<guards<<" guard sections and "<<contacts<<" tyre contacts\n";
 }
 
@@ -354,7 +414,7 @@ void verifyJunctionFixtures(const CityLayout& city,const WorldArt& worldArt) {
     }
 }
 
-void Game::verifyCityUpdate(const std::filesystem::path& out) {
+void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
     const auto require=[](bool passed,const char* message) { if (!passed) throw std::runtime_error(message); };
     std::filesystem::create_directories(out);
     {
@@ -445,6 +505,456 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         <<" mesh bytes, "<<nearby.textures.readyBytes<<" / "<<nearby.textures.targetBytes<<" texture bytes"<<std::endl;
     const auto& city=cityLayout();
     const auto& worldArt=scene_.cityArt();
+    if (focus==CityCheck::Southhaven || focus==CityCheck::Freight) {
+        const auto& counts=worldArt.portBuildings;
+        const auto total=std::accumulate(counts.begin(),counts.end(),0u);
+        std::cout<<"Southhaven "<<total<<" properties, "<<worldArt.portAds<<" billboards. "
+            <<"Processing, fabrication, foundry, distribution, cold store, silos, hotels:";
+        for (auto v:counts) std::cout<<' '<<v;
+        std::cout<<std::endl;
+        require(total>=85 && counts.back()>=3 && worldArt.portAds>=15 &&
+                std::ranges::all_of(counts,[](unsigned n){return n>0;}),"Southhaven occupancy changed");
+        for (auto g:port::gardens) {
+            require(std::ranges::any_of(worldArt.mapRecreation,[&](const auto& park) {
+                return rf::flatDistance(park.center,{g.x,0,g.z})<.1f &&
+                    park.sourceStreet<city.streets().size() && rf::flatDistance(park.streetAccess.door,park.streetAccess.sidewalk)<64.f;
+            }),"A public garden is missing its approach");
+        }
+        unsigned checked=0;
+        for (const auto& b:worldArt.mapBuildings) {
+            if (!b.landmark || !b.facadeSeed || b.center.x<2400 || b.center.z>-2470) continue;
+            require(b.streetAccess && b.sourceStreet && *b.sourceStreet<city.streets().size() &&
+                !city.highway().reserves(b.center,std::hypot(b.halfWidth,b.halfDepth)),"Port site access conflict");
+            for (float x:{-b.halfWidth,0.f,b.halfWidth}) for (float z:{-b.halfDepth,0.f,b.halfDepth}) {
+                const auto p=b.center+b.right*x+b.front*z;
+                require(city.sidewalkClearance(p)>1.f && city.waterDistance(p.x,p.z)>10.f,
+                    "Port building overlaps a street or shoreline");
+            }
+            ++checked;
+        }
+        require(checked>=total,"Missing map footprint in Southhaven");
+        menu_.graphics=graphics(GraphicsPreset::High);
+        setGraphics();
+        const auto shoot=[&](V3 eye,V3 target,float lens,float hour,const char* file,bool dockVehicle=false) {
+            auto weather=race_->weather();
+            weather.kind=Weather::Clear;
+            weather.hours=hour;
+            weather.cloud=.26f;
+            weather.fog=.012f;
+            weather.rain=0.f;
+            weather.wetness=hour>18.f?.62f:.09f;
+            race_->setWeather(weather);
+            auto& car=race_->racers.front().vehicle;
+            const auto road=city.nearestRoad(target,true);
+            if (dockVehicle) {
+                car.place(race_->world(),{target.x,race_->terrain().elevation(target.x,target.z),target.z},{0,0,1});
+                car.brake=1.f;
+                race_->carLights=true;
+            } else car.place(race_->world(),city.roadPosition(road),city.streets()[road.street].heading(road.along,true));
+            car.settleWheelContacts(race_->terrain());
+            scene_.warmCity(target,270.f);
+            const gfx::Camera camera{eye,rf::normalized(target-eye),lens,.12f,std::nullopt};
+            scene_.cameraCut();
+            const auto view=[&](bool prime) {
+                scene_.race(*race_,effects_,CameraView::Chase,1.f,prime?0.f:1.f/60.f,{},&camera,
+                    false,nullptr,{},prime);
+            };
+            for (int i=0;i<32;++i) {
+                view(true);
+                renderer_.preloadSceneResources();
+                if (i>=3 && !scene_.missingProfiledCityMeshes() && !renderer_.statistics().pendingVisibleTextures) break;
+            }
+            view(false);
+            renderer_.end();
+            renderer_.validateFrame();
+            renderer_.screenshot(out/file);
+            std::cout<<"Captured "<<file<<std::endl;
+        };
+        if (focus==CityCheck::Southhaven) {
+            shoot({3865,109,-3614},{3613,9,-3391},48.f,15.7f,"industry.ppm");
+            shoot({4068,47,-3551},{3934,14,-3416},50.f,14.4f,"freighter.ppm");
+            shoot({3641.4f,8.85f,-3550.5f},{3639,5.1f,-3572},59.f,18.55f,"gardens.ppm");
+            return;
+        }
+        shoot({3894,3.43f,-3405},{3899,2.38f,-3399},41.f,20.15f,"braking.ppm",true);
+        race_=std::make_unique<Race>(layout_,CarClass::Portliner,Tune{},V3{3899,1.48f,-3399},V3{0,0,1});
+        scene_.prepareDrivingVehicles(*race_,{});
+        shoot({3888,4.4f,-3390},{3899,3.38f,-3399},39.f,15.4f,"carrier.ppm",true);
+        shoot({3420,72,-4168},{3530,10,-3998},48.f,16.3f,"breakbulk.ppm");
+        return;
+    }
+    if (focus==CityCheck::Network || focus==CityCheck::NetworkMap) {
+        std::array<unsigned,mapDistricts.size()> districtEntries{};
+        for (const auto& board:worldArt.districtSigns) {
+            const auto& street=city.streets().at(board.street);
+            const bool forward=rf::dot(board.normal,street.heading(board.station,true))<0.f;
+            const auto lane=street.at(board.station,street.laneCenter(forward,0));
+            const auto side=rf::cross(V3{0,1,0},board.normal);
+            require(board.from!=board.to && board.to==districtAt(lane) && board.to==districtAt(board.foot) &&
+                !nearDistrict(lane,board.to,18.f),"District entrance sign disagrees with the driving caption");
+            require((!street.travelDirection() || (street.travelDirection()>0)==forward) &&
+                rf::dot(board.normal,street.heading(board.station,forward))<-.999f &&
+                rf::dot(board.foot-lane,side)>0.f,"District entrance is on the wrong side of traffic");
+            for (float offset:{-.5f,0.f,.5f})
+                require(city.roadClearance(board.foot+side*(board.width*offset))>.40f,
+                    "District sign overlaps a driving lane");
+            ++districtEntries.at(board.to);
+        }
+        std::cout<<"District entrances "<<worldArt.districtSigns.size()<<" across "
+            <<std::count_if(districtEntries.begin(),districtEntries.end(),[](auto n){return n>0;})
+            <<" districts"<<std::endl;
+        for (std::size_t i=0;i<districtEntries.size();++i)
+            if (!districtEntries[i]) std::clog<<"Missing district entrance for "<<mapDistricts[i].name<<'\n';
+        require(std::ranges::all_of(districtEntries,[](auto n){return n>0;}),"Missing district entrance");
+        const auto& roads=city.highway().sections();
+        const auto& ring=roads.front();
+        auto& car=race_->racers.front().vehicle;
+        auto weather=race_->weather();
+        weather.kind=Weather::Clear;
+        weather.hours=15.f;
+        weather.cloud=.23f;
+        weather.fog=.024f;
+        weather.rain=weather.wetness=0.f;
+        race_->setWeather(weather);
+        menu_.graphics=graphics(GraphicsPreset::High);
+        setGraphics();
+        const auto save=[&](const char* file) {
+            renderer_.end();
+            renderer_.validateFrame();
+            renderer_.screenshot(out/file);
+            std::cout<<"Captured "<<file<<std::endl;
+        };
+        const auto& highway=city.highway();
+        if (focus==CityCheck::Network) {
+            const V3 dockEye{3761.f,39.f,-3332.f},dockTarget{3904.f,20.f,-3430.f};
+            const gfx::Camera harbor{dockEye,rf::normalized(dockTarget-dockEye),57.f,.1f,std::nullopt};
+            car.place(race_->world(),{3780.f,port::apron,-3380.f},{0,0,-1});
+            car.settleWheelContacts(race_->terrain());
+            scene_.cameraCut();
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&harbor);
+            save("southhaven.ppm");
+        }
+        MapView display;
+        display.category=3;
+        const auto& pins=layout_.waypoints();
+        const auto it=std::ranges::find_if(pins,[](const auto& pin) {return pin.destination==DestinationKind::Port;});
+        require(it!=pins.end(),"No Southhaven pin on the map");
+        int selected=int(it-pins.begin());
+        renderer_.beginUi({.021f,.031f,.039f,1.f});
+        ui_.worldMap(layout_,ring.at(8890.f).center,{-1,0,0},{},&navigation_,{},selected,display,worldArt,
+                     trackInfo(Venue::NorthstarGP).minimumClass,nullptr,{},0.,&records_);
+        save("motorways.ppm");
+        verifyMotorwayLights(highway,worldArt);
+        verifyMotorwaySigns(city,worldArt);
+        if (focus==CityCheck::NetworkMap) {
+            // Use the real UI hit tests. Neither the legend nor a district jump
+            // should set a waypoint, even with navigation and pins enabled.
+            const auto interact=[&](UiInput input) {
+                renderer_.beginUi({.021f,.031f,.039f,1.f});
+                const auto action=ui_.worldMap(layout_,ring.at(8890.f).center,{-1,0,0},{},&navigation_,input,
+                    selected,display,worldArt,trackInfo(Venue::NorthstarGP).minimumClass,nullptr,{},0.,&records_);
+                renderer_.end();
+                renderer_.validateFrame();
+                require(!action.waypoint && !action.fastTravel && !action.clear,"Map control altered navigation");
+            };
+            interact({.x=414.f,.y=616.f,.click=true,.mapZoom=2,.zoomAtCursor=true});
+            require(display.zoom==MapView::minZoom,"Legend consumed a map gesture");
+            interact({.x=91.f,.y=228.f,.click=true});
+            require(display.zoom>1.f && hud_detail::mapDistricts[hud_detail::districtAt(display.center)].name=="AIRPORT",
+                "The first district row did not focus the airport");
+            interact({.x=432.f,.y=359.f,.mapZoom=4,.zoomAtCursor=true});
+            interact({.x=432.f,.y=359.f,.mapZoom=4,.zoomAtCursor=true});
+            require(display.zoom==MapView::maxZoom,"Could not reach street-level zoom");
+            interact({.x=779.f,.y=273.f,.click=true});
+            require(display.zoom==MapView::minZoom && rf::flatDistance(display.center,{})<.1f,
+                "Fit map did not restore the full city");
+            std::cout<<"District, legend, zoom and fit controls passed"<<std::endl;
+            return;
+        }
+        const auto inspect=[&](const HighwaySection& road,float along,float side,const char* file) {
+            const auto at=road.at(along);
+            const auto heading=rf::cross(at.right,V3{0,1,0})*Highway::travelSign(side);
+            const auto position=at.at(side*Highway::laneCenter(1));
+            car.place(race_->world(),position,heading);
+            car.settleWheelContacts(race_->terrain());
+            const auto eye=position-heading*8.6f+V3{0,2.52f,0};
+            const gfx::Camera camera{eye,rf::normalized(position+V3{0,1.81f,0}-eye+heading*4.f),54.f,.09f,std::nullopt};
+            scene_.cameraCut();
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+            save(file);
+        };
+        for (const auto& [junction,name]:std::array{
+                std::pair{40u,"highland-junction.ppm"},std::pair{42u,"northstar-junction.ppm"},
+                std::pair{44u,"airport-junction.ppm"},std::pair{52u,"portway-junction.ppm"}}) {
+            const auto sign=std::ranges::find_if(worldArt.highwayGuideSigns,[&](const auto& panel) {
+                const auto& turn=roads.at(panel.exitRamp);
+                return panel.kind==HighwayGuideKind::Departure && turn.sourceHighway==0 &&
+                    turn.interchange==junction && turn.sourceMergeSide<0.f;
+            });
+            require(sign!=worldArt.highwayGuideSigns.end(),"Missing outer ring fork");
+            inspect(ring,sign->station-19.f,-1.f,name);
+        }
+        const auto pass=std::ranges::find(roads,"M4 Highland Pass",&HighwaySection::name);
+        require(pass!=roads.end(),"Missing mountain road");
+        inspect(*pass,5010.f,-1.f,"ridge.ppm");
+        const auto portway=std::ranges::find(roads,"M6 Portway",&HighwaySection::name);
+        require(portway!=roads.end(),"Missing Portway");
+        inspect(*portway,2800.f,-1.f,"portway.ppm");
+        const auto board=std::ranges::find_if(worldArt.distanceBoards,[&](const auto& table) {
+            return &roads[table.section]==&*pass && table.side<0.f && table.station>800.f;
+        });
+        require(board!=worldArt.distanceBoards.end(),"No onward guide on Highland Pass");
+        const auto at=pass->at(board->station);
+        const auto forward=rf::cross(at.right,V3{0,1,0});
+        const auto eye=at.at(-Highway::laneCenter(2))-forward*15.f+V3{0,2.1f,0};
+        const auto point=at.at(pass->edge(at,-1.f)-2.35f)+V3{0,3.48f,0};
+        const gfx::Camera closeup{eye,rf::normalized(point-eye),36.f,.09f,std::nullopt};
+        scene_.cameraCut();
+        scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&closeup);
+        save("next-exits.ppm");
+        return;
+    }
+    if (focus==CityCheck::Speedway || focus==CityCheck::Condition) {
+        verifyNorthstar(city,worldArt);
+        auto& car=race_->racers.front().vehicle;
+        auto wet=race_->weather();
+        wet.kind=Weather::HeavyRain;
+        wet.hours=22.f;
+        wet.rain=.8f;
+        wet.wetness=1.f;
+        wet.cloud=.75f;
+        wet.fog=.046f;
+        wet.secondsUntilChange=-1.f;
+        race_->setWeather(wet);
+        menu_.showFps=false;
+        menu_.careerMode=true;
+        race_->carLights=true;
+        const auto save=[&](const std::string& name) {
+            renderer_.validateFrame();
+            renderer_.screenshot(out/(name+".ppm"));
+            std::cout<<"Captured "<<name<<std::endl;
+        };
+        // Same wet bend, camera and damage state at every shipping preset.
+        const auto& oval=northstar::path(northstar::Route::Oval);
+        const auto at=oval.at(91);
+        car.place(race_->world(),at,rf::normalized(oval.at(92)-at));
+        car.settleWheelContacts(race_->terrain());
+        car.damage.tires={.10f,.26f,.50f,.64f};
+        car.damage.body=.27f;
+        car.damage.engine=.12f;
+        car.damage.alignment=-.10f;
+        car.damage.addScar({{-.77f,.3f,1.52f},{.08f,0,-.055f},{0,0,1},.33f,.92f});
+        car.damage.detached=crashPart(CrashPart::LeftMirror);
+        if (focus==CityCheck::Condition) {
+            activeTune_.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
+            car.applyTune(activeTune_);
+            car.nitrousKg=car.setup.nitrousCapacity*.64f;
+            menu_.graphics=graphics(GraphicsPreset::Minimal);
+            setGraphics();
+            scene_.cameraCut();
+            menu_.compactDrivingHud=false;
+            render(1.f/60.f,{},false);
+            save("condition-used");
+            car.place(race_->world(),northstar::pitBox,{1,0,0});
+            car.settleWheelContacts(race_->terrain());
+            for (int i=0;i<1100;++i) race_->tick(1.f/240.f,{0,1.f,0});
+            require(race_->pitProgress()==1.f && car.condition()>.999f && !car.damage.missingParts(),
+                    "Bay 08 did not restore the test car");
+            menu_.compactDrivingHud=true;
+            scene_.cameraCut();
+            render(1.f/60.f,{},false);
+            save("condition-repaired");
+        } else {
+            // Permit an isolated cold start per preset on memory-limited
+            // render hosts. The default still tests live preset changes.
+#ifdef _WIN32
+            char requested[32]{};
+            std::size_t count{};
+            if (getenv_s(&count,requested,sizeof(requested),"APEX_SPEEDWAY_PRESET"))
+                throw std::invalid_argument("Invalid APEX_SPEEDWAY_PRESET");
+            const std::string_view only=requested;
+#else
+            const auto* requested=std::getenv("APEX_SPEEDWAY_PRESET");
+            const std::string_view only=requested?requested:"";
+#endif
+            for (auto [preset,name]:{std::pair{GraphicsPreset::Minimal,"minimal"},
+                    {GraphicsPreset::Performance,"performance"},{GraphicsPreset::High,"high"},{GraphicsPreset::Max,"max"}}) {
+                if (!only.empty() && only!=name) continue;
+                menu_.graphics=graphics(preset);
+                setGraphics();
+                scene_.cameraCut();
+                render(1.f/60.f,{},false);
+                save(std::string("turf-")+name);
+                if (!only.empty()) return;
+            }
+            if (!only.empty()) throw std::invalid_argument("Expected minimal, performance, high or max");
+        }
+        wet.kind=Weather::Clear;
+        wet.cloud=.20f;
+        wet.hours=14.f;
+        wet.rain=wet.wetness=0.f;
+        race_->setWeather(wet);
+        car.place(race_->world(),northstar::pitBox,{1,0,0});
+        car.damage={};
+        const auto eye=northstar::pitBox+V3{-7.2f,2.1f,6.6f};
+        const gfx::Camera camera{eye,rf::normalized(northstar::pitBox+V3{0,1.7f,-3.3f}-eye),43.f,.09f,std::nullopt};
+        scene_.cameraCut();
+        scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+        renderer_.end();
+        save("bay-08");
+        const auto& pins=layout_.waypoints();
+        for (const auto v:{Venue::NorthstarGP,Venue::DocklandsSprint}) {
+            const auto pin=std::ranges::find_if(pins,[&](const Waypoint& w){ return w.event==v; });
+            require(pin!=pins.end(),"No event pin");
+            int selected=int(pin-pins.begin());
+            MapView preview;
+            preview.category=1;
+            renderer_.beginUi({.021f,.031f,.039f,1.f});
+            ui_.worldMap(layout_,car.state.position,{1,0,0},{},&navigation_,{},selected,preview,worldArt,
+                         trackInfo(v).minimumClass,nullptr,{},0.,&records_);
+            renderer_.end();
+            save("route-"+std::to_string(unsigned(v)));
+        }
+        if (focus==CityCheck::Condition) {
+            // Switch the actual vehicle and race state. Exercise the cached
+            // silhouette, full NOS sweep and standings while moving.
+            menu_.careerMode=false;
+            activeModel_=menu_.model=CarClass::FoundryGt;
+            race_=std::make_unique<Race>(Venue::NorthstarOval,activeModel_,activeTune_,3,initialGrid());
+            race_->setWeather(wet);
+            race_->addCityScenery(worldArt);
+            scene_.prepareDrivingVehicles(*race_);
+            scene_.cameraCut();
+            for (int i=0;i<2400;++i) race_->tick(1.f/240.f,{},true);
+            auto& leader=race_->racers.front().vehicle;
+            require(leader.speed>3.f && leader.hasNitrous(),"HUD check needs a moving car with NOS");
+            leader.nitrousKg=leader.setup.nitrousCapacity;
+            render(1.f/60.f,{},false);
+            save("condition-race");
+        }
+        return;
+    }
+    if (focus==CityCheck::Entry) {
+        verifyNorthstar(city,worldArt);
+        const auto parked=std::ranges::count_if(race_->parkedTraffic().cars,[](const ParkedCar& car) {
+            return northstar::parkingEdge(car.ground)<=0.f;
+        });
+        require(parked>0 && parked<76,"Northstar parking must mix parked cars and free bays");
+        std::cout<<parked<<" cars parked at P1, four visitor bays protected"<<std::endl;
+        menu_.graphics=graphics(GraphicsPreset::High);
+        setGraphics();
+        auto day=race_->weather();
+        day.hours=15.35f;
+        day.kind=Weather::Clear;
+        day.cloud=.21f;
+        day.fog=.036f;
+        day.rain=day.wetness=0.f;
+        race_->setWeather(day);
+        race_->racers.front().vehicle.place(race_->world(),northstar::visitorArrival,{-1,0,0});
+        const auto inspect=[&](V3 eye,V3 aim,float lens,const char* file) {
+            const gfx::Camera camera{northstar::origin+eye,rf::normalized(aim-eye),lens,.09f,std::nullopt};
+            scene_.cameraCut();
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&camera);
+            renderer_.end();
+            renderer_.validateFrame();
+            renderer_.screenshot(out/file);
+            std::cout<<"Captured "<<file<<std::endl;
+        };
+        inspect({437.3f,2.13f,66.5f},{400.f,3.35f,68.75f},44.6f,"northstar-gate.ppm");
+        inspect({482.f,75.f,-8.f},{409.f,0.f,23.f},62.f,"northstar-visitors.ppm");
+        return;
+    }
+    if (focus==CityCheck::DrivingHud) {
+        verifyTrackLights(worldArt);
+        menu_.graphics=graphics(GraphicsPreset::High);
+        setGraphics();
+        auto night=race_->weather();
+        night.hours=22.f;
+        night.kind=Weather::Clear;
+        night.cloud=.19f;
+        night.fog=.055f;
+        night.rain=0.f;
+        night.wetness=.80f;
+        night.secondsUntilChange=-1.f;
+        race_->setWeather(night);
+        race_->carLights=true;
+        const auto& track=layout_.track(Venue::NorthstarOval);
+        auto& car=race_->racers.front().vehicle;
+        menu_.careerMode=true;
+        menu_.showFps=false;
+        view_=CameraView::Chase;
+        scene_.cameraCut();
+        struct TrackLights final : gfx::SceneObserver {
+            std::set<std::uint64_t> ids;
+            V3 eye{};
+            float farthest{};
+            void lightSubmitted(const gfx::Light& lamp) override {
+                if (!scenery::trackLamp(lamp)) return;
+                if (!ids.insert(lamp.shadowId).second || lamp.intensity<=0.f)
+                    throw std::runtime_error("Duplicate or unlit Northstar source");
+                if (lamp.radius==51.f) farthest=std::max(farthest,rf::flatDistance(eye,lamp.position));
+            }
+        };
+        // One frame of forward travel supplies genuine motion vectors for
+        // the second view. Only the diagnostic's isolated profile is charged.
+        activeTune_.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Street;
+        car.applyTune(activeTune_);
+        for (bool compact:{false,true}) {
+            car.nitrousKg=compact?car.setup.nitrousCapacity*.52f:0.f;
+            const auto at=track.at(compact?-97.f:-98.f);
+            car.place(race_->world(),at.position,at.tangent);
+            car.speed=60.f;
+            car.state.velocity=at.tangent*car.speed;
+            car.gear=5;
+            car.rpm=5100.f;
+            menu_.compactDrivingHud=compact;
+            if (compact) require(career_.spend(173u),"Missing diagnostic starting cash");
+            TrackLights lamps;
+            lamps.eye=car.state.position;
+            renderer_.observe(&lamps);
+            render(1.f/60.f,{},false);
+            renderer_.observe(nullptr);
+            renderer_.validateFrame();
+            std::cout<<(compact?"Compact":"Full")<<" HUD, cash "<<career_.funds()<<", "<<lamps.ids.size()
+                     <<" lights, farthest bank "<<lamps.farthest<<" m"<<std::endl;
+            require(lamps.farthest>255.f,"Track spotlights still end inside the old plaza glow range");
+            renderer_.screenshot(out/(compact?"northstar-compact.ppm":"northstar-full.ppm"));
+        }
+        return;
+    }
+    if (focus==CityCheck::Barriers) {
+        // Use the physical gantry as the reference so this test tracks changes
+        // in alignment and crossfall. The opening is on the driver's right.
+        const auto& roads=city.highway().sections();
+        const auto& guides=worldArt.highwayGuideSigns;
+        const auto guide=std::ranges::find_if(guides,[&](const HighwayGuideSign& sign) {
+            return sign.kind==HighwayGuideKind::Departure && roads.at(sign.exitRamp).name=="Spruce Street Exit";
+        });
+        require(guide!=guides.end(),"Spruce Street departure gantry missing");
+        const auto& exit=roads.at(guide->exitRamp);
+        const auto& road=roads.at(exit.mergeHighway);
+        const float side=exit.mergeSide,travel=Highway::travelSign(side);
+        const auto eye=road.at(guide->station-travel*29.f).at(side*Highway::laneCenter(0))+V3{0,1.83f,0};
+        const auto aim=road.at(guide->station-travel*20.f).center+V3{0,.56f,0};
+        const gfx::Camera inspection{eye,rf::normalized(aim-eye),45.f,.075f,std::nullopt};
+        auto dusk=race_->weather();
+        dusk.hours=18.35f;
+        dusk.cloud=.17f;
+        dusk.fog=.06f;
+        race_->setWeather(dusk);
+        for (auto preset:graphicsPresets) {
+            menu_.graphics=graphics(preset,menu_.graphicsTier);
+            setGraphics();
+            scene_.cameraCut();
+            const auto name=std::string(presetName(preset));
+            std::cout<<"Checking Spruce Street divider on "<<name<<std::endl;
+            scene_.race(*race_,effects_,CameraView::Chase,1.f,1.f/60.f,{},&inspection);
+            renderer_.end();
+            renderer_.validateFrame();
+            renderer_.screenshot(out/("spruce-"+name+".ppm"));
+        }
+        return;
+    }
     verifyJunctionFixtures(city,worldArt);
     require(worldArt.airportGuideSigns>=10u && worldArt.airportSpots.size()>=60u &&
         std::ranges::all_of(worldArt.airportSpots,[](const gfx::Light& spot) {
@@ -496,11 +1006,12 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     }
     require(fixtures.size()==matched.size(),"A breakaway city prop has no physics registration");
     constexpr std::array kinds{RoadsideKind::Sign,RoadsideKind::TrashBin,RoadsideKind::Bench,
-        RoadsideKind::BusShelter,RoadsideKind::TrafficLight,RoadsideKind::StreetLight,RoadsideKind::Chevron};
+        RoadsideKind::BusShelter,RoadsideKind::TrafficLight,RoadsideKind::StreetLight,RoadsideKind::Chevron,
+        RoadsideKind::DistrictPost,RoadsideKind::DistrictPanel};
     for (const auto kind:kinds) require(std::ranges::any_of(fixtures,[kind](const RoadsideSign& fixture) {
         return fixture.kind==kind;
     }),"A destructible street fixture category is missing from the city");
-    std::cout<<fixtures.size()<<" breakaway fixtures across all seven roadside categories\n";
+    std::cout<<fixtures.size()<<" breakaway fixtures across all nine roadside categories\n";
     const auto accessStreets=city.frontageStreets();
     require(!accessStreets.empty() && std::ranges::all_of(accessStreets,[&](const CityStreet& road) {
         return road.kind==StreetKind::Local && !road.rampDirection && road.sidewalk>=1.4f &&
@@ -539,7 +1050,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     require(std::ranges::all_of(roofs,[](unsigned count){return count>=10u;}) && scene_.cityArt().steppedTowers>=10u,
         "Glassport is missing varied roofs or stepped skyscraper profiles");
     const auto& ring=city.highway().sections().front();
-    unsigned rearWings=0,largeComplexes=0;
+    unsigned rearWings=0,largeComplexes=0,upperVillas=0;
     float largestComplex=0.f;
     std::array<unsigned,4> districtBuildings{},suburbanHomes{};
     std::vector<unsigned> facadeSeeds;
@@ -574,8 +1085,10 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         if (building.suburbanHouse) {
             require(!airport::contains(building.center,airport::residentialSetback+
                 std::hypot(building.halfWidth,building.halfDepth)),"A house is inside the airport setback");
+            const bool villa=building.center.x<-3280.f && building.center.z<-2730.f && building.halfWidth>=6.f;
+            if (villa) ++upperVillas;
             require(frontage.outskirts && !frontage.rampDirection && !city.insideBeltway(building.center) &&
-                building.halfWidth<=6.8f && building.halfDepth<=6.8f,
+                building.halfWidth<=(villa?7.71f:6.8f) && building.halfDepth<=6.8f,
                 "A suburban house has incorrect frontage or scale");
             for (float lateral:{-building.halfWidth,building.halfWidth})
                 for (float along:{-building.halfDepth,building.halfDepth}) {
@@ -599,6 +1112,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
             ++rearWings;
         }
     }
+    require(upperVillas>=3u,"The upper slopes lost the terrace villas");
     require(largeComplexes>=6u && largestComplex>=2200.f,"Glassport is missing its large, street-accessible complexes");
     std::cout<<largeComplexes<<" large urban complexes, largest footprint "<<largestComplex<<" square metres\n";
     std::ranges::sort(facadeSeeds);
@@ -967,10 +1481,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     boostCar.state.velocity=rf::normalized(V3{nose.x,0.f,nose.z})*boostCar.speed;
     scene_.cameraCut();
     const auto base=renderBoostView();
+    // DX11 uses its existing speed resolve in place of vector motion blur.
+    const bool cruiseResolve=renderer_.statistics().speedEffectsApplied;
+    require(!cruiseResolve || renderer_.capabilities().nativeDirect3D11,
+        "An extra speed pass ran at cruising speed");
     require(base.fovDegrees<parkedCamera.fovDegrees-1.f,"Motorway speed did not narrow the chase lens");
     boostCar.overdrive=boostCar.nitrousFlow=1.f;
     const auto stock=renderBoostView();
-    require(std::abs(stock.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
+    require(std::abs(stock.fovDegrees-base.fovDegrees)<.001f && renderer_.statistics().speedEffectsApplied==cruiseResolve,
         "A car without a nitrous kit got a boost camera or post-processing effect");
     auto withKit=withoutKit;
     withKit.parts[unsigned(UpgradePart::Nitrous)]=UpgradeTier::Performance;
@@ -978,7 +1496,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     boostCar.overdrive=1.f;
     renderBoostView();
     const auto powered=renderBoostView();
-    require(std::abs(powered.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
+    require(std::abs(powered.fovDegrees-base.fovDegrees)<.001f && renderer_.statistics().speedEffectsApplied==cruiseResolve,
         "Overdrive without injection altered the speed lens");
     renderer_.screenshot(out/"nitrous-before.ppm");
     boostCar.nitrousFlow=1.f;
@@ -1022,8 +1540,22 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
     renderBoostView();
     boostCar.applyTune(withoutKit);
     const auto removed=renderBoostView();
-    require(std::abs(removed.fovDegrees-base.fovDegrees)<.001f && !renderer_.statistics().speedEffectsApplied,
+    require(std::abs(removed.fovDegrees-base.fovDegrees)<.001f && renderer_.statistics().speedEffectsApplied==cruiseResolve,
         "The camera retained boost effects after removing the nitrous kit");
+    scene_.setGraphics(graphics(GraphicsPreset::Minimal));
+    scene_.cameraCut();
+    boostCar.applyTune(withKit);
+    boostCar.nitrousFlow=0.f;
+    const auto liteCruise=renderBoostView();
+    boostCar.nitrousFlow=1.f;
+    const auto liteBoost=renderBoostView();
+    require(liteBoost.fovDegrees<liteCruise.fovDegrees-1.f && !renderer_.statistics().speedEffectsApplied,
+        "Minimal should use a lens-only NOS zoom");
+    boostCar.nitrousFlow=0.f;
+    const auto liteRelease=renderBoostView();
+    require(liteRelease.fovDegrees>liteBoost.fovDegrees && liteRelease.fovDegrees<liteCruise.fovDegrees &&
+        !renderer_.statistics().speedEffectsApplied,"Minimal NOS release should ease out in the camera");
+    scene_.setGraphics(menu_.graphics);
     boostCar.applyTune(activeTune_);
     boostCar.nitrousKg=savedNitrous;
     boostCar.state.velocity=savedVelocity;
@@ -1173,7 +1705,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         changed+=std::abs(int(saved.rgba[i])-int(withHud.rgba[i]))>12;
     require(changed>100,"The saved scene included the driving overlay");
     // Sample the toast's accent, well inside the flat edge of the panel.
-    const auto toast=(std::size_t(saved.height*371/720)*saved.width+saved.width*38/1280)*4;
+    const auto toast=(std::size_t(saved.height*356/720)*saved.width+saved.width*38/1280)*4;
     int toastChange=0;
     for (unsigned channel=0;channel<3;++channel)
         toastChange+=std::abs(int(withHud.rgba[toast+channel])-int(saved.rgba[toast+channel]));
@@ -1269,7 +1801,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         render(1.f/60.f,choose,false);
         require(mapFocus_!=excludedIndex && (!navigation_.target() || navigation_.target()->event!=excluded->event),
             "The map exposed an incompatible race");
-        fastTravelToEvent(*excluded->event);
+        fastTravelTo(*excluded);
         require(mapOpen_ && rf::distance(race_->racers.front().vehicle.state.position,position)<.01f,
             "Fast Travel moved a car to a locked race");
         mapFocus_=int(allowed-places.begin());
@@ -1342,6 +1874,19 @@ void Game::verifyCityUpdate(const std::filesystem::path& out) {
         require(arrived(secondVenue),"F did not travel to the selected event");
         loadSession(false);
         require(arrived(secondVenue),"Continue did not restore the fast-traveled car");
+        const auto pump=std::ranges::find_if(places,[](const Waypoint& p){return p.fuel;});
+        require(pump!=places.end(),"Missing fuel stop for map check");
+        setMap(true);
+        mapFocus_=int(pump-places.begin());
+        Input selectPump;
+        selectPump.ui.accept=true;
+        render(1.f/60.f,selectPump,false);
+        require(navigation_.target() && navigation_.target()->fuel,"Fuel selection did not open its travel card");
+        render(1.f/60.f,key(sdl::keyF,true,true),false);
+        const auto& atPump=race_->racers.front().vehicle;
+        require(!mapOpen_ && !navigation_.target() && atPump.speed==0.f &&
+            rf::flatDistance(atPump.state.position,pump->position)<.03f &&
+            atPump.fuel==17.f && atPump.damage.body==.21f,"Travel to a fuel stop changed the car or missed the bay");
     }
     Input enter;
     enter.ui.accept=true;

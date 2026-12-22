@@ -217,9 +217,7 @@ void Game::startCareerWorld(std::optional<std::pair<V3,V3>> spawn,std::optional<
     const auto& home=cityLayout().facility(Facility::Safehouse);
     const auto launch=spawn.value_or(careerPosition_.value_or(std::pair{home.stall(),home.outward}));
     const auto& profile=pending?*pending:career_;
-    auto next=prepareOpenWorldRace(profile.active(),profile.car().tune,launch);
-    next->keepPlayerCondition();
-    profile.car().install(next->racers.front().vehicle);
+    auto next=prepareOpenWorldRace(profile.active(),profile.car().tune,launch,&profile.car());
     prepareDrivingView(*next,weather_.sample(),lightsOn_,profile.character());
     if (pending) career_=std::move(*pending);
     menu_.model=career_.active();
@@ -268,7 +266,7 @@ void Game::startCareerRace() {
 }
 void Game::openRepair(bool towing,const GarageSite* site) {
     recordCareerCar();
-    if (site) activeRepair_=site;
+    if (site || !towing) activeRepair_=site; // No site means roadside service.
     else if (race_) activeRepair_=&cityLayout().nearestRepair(race_->racers.front().vehicle.state.position);
     else if (careerPosition_) activeRepair_=&cityLayout().nearestRepair(careerPosition_->first);
     else activeRepair_=&cityLayout().repairShop();

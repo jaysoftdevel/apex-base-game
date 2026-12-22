@@ -18,6 +18,7 @@ void Game::setMap(bool open) {
     if (mapOpen_ && !open) scene_.cameraCut();
     mapOpen_=open;
     if (open) {
+        mapView_.previewDestination=false;
         mapFocus_=-1;
         const auto& places=layout_.waypoints();
         const auto focus=std::find_if(places.begin(),places.end(),[&](const Waypoint& place) {
@@ -32,17 +33,16 @@ void Game::setMap(bool open) {
     }
     if (platform_.window) SDL_ShowCursor(drivingView()?0:1);
 }
-void Game::fastTravelToEvent(Venue venue) {
-    if (!mapOpen_ || screen_!=Screen::Race || !race_ || !race_->freeDrive() || unsigned(venue)>=venueCount)
-        return;
-    if (!raceUnlocked(venue,careerCarRating(activeModel_,activeTune_).raceClass,
-            menu_.careerMode?career_.level():careerMaximumLevel)) return;
+void Game::fastTravelTo(const Waypoint& pin) {
+    if (!mapOpen_ || screen_!=Screen::Race || !race_ || !race_->freeDrive() ||
+        !routeAvailable(pin)) return;
+    const auto arrival=layout_.travelArrival(pin);
+    if (!arrival) return;
     auto& vehicle=race_->racers.front().vehicle;
-    const auto& arrival=layout_.event(venue);
-    prepareCity(arrival.position);
+    const auto& [position,heading]=*arrival;
+    prepareCity(position);
     const auto departure=vehicle.state;
-    vehicle.place(race_->world(),arrival.position,arrival.forward);
-    vehicle.settleWheelContacts(race_->terrain());
+    vehicle.place(race_->world(),position,heading);
     try {
         prepareDrivingView(*race_,weather_.sample(),lightsOn_,
             menu_.careerMode?std::optional(career_.character()):std::nullopt);
@@ -51,6 +51,7 @@ void Game::fastTravelToEvent(Venue venue) {
         vehicle.settleWheelContacts(race_->terrain());
         throw;
     }
+    race_->setArrivalHeading(heading);
     audio_.resetListener();
     step_=jsd::FixedStep(drivingStep,maxDrivingSteps);
     reverseHold_=resetNotice_=fuelNoticeTime_=0.f;
@@ -84,10 +85,8 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
     const auto event=raceEventKey(venue,format,rules);
     const RaceRules aiRules=rules.value_or(RaceRules{division,menu_.difficulty});
     auto next=std::make_unique<Race>(venue,car,tune,raceEventLaps(event),
-        grid,freeDrive,RaceGrid::Full,aiRules);
-    prepareCity(layout_.track(venue).at(freeDrive?-14.f:trackInfo(venue).type==EventType::Drag?-4.5f:-20.f).position,
-        next.get());
-    next->addCityScenery(scene_.cityArt());
+        grid,freeDrive,tournament?RaceGrid::Championship:RaceGrid::Full,aiRules);
+    next->racers.front().vehicle.bodyStyle=body_[unsigned(car)].installed;
     if (menu_.careerMode) {
         next->keepPlayerCondition();
         career_.car().install(next->racers.front().vehicle);
@@ -96,6 +95,9 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
         if (const auto& condition=openCondition_[unsigned(car)])
             condition->apply(next->racers.front().vehicle);
     }
+    prepareCity(layout_.track(venue).at(freeDrive?-14.f:trackInfo(venue).type==EventType::Drag?-4.5f:-20.f).position,
+        next.get());
+    next->addCityScenery(scene_.cityArt());
     if (!freeDrive) next->racingLine();
     prepareDrivingView(*next,weather_.sample(),lightsOn_,
         menu_.careerMode?std::optional(career_.character()):std::nullopt);
@@ -107,7 +109,7 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
     beginDriving(venue,car,tune);
 }
 std::pair<V3,V3> Game::openWorldSpawn(std::optional<Venue> after) const {
-    if (after && airportRace(*after)) {
+    if (after && (airportRace(*after) || northstarRace(*after))) {
         const auto& event=layout_.event(*after);
         return {event.position,event.forward};
     }
@@ -116,17 +118,24 @@ std::pair<V3,V3> Game::openWorldSpawn(std::optional<Venue> after) const {
     const auto lane=layout_.recoveryPoint(approach.position,approach.tangent);
     return !after && lastOpenPosition_?*lastOpenPosition_:lane;
 }
-std::unique_ptr<Race> Game::prepareOpenWorldRace(CarClass model,Tune tune,const std::pair<V3,V3>& spawn) {
+std::unique_ptr<Race> Game::prepareOpenWorldRace(CarClass model,Tune tune,const std::pair<V3,V3>& spawn,
+                                                  const OwnedCar* owner,const DrivingCondition* condition) {
     auto next=std::make_unique<Race>(layout_,model,tune,spawn.first,spawn.second);
+    auto& player=next->racers.front().vehicle;
+    player.bodyStyle=body_[unsigned(model)].installed;
+    if (owner) {
+        next->keepPlayerCondition();
+        owner->install(player);
+    }
+    if (condition) condition->apply(player);
     prepareCity(spawn.first,next.get());
     next->addCityScenery(scene_.cityArt());
     return next;
 }
 void Game::startOpenWorld(std::optional<Venue> after) {
     const auto start=openWorldSpawn(after);
-    auto next=prepareOpenWorldRace(menu_.model,menu_.tune,start);
-    if (const auto& condition=openCondition_[unsigned(menu_.model)])
-        condition->apply(next->racers.front().vehicle);
+    const auto& saved=openCondition_[unsigned(menu_.model)];
+    auto next=prepareOpenWorldRace(menu_.model,menu_.tune,start,nullptr,saved?&*saved:nullptr);
     prepareDrivingView(*next,weather_.sample(),lightsOn_);
     race_=std::move(next);
     menu_.tournamentRace=menu_.worldReturn=false;
@@ -231,10 +240,16 @@ void Game::tickResults(float dt) {
     }
 }
 
-bool Game::resetCar() {
+bool Game::resetCar(bool service) {
     if (!race_) return false;
-    const bool empty=race_->racers.front().vehicle.fuel<=.001f;
-    if (!race_->resetPlayer()) {
+    auto& car=race_->racers.front().vehicle;
+    const bool empty=car.fuel<=.001f;
+    const bool world=bool(race_->openWorld());
+    if (world) navigation_.update(cityLayout(),car.state.position);
+    const auto route=world && navigation_.target() && !navigation_.arrived() && !navigation_.unavailable()
+        ?navigation_.path():std::span<const V3>{};
+    const bool repair=service && race_->freeDrive() && !menu_.careerMode;
+    if (!race_->resetPlayer(repair?ResetMode::Service:ResetMode::Position,route)) {
         if (race_->freeDrive() || (race_->countdown()<=0.f && !race_->finished() && !race_->racers.front().progress.done())) {
             fuelNotice_="NO CLEAR RESET POINT";
             fuelNoticeTime_=2.5f;
@@ -243,8 +258,9 @@ bool Game::resetCar() {
     }
     audio_.resetListener();
     fuelNoticeTime_=0.f;
-    if (empty && race_->openWorld() && !menu_.careerMode) {
-        fuelNotice_="TRAVEL RESERVE ADDED";
+    if (world) navigation_.update(cityLayout(),car.state.position);
+    if (repair) {
+        fuelNotice_=empty && world?"CAR SERVICED   /   TRAVEL RESERVE ADDED":"CAR SERVICED";
         fuelNoticeTime_=3.f;
     }
     reverseHold_=0.f;
@@ -290,9 +306,15 @@ void Game::tick(float dt,const Input& input,const DrivingAdvance* prepared) {
         }
     }
     resetNotice_=std::max(0.f,resetNotice_-dt);
-    if (input.recover) {
-        if (menu_.careerMode && player.disabled()) { openRepair(true); return; }
-        resetCar();
+    if (input.recover || input.service) {
+        // Position-only wins if both keys arrive in the same frame.
+        const bool service=input.service && !input.recover;
+        if (resetCar(service) && service && menu_.careerMode && race_->freeDrive()) {
+            // Offer the existing paid services at the safe reset position. A tow
+            // would take the car to a different road, losing the chosen heading.
+            openRepair(false);
+            return;
+        }
     }
     if (input.lights) race_->carLights=lightsOn_=!lightsOn_;
     if (input.camera) {
@@ -365,8 +387,11 @@ DrivingAdvance Game::advanceDriving(float dt,const Input& input) {
         return result;
     }
     result.waterRecoveries=race_->waterRecoveries();
+    // Navigation is stable until the driving job joins. Pass a borrowed view
+    // only for this step, including automatic boundary and water recovery.
+    const auto route=race_->openWorld()?navigation_.path():std::span<const V3>{};
     step_.advance(dt,[&](float h) {
-        race_->tick(h,control);
+        race_->tick(h,control,false,route);
         const auto hits=race_->takeRoadsideImpacts();
         audio_.updateVehicleAudio(h,*race_,audioGain(menu_.audio.game),input.horn,hits);
         result.roadside.insert(result.roadside.end(),hits.begin(),hits.end());

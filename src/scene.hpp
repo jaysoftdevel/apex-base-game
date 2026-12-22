@@ -18,6 +18,7 @@
 #include "world_art.hpp"
 
 namespace relay {
+struct LoadingCar;
 
 enum class CareerCharacter : unsigned char;
 namespace scene_detail { struct ViewBounds; }
@@ -68,12 +69,13 @@ public:
     void preparePreviewRoom(WorkshopRoom);
     void previewGarage(const gfx::Camera&,V3 target,float time,float dt,CarClass=productionCar,
                        WorkshopRoom=WorkshopRoom::Performance,float headlights=0.f);
+    void loadingShot(const LoadingCar&,float seconds);
     void cameraCut();
     float cityCameraSurface(V3 position) const;
     static constexpr float garageCameraMinimum=.22f;
     void setGraphics(const GraphicsOptions& options) {
         options_=options;
-        minimalRain_=options==graphics(GraphicsPreset::Minimal);
+        minimalPreset_=options==graphics(GraphicsPreset::Minimal);
     }
     void setViewport(int width,int height) {
         viewportHeight_=std::max(1,height);
@@ -108,7 +110,7 @@ private:
     void drawMetro(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
     void drawAircraft(const WorldArt&,const scene_detail::ViewBounds&,const OutdoorLight&,float limit);
     void drawPlayerLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,const CityLighting&,
-                          std::span<const Wheel>);
+                          std::span<const Wheel>,V3 eye);
     void drawTurnLights(const VehicleArt&,unsigned lod,const Mat4&,const VehicleLook&,V3 eye,float distance,unsigned carIndex);
     void drawNpcBeam(const VehicleArt&,unsigned lod,const Mat4&,float distance,float headlight,const Damage&,
                      unsigned carIndex);
@@ -124,19 +126,19 @@ private:
     void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,
         float night,float fog,float reach);
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);
-    void drawWorld(WorldArt&,const gfx::Camera&,const scene_detail::ViewBounds&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr);
+    void drawWorld(WorldArt&,const gfx::Camera&,const scene_detail::ViewBounds&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr,float fixtureGain=1.f);
     void drawPedestrians(const WorldArt&,const scene_detail::ViewBounds&,const WeatherFrame&);
     void drawParkedCars(const ParkedTraffic&,const scene_detail::ViewBounds&,float wetness);
     void drawRoute(const Race&,const scene_detail::ViewBounds&);
     void drawNavigation(const Navigation&);
     void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
-                           const VehicleLook&,float rideOffset);
+                           const VehicleLook&,float rideOffset,bool cinema=false);
     gfx::Renderer& renderer_;
     const OpenWorld& map_;
     DriverArt drivers_;
     std::array<std::unique_ptr<VehicleArt>,carModelCount> vehicles_;
     bool trafficPrepared_{};
-    bool minimalRain_{};
+    bool minimalPreset_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);
     float aspect_=16.f/9.f;
     int viewportWidth_=1920,viewportHeight_=1080;
@@ -151,6 +153,9 @@ private:
     void releaseWorldArt(const WorldArt&);
     std::array<std::unique_ptr<WorldArt>,4> dealerRooms_;
     std::unique_ptr<WorldArt> showcase_;
+    std::array<gfx::TextureId,3> loadingImages_{};
+    std::pair<CarClass,unsigned> loadingModel_{CarClass::Count,0};
+    Color loadingPaint_{};
     WorldArt garage_;
     std::optional<CarClass> garagePreviewModel_;
     const WorldArt* garagePreviewRoom_{};

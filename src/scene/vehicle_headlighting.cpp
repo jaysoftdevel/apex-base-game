@@ -17,7 +17,7 @@ V3 damagedDirection(const VehicleArt& art,const Damage& damage,V3 point,V3 defor
 } // namespace
 
 void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
-                            const CityLighting& lighting,std::span<const Wheel> wheels) {
+                            const CityLighting& lighting,std::span<const Wheel> wheels,V3 eye) {
     const auto& damage=*look.damage;
     const float power=look.headlight*(1.f-damage.engine*.61f);
     const float candela=11600.f*lighting.beamPower*power;
@@ -96,6 +96,31 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
     }
     const RearLights rear{&art,&damage,pose,lod,0u,0.f,smooth(.045f,.90f,look.brake),look.headlight,1.f};
     drawRearLightSpill(rear,lighting.rearRoadFilm,1.f,true);
+    if (!look.drawInCamera || rear.brake<=.001f) return;
+    // A soft depth-tested halo follows each actual optic even without screen bloom.
+    // Share intensity over wide lenses rather than adding extra dynamic lights.
+    for (unsigned side=0;side<2;++side) {
+        const float output=art.lampOutput(damage,side,false,lod);
+        if (output<=0.f) continue;
+        const auto& lens=art.lamp(VehicleLampKind::Tail,side,lod);
+        const auto normal=rf::normalized(rf::transformVector(pose,lens.normal));
+        const auto surface=rf::transformPoint(pose,art.deformedPoint(damage,lens.position));
+        const auto sight=eye-surface;
+        if (rf::dot(sight,sight)<.04f) continue;
+        const float facing=smooth(.08f,.77f,rf::dot(normal,rf::normalized(sight)));
+        const float energy=output*rear.brake*facing*look.brakeLampGain;
+        if (energy<.004f) continue;
+        const bool strip=rf::length(lens.span)>.108f;
+        const float size=std::clamp(.142f+1.48f*lens.radius(),.19f,.346f);
+        const float alpha=energy*rf::mix(.14f,.22f,lighting.night)*(strip?.51f:1.f);
+        const int steps=strip?1:0;
+        for (int i=-steps;i<=steps;++i) {
+            const auto local=lens.position+lens.span*(.58f*float(i));
+            const auto at=rf::transformPoint(pose,art.deformedPoint(damage,local));
+            sceneSprites_.push_back({at+normal*.032f,{},{2.85f,.038f,.012f,alpha},
+                size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
+        }
+    }
 }
 
 void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,float headlight,

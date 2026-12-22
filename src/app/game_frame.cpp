@@ -37,7 +37,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const auto confirmCapture=[&] {
         // Never burn the previous confirmation into a new menu screenshot.
         if (!captureUi && screenshotToastTime_>0.f)
-            ui_.screenshotToast(rf::clamp(screenshotToastTime_/.38f));
+            ui_.screenshotToast(rf::clamp(screenshotToastTime_/.38f),drivingView());
     };
     const auto presentFrame=[&] {
         const auto began=timing?Clock::now():Clock::time_point{};
@@ -72,7 +72,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         const auto airTraffic=race_->airTraffic();
         const auto target=ui_.worldMap(layout_,position,heading,race_->freeDrive()?std::nullopt:std::optional(race_->track.venue()),
             directions,input.ui,mapFocus_,mapView_,scene_.cityArt(),careerCarRating(vehicle.model,activeTune_).raceClass,
-            menu_.careerMode?&career_:nullptr,airTraffic.planes(),race_->weather().seconds);
+            menu_.careerMode?&career_:nullptr,airTraffic.planes(),race_->weather().seconds,&records_,activeRules_?activeRules_->skill:menu_.difficulty);
         if (directions) {
             if (target.clear) directions->clear();
             else if (target.waypoint && !target.fastTravel && routeAvailable(*target.waypoint))
@@ -83,7 +83,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         renderer_.end();
         if (captureUi) saveScreenshot();
         if (present) presentFrame();
-        if (target.fastTravel) fastTravelToEvent(*target.fastTravel);
+        if (target.fastTravel) fastTravelTo(*target.fastTravel);
         return {};
     }
     ui_.setUnits(menu_.units);
@@ -157,11 +157,12 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         const auto* directions=race_->freeDrive()?&navigation_:nullptr;
         const auto& player=race_->racers.front().vehicle;
         ui_.setCompactDrivingHud(menu_.compactDrivingHud);
-        ui_.driving(*race_,layout_,view_,frontView,menu_.tournamentRace,championship_.round+1,
+        ui_.driving(*race_,layout_,scene_.vehicleArt(player.model).fitment(),view_,frontView,menu_.tournamentRace,championship_.round+1,
             careerCarRating(player.model,activeTune_,player.bodyStyle),
             fuelNoticeTime_>0.f?std::string_view(fuelNotice_):resetNotice_>0.f?
-                (waterReset_?"RETURNED TO STREET":race_->freeDrive()&&!menu_.careerMode?"CAR SERVICED":"CAR RESET"):
+                (waterReset_?"RETURNED TO STREET":"CAR RESET"):
                 std::string_view{},directions,scene_.cityArt().mapBuildings,menu_.careerMode?&career_:nullptr,dt,eventBoard,step_.alpha());
+        if (directions && !input.orbit.dragging) ui_.minimapPointer(*race_,input.ui,dt);
     }
     else if (screen_==Screen::Graphics) {
         renderer_.render();
@@ -183,7 +184,8 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         OwnedCar condition;
         if (menu_.careerMode) condition=career_.car();
         else condition.record(race_->racers.front().vehicle);
-        action=ui_.repairs(menu_.model,condition,menu_.careerMode?&career_:nullptr,towPending_,activeRepair_->label(),
+        action=ui_.repairs(menu_.model,condition,menu_.careerMode?&career_:nullptr,towPending_,
+            activeRepair_?activeRepair_->label():std::string_view{"Roadside service"},
             menu_.status,input.ui,focus_);
     } else if (screen_==Screen::CareerEvent) {
         action=ui_.careerEvent(career_,layout_.track(menu_.venue),careerRules_,menu_.status,input.ui,focus_);
@@ -304,7 +306,19 @@ bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
     const float dt=frameDelta(seconds);
     const bool focusPause=input.lostFocus && screen_==Screen::Race;
     const bool back=input.ui.back || focusPause || (input.lostFocus && screen_==Screen::GraphicsTest);
-    const bool toggleMap=!back && input.map && screen_==Screen::Race && race_;
+    // Resolve against the icons the driver actually saw, before the next
+    // physics tick moves the map. Opening the card never teleports on click.
+    const auto clickedPin=!back && !input.map && drivingView() && race_ && input.ui.click?
+        ui_.minimapPin(*race_,input.ui.x,input.ui.y):std::optional<Waypoint>{};
+    const bool openPin=clickedPin && routeAvailable(*clickedPin);
+    if (openPin) {
+        navigation_.select(cityLayout(),race_->racers.front().vehicle.state.position,*clickedPin);
+        mapView_.category=mapView_.area=0;
+        mapView_.ready=true;
+        mapView_.center=clickedPin->position;
+        mapView_.zoom=std::max(mapView_.zoom,4.f);
+    }
+    const bool toggleMap=openPin || (!back && input.map && screen_==Screen::Race && race_);
     if (toggleMap) setMap(!mapOpen_);
     if (focusPause) {
         setMap(false);

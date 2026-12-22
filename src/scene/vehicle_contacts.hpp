@@ -16,10 +16,10 @@ inline float underbodyOcclusion(bool ambient,bool casts,float night,float wetnes
 template<class Submit>
 void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,4>& wheels,
                      const Damage& damage,gfx::MeshId mesh,uint64_t serial,float visibility,
-                     float floorOpacity,Submit&& submitPatch,float treadVisibility=1.f) {
+                     float floorOpacity,Submit&& submitPatch,float treadVisibility=1.f,float surfaceLift=.048f) {
     // City paint sits 44 mm above the collision plane. Keep this receiver
     // just above the paint so a crossing cannot cut a slit into the mask.
-    constexpr float surfaceLift=.048f;
+    // Workshop tiles need only the small depth offset supplied by the caller.
     const auto patch=[&](unsigned slot,V3 origin,V3 x,V3 y,V3 z,float opacity) {
         if (visibility*opacity<.004f) return;
         gfx::Draw draw;

@@ -59,7 +59,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
         renderer_.resetHistory();
         scene_.cameraCut();
         benchmarkEffects_.clear();
-        benchmarkEffects_.configure(options.particles,options.decals);
+        benchmarkEffects_.configure(options.particles,options.decals,software);
 
         const auto* road=shot.from==shot.to?nullptr:&cityLayout().streetBetween(shot.from,shot.to);
         if (road) {

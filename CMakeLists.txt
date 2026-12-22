@@ -131,6 +131,7 @@ add_executable(apex-relay
     src/app/city_preload.cpp
     src/app/display.cpp
     src/app/driving_condition.cpp
+    src/app/drive_benchmark.cpp
     src/app/game.cpp
     src/app/game_benchmark.cpp
     src/app/game_career.cpp
@@ -144,6 +145,7 @@ add_executable(apex-relay
     src/app/game_session.cpp
     src/app/input.cpp
     src/app/launch_splash.cpp
+    src/app/startup_film.cpp
     src/app/loading_screen.cpp
     src/app/performance_trace.cpp
     src/app/preferences.cpp
@@ -156,6 +158,7 @@ add_executable(apex-relay
     src/hud/career.cpp
     src/hud/career_roster.cpp
     src/hud/career_status.cpp
+    src/hud/vehicle_diagram.cpp
     src/hud/career_progress.cpp
     src/hud/driving.cpp
     src/hud/graphics_menus.cpp
@@ -183,6 +186,23 @@ add_executable(apex-relay
     src/scene/race_effects.cpp)
 target_link_libraries(apex-relay PRIVATE relay-simulation relay-vorbis)
 target_compile_definitions(apex-relay PRIVATE APEX_RELAY_VERSION="${PROJECT_VERSION}")
+# Keep the icon available before any asset packs or graphics devices are loaded.
+if(WIN32)
+    enable_language(RC)
+    set(APEX_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/desktop/apex-relay.ico")
+    configure_file(desktop/apex-relay.rc.in "${CMAKE_CURRENT_BINARY_DIR}/apex-relay.rc" @ONLY)
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/apex-relay.rc"
+        PROPERTIES OBJECT_DEPENDS "${APEX_ICON_FILE}")
+    target_sources(apex-relay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/apex-relay.rc")
+else()
+    set(apex_icon "${CMAKE_CURRENT_SOURCE_DIR}/desktop/icons/apex-relay-128.png")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${apex_icon}")
+    file(READ "${apex_icon}" icon_hex HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," icon_bytes "${icon_hex}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/apex_icon.inc" CONTENT "@icon_bytes@" @ONLY)
+    target_include_directories(apex-relay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
 # Remove known retired files from pre-existing runtime output directories.
 set(retired_assets startup/relay-opening.film startup/relay-race-opening.film racing-splash.jpg startup/daybreak-garage.jpg airflow-credits.txt airflow.film opening.avi opening-river.avi opening-market.avi opening-tramway.avi
     opening-lakeshore.avi opening-orchard.avi opening-rainline.avi opening-exchange.avi
@@ -273,7 +293,9 @@ relay_configure_release()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(relay-tests tests/tests.cpp)
+    add_executable(relay-simulate-times EXCLUDE_FROM_ALL tools/simulate_times.cpp)
+    target_link_libraries(relay-simulate-times PRIVATE relay-simulation)
+    add_executable(relay-tests tests/tests.cpp src/hud/vehicle_diagram.cpp)
     target_link_libraries(relay-tests PRIVATE relay-simulation)
     add_executable(relay-audio-tests tests/audio_tests.cpp)
     target_link_libraries(relay-audio-tests PRIVATE relay-simulation)
@@ -295,4 +317,6 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_versions.py" "${RACE_ENGINE}")
     add_test(NAME relay-route-profile-comparison COMMAND "${JSD_GUARD_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_route_profiles.py")
+    add_test(NAME relay-drive-report COMMAND "${JSD_GUARD_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_drive_report.py")
 endif()

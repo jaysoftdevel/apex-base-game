@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cctype>
 #include <cstdlib>
 #include <frontier/jobs.hpp>
 #include <iostream>
@@ -38,11 +39,13 @@ bool pipelineEnabled() {
 }
 
 int runApexRelay(int argc,char** argv) {
+    const auto launched=Clock::now();
     try {
         if (argc==2 && std::string_view(argv[1])=="--version") {
             std::cout<<"Apex Relay "<<APEX_RELAY_VERSION<<'\n';
             return 0;
         }
+        configureWindowIdentity();
         constexpr auto desktopRendering=rf::DesktopRendering::PreferNative;
 #ifdef _WIN32
         const auto diagnosticRendering=desktopRendering;
@@ -50,6 +53,48 @@ int runApexRelay(int argc,char** argv) {
         constexpr auto diagnosticRendering=rf::DesktopRendering::Automatic;
 #endif
         const auto mode=argc>1?std::string_view(argv[1]):std::string_view{};
+        const bool drive=mode=="--drive-benchmark";
+        DriveConfig driveConfig;
+        bool driveWindow=false,driveOffscreen=false;
+        std::string_view driveSize;
+        std::optional<GraphicsPreset> drivePreset;
+        if (drive) {
+            bool valid=argc>=5 && *argv[2] && std::string_view(argv[3])=="--preset";
+            if (valid) {
+                std::string value=argv[4];
+                for (auto& ch:value) ch=char(std::toupper(static_cast<unsigned char>(ch)));
+                if (value=="MINIMAL") drivePreset=GraphicsPreset::Minimal;
+                if (value=="PERFORMANCE") drivePreset=GraphicsPreset::Performance;
+                if (value=="HIGH") drivePreset=GraphicsPreset::High;
+                if (value=="MAX") drivePreset=GraphicsPreset::Max;
+                for (int i=5;i<argc;++i) {
+                    const std::string_view option=argv[i];
+                    if (option=="--sampled" && !driveConfig.sampled) driveConfig.sampled=true;
+                    else if (option=="--snapshot" && !driveConfig.snapshot) driveConfig.snapshot=true;
+                    else if (option=="--offscreen" && !driveOffscreen) driveOffscreen=true;
+                    else if (option=="--fixed-step" && !driveConfig.fixedStep) driveConfig.fixedStep=true;
+                    else if (option=="--size" && i+1<argc && driveSize.empty()) {
+                        driveSize=argv[++i];
+                        if (driveSize.empty()) valid=false;
+                    } else if (option=="--seconds" && i+1<argc && !driveConfig.seconds) {
+                        const std::string_view seconds=argv[++i];
+                        const auto [end,error]=std::from_chars(seconds.data(),seconds.data()+seconds.size(),driveConfig.seconds);
+                        if (error!=std::errc{} || end!=seconds.data()+seconds.size() || !driveConfig.seconds) valid=false;
+                    }
+                    else if (option=="--windowed" && !driveWindow) driveWindow=true;
+                    else if (option=="--preset-scale" && !driveConfig.presetScale && !driveConfig.native) driveConfig.presetScale=true;
+                    else if (option=="--native" && !driveConfig.native && !driveConfig.presetScale) driveConfig.native=true;
+                    else valid=false;
+                }
+            }
+            if (driveConfig.sampled) driveConfig.fixedStep=true;
+            if (!valid || !drivePreset || (driveWindow && driveOffscreen) ||
+                (driveConfig.seconds && driveConfig.fixedStep)) {
+                std::cerr<<"Usage: apex-relay --drive-benchmark DIRECTORY --preset minimal|performance|high|max "
+                           "[--windowed | --offscreen] [--size WIDTHxHEIGHT] [--fixed-step | --sampled | --seconds N] [--preset-scale | --native] [--snapshot]\n";
+                return 2;
+            }
+        }
 #ifdef _WIN32
         if (mode=="--probe-renderer" && argc==2) {
             try {
@@ -97,14 +142,18 @@ int runApexRelay(int argc,char** argv) {
         const bool nightReference=mode=="--night-reference" ||
             mode=="--district-reference" || mode=="--road-reference" || mode=="--architecture-reference" || mode=="--streetscape-reference";
         const bool capture=mode=="--capture",benchmark=mode=="--benchmark",benchmarkSuite=mode=="--benchmark-suite",profile=mode=="--render-profile",
-            workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
-            verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update",
+            cinema=mode=="--capture-loading",workshop=mode=="--capture-workshop",newCar=mode=="--capture-car",career=mode=="--capture-career",
+            verifySession=mode=="--verify-session",verifyCityUpdate=mode=="--verify-city-update" ||
+            mode=="--verify-highway-barriers" || mode=="--verify-network" || mode=="--verify-network-map" || mode=="--verify-southhaven" || mode=="--verify-freight" ||
+            mode=="--verify-driving-hud" || mode=="--verify-northstar-entry" || mode=="--verify-speedway" || mode=="--verify-condition",
             captureFleet=mode=="--capture-fleet";
-        const bool diagnostic=capture || benchmark || benchmarkSuite || profile || routeProfile || nightReference || workshop || newCar || career ||
+        const bool diagnostic=drive || capture || benchmark || benchmarkSuite || profile || routeProfile || nightReference || cinema || workshop || newCar || career ||
             verifySession || verifyCityUpdate || captureFleet;
         const bool routeSizedWindow=(routeProfile || nightReference) && argc==6 &&
             std::string_view(argv[3])=="--size" && std::string_view(argv[5])=="--windowed";
-        const bool diagnosticWindow=routeSizedWindow || (diagnostic && argc==4 && std::string_view(argv[3])=="--windowed");
+        const bool driveScreen=drive && !driveOffscreen;
+        const bool driveFullscreen=driveScreen && !driveWindow && driveSize.empty();
+        const bool diagnosticWindow=driveScreen || routeSizedWindow || (diagnostic && argc==4 && std::string_view(argv[3])=="--windowed");
         const bool captureModel=newCar && argc==5 && std::string_view(argv[3])=="--model";
         auto capturedCar=productionCar;
         if (captureModel) {
@@ -117,15 +166,15 @@ int runApexRelay(int argc,char** argv) {
             }
             capturedCar=*selected;
         }
-        const bool captureSize=(capture || profile || routeProfile || nightReference || benchmark || benchmarkSuite || workshop || newCar ||
+        const bool captureSize=(capture || profile || routeProfile || nightReference || benchmark || benchmarkSuite || cinema || workshop || newCar ||
             verifyCityUpdate || captureFleet) &&
             (argc==5 || routeSizedWindow) && std::string_view(argv[3])=="--size";
         const bool fullHd=minimalProfile || maxProfile || benchmark || benchmarkSuite;
         int width=verifySession?480:fullHd?1920:capture || verifyCityUpdate?1024:1280;
         int height=verifySession?270:fullHd?1080:capture || verifyCityUpdate?576:720;
         bool sizeValid=true;
-        if (captureSize) {
-            const std::string_view size=argv[4];
+        if (captureSize || !driveSize.empty()) {
+            const std::string_view size=drive?driveSize:std::string_view(argv[4]);
             const auto space=size.find('x');
             const auto parse=[](std::string_view value,int& result) {
                 const auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),result);
@@ -134,10 +183,15 @@ int runApexRelay(int argc,char** argv) {
             sizeValid=space!=size.npos && parse(size.substr(0,space),width) && parse(size.substr(space+1),height) &&
                 width>=320 && width<=3840 && height>=180 && height<=2160;
         }
-        if (argc>1 && !devGarage && !tracePerformance && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
+        if (drive && (!sizeValid || width<960 || height<540)) {
+            std::cerr<<"Use --size WIDTHxHEIGHT from 960x540 to 3840x2160.\n";
+            return 2;
+        }
+        if (argc>1 && !devGarage && !tracePerformance && !drive && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
             std::cerr<<"Usage: apex-relay [--version | --capture DIRECTORY | --benchmark DIRECTORY | --render-profile DIRECTORY] [--windowed]\n"
                 "       apex-relay --benchmark DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --benchmark-suite DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --drive-benchmark DIRECTORY --preset minimal|performance|high|max [--windowed | --offscreen] [--size WIDTHxHEIGHT] [--fixed-step | --sampled | --seconds N] [--preset-scale | --native] [--snapshot]\n"
                 "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --minimal-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --max-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
@@ -150,6 +204,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --road-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --district-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --night-reference DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
+                "       apex-relay --capture-loading DIRECTORY [--size WIDTHxHEIGHT]\n"
                 "       apex-relay --capture-workshop DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-career DIRECTORY [--windowed]\n"
@@ -160,6 +215,15 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --backend-info\n"
                 "       apex-relay --verify-renderer\n"
                 "       apex-relay --verify-session\n"
+                "       apex-relay --verify-northstar-entry DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-condition DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-speedway DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-driving-hud DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-network DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-southhaven DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-freight DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-network-map DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
+                "       apex-relay --verify-highway-barriers DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --verify-city-update DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n";
             return 2;
         }
@@ -181,17 +245,44 @@ int runApexRelay(int argc,char** argv) {
         const bool interactive=!diagnostic;
         const auto install=rf::executableDirectory();
         std::optional<LaunchSplash> splash;
-        if (interactive) splash.emplace(install);
         const auto data=verifySession || verifyCityUpdate?scratch.directory:diagnostic?std::filesystem::path{}:userData();
         auto prefs=loadPreferences(data);
+        const std::vector<std::filesystem::path> packages{
+            install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
+        const auto assetRoot=install/"assets";
+        const bool looseVehicle=std::filesystem::is_regular_file(assetRoot/"vehicles"/"daybreak-20.glb");
+        if (!looseVehicle && std::any_of(packages.begin(),packages.end(),[](const auto& pack) {
+                return std::filesystem::exists(pack);
+            })) {
+            for (const auto& pack:packages)
+                if (!std::filesystem::is_regular_file(pack))
+                    throw std::runtime_error("Missing runtime package "+pack.filename().string());
+            jsd::mountAssetPackages(assetRoot,packages,{'A','R','P','A','K','M','1',0});
+        }
+        std::unique_ptr<StartupFilm> film;
+        if (interactive || driveScreen) {
+            jsd::Image opening;
+            const auto model=driveScreen?CarClass::FoundryGt:prefs.menu.model;
+            try {
+                film=std::make_unique<StartupFilm>(LoadingCar::selected(model,prefs.menu.tune,
+                    prefs.body[unsigned(model)].installed));
+                film->take(opening);
+            } catch (const std::exception& e) {
+                std::clog<<"Startup car unavailable: "<<e.what()<<'\n';
+            }
+            splash.emplace(std::move(opening));
+        }
 #ifdef NDEBUG
         prefs.menu.developmentGarage=devGarage;
 #else
         prefs.menu.developmentGarage=interactive;
 #endif
         const auto rendering=interactive || diagnosticWindow?desktopRendering:diagnosticRendering;
-        rf::Platform platform(!interactive&&!diagnosticWindow,width,height,interactive&&prefs.menu.fullscreen,
-                              title,{},rendering);
+        rf::Platform platform(!interactive&&!diagnosticWindow,width,height,driveFullscreen || (interactive&&prefs.menu.fullscreen),
+                              driveScreen?"Apex Relay  |  Glassport benchmark  |  Esc to stop":title,{},rendering);
+        if (driveScreen && !platform.window)
+            throw std::runtime_error("A desktop display is required for the on-screen benchmark");
+        setWindowIcon(platform.window);
         const auto driver=platform.graphicsDriver();
         const bool software=driver.isSoftware();
         if ((rtxProfile || max30Profile) && (software || driver.path!=rf::GraphicsPath::Direct3D12))
@@ -203,6 +294,16 @@ int runApexRelay(int argc,char** argv) {
         }
         if (prefs.adaptivePerformance && software)
             prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,relay::PerformanceTier::Software);
+        if (drive) {
+            prefs.adaptivePerformance=false;
+            prefs.menu.graphics=graphics(*drivePreset,software?PerformanceTier::Software:PerformanceTier::Accelerated);
+            auto& settings=prefs.menu.graphics.renderer;
+            settings.renderScale=driveConfig.initialScale(*drivePreset,settings.renderScale,platform.height);
+            settings.gpuProfiling=true;
+            settings.gpuTargetHz=0;
+            settings.frameInterpolation=false;
+            prefs.menu.vsync=false;
+        }
         if (profile || routeProfile || verifyCityUpdate) {
             if (maxProfile) {
                 // Use the same quality ceiling and shader configuration from startup
@@ -223,23 +324,11 @@ int runApexRelay(int argc,char** argv) {
         if (interactive && prefs.menu.resolution.width>0 && !applyDisplay(platform,prefs.menu.resolution,prefs.menu.fullscreen))
 #endif
             prefs.menu.resolution=prefs.menu.selectedResolution={};
-        const std::vector<std::filesystem::path> packages{
-            install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
-        const auto assetRoot=install/"assets";
-        const bool looseVehicle=std::filesystem::is_regular_file(assetRoot/"vehicles"/"daybreak-20.glb");
-        if (!looseVehicle && std::any_of(packages.begin(),packages.end(),[](const auto& pack) {
-                return std::filesystem::exists(pack);
-            })) {
-            for (const auto& pack:packages)
-                if (!std::filesystem::is_regular_file(pack))
-                    throw std::runtime_error("Missing runtime package "+pack.filename().string());
-            jsd::mountAssetPackages(assetRoot,packages,{'A','R','P','A','K','M','1',0});
-        }
         std::optional<LoadingScreen> loadingScreen;
-        if (interactive) {
+        if (interactive || driveScreen) {
             loadingScreen.emplace(platform,data);
             splash->capturePending(loadingScreen->screenshots());
-            loadingScreen->loadBackdrop(assetRoot,splash->takeArtwork());
+            loadingScreen->loadBackdrop(std::move(film),splash->takeArtwork());
             loadingScreen->begin("Starting Apex Relay",true);
             splash.reset();
         }
@@ -253,7 +342,9 @@ int runApexRelay(int argc,char** argv) {
         audio.setMaster(relay::audioGain(prefs.menu.audio.master));
         rf::gfx::RendererStartup startup;
         startup.warmup=software?rf::gfx::ShaderWarmup::Driving:rf::gfx::ShaderWarmup::All;
-        startup.deferOptionalWarmup=interactive;
+        // A benchmark must encounter the same first-use pipeline costs as a
+        // normal launch that completes the optional shader warmup budget.
+        startup.deferOptionalWarmup=interactive || driveScreen || (drive && !software);
         if (loadingScreen) startup.progress=[&](const auto& step) { shaderProgress(step,.08f,.64f); };
         if (capture) startup.progress=[](const auto& progress) {
             if (progress.phase=="Graphics ready")
@@ -274,34 +365,57 @@ int runApexRelay(int argc,char** argv) {
         }
         if (loadingScreen) loadingScreen->update("Loading interface",.74f);
         Interface ui(renderer,install/"assets");
-        if (loadingScreen) {
-            if (!loadingScreen->skipRequested()) {
+        if (loadingScreen || (drive && !software)) {
+            if (!loadingScreen || !loadingScreen->skipRequested()) {
                 struct YieldOptionalShaders {};
                 const auto deadline=Clock::now()+optionalShaderBudget;
                 try {
                     renderer.warmupDeferredShaders([&](const auto& step) {
                         shaderProgress(step,.77f,.15f);
                         if (step.completed<step.planned &&
-                            (loadingScreen->skipRequested() || Clock::now()>=deadline))
+                            ((loadingScreen && loadingScreen->skipRequested()) || Clock::now()>=deadline))
                             throw YieldOptionalShaders{};
                     });
                 } catch (const YieldOptionalShaders&) {
                     // The renderer can compile the remaining optional programs when needed.
                 }
             }
-            loadingScreen->update("Loading game data",.94f);
+            if (loadingScreen) loadingScreen->update("Loading game data",.94f);
         }
         Game game(platform,renderer,audio,ui,data,std::move(prefs));
+        if (drive) {
+            try {
+                game.driveBenchmark(jsd::utf8_path(argv[2]),*drivePreset,driveConfig,launched,
+                                    loadingScreen?&*loadingScreen:nullptr);
+            } catch (const jsd::shell::StartupCancelled&) {
+                std::cout<<"Drive cancelled. No complete result was recorded.\n";
+                return 130;
+            }
+            return 0;
+        }
         if (verifySession) {
             game.verifySession();
             return 0;
         }
         if (verifyCityUpdate) {
-            game.verifyCityUpdate(jsd::utf8_path(argv[2]));
+            const auto focus=mode=="--verify-network-map"?Game::CityCheck::NetworkMap:
+                mode=="--verify-network"?Game::CityCheck::Network:
+                mode=="--verify-southhaven"?Game::CityCheck::Southhaven:
+                mode=="--verify-freight"?Game::CityCheck::Freight:
+                mode=="--verify-highway-barriers"?Game::CityCheck::Barriers:
+                mode=="--verify-driving-hud"?Game::CityCheck::DrivingHud:
+                mode=="--verify-condition"?Game::CityCheck::Condition:
+                mode=="--verify-speedway"?Game::CityCheck::Speedway:
+                mode=="--verify-northstar-entry"?Game::CityCheck::Entry:Game::CityCheck::Complete;
+            game.verifyCityUpdate(jsd::utf8_path(argv[2]),focus);
             return 0;
         }
         if (career) {
             game.captureCareer(jsd::utf8_path(argv[2]));
+            return 0;
+        }
+        if (cinema) {
+            game.captureLoading(jsd::utf8_path(argv[2]));
             return 0;
         }
         if (workshop) {
@@ -347,6 +461,7 @@ int runApexRelay(int argc,char** argv) {
         if (tracePerformance) trace.emplace(platform,jsd::utf8_path(argv[2]));
         game.startInteractive(trace?&*trace:nullptr,*loadingScreen);
         loadingScreen->update("Opening main menu",1.f,true);
+        loadingScreen->finishStartup();
         Controls controls(platform);
         DrivingFrames frames(controls);
         const bool overlap=pipelineEnabled();

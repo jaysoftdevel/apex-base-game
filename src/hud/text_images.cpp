@@ -25,6 +25,7 @@ Interface::~Interface() {
         if (texture.value) renderer_.destroyTexture(texture);
     for (const auto& page:captionPages_)
         if (page.texture.value) renderer_.destroyTexture(page.texture);
+    if (diagramAtlas_.value) renderer_.destroyTexture(diagramAtlas_);
     if (titleShade_.value) renderer_.destroyTexture(titleShade_);
 }
 

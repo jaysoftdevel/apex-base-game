@@ -5,6 +5,7 @@
 #include <bitset>
 #include <chrono>
 #include <thread>
+#include <future>
 #include <unordered_set>
 
 namespace relay {
@@ -114,6 +115,7 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     if (race.openWorld() || (city_ && !city_->parkingBays.empty()))
         for (const auto model:AmbientTraffic::spawnModels) queue(model);
 
+    if (race.openWorld()) queue(CarClass::Portliner);
     const bool prepareTraffic=race.openWorld() && !trafficPrepared_;
     const bool preparePlayer=!race.racers.empty() && options_.geometry>0u;
     const auto total=missingModels.count()+std::size_t(prepareTraffic)+std::size_t(preparePlayer);
@@ -124,7 +126,16 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     for (unsigned index=0;index<carModelCount;++index) {
         if (!missingModels.test(index)) continue;
         report("Preparing vehicle models");
-        vehicleArt(static_cast<CarClass>(index));
+        const auto model=static_cast<CarClass>(index);
+        auto& slot=vehicles_.at(index);
+        if (!slot && loading && model!=race.racers.front().vehicle.model) {
+            // One outstanding decode caps memory pressure. The owner thread
+            // keeps presenting and polling controls until the asset is ready.
+            auto job=std::async(std::launch::async,[model]{return VehicleArt::prepareAsset(model);});
+            while (job.wait_for(std::chrono::milliseconds(3))!=std::future_status::ready)
+                report("Preparing vehicle models");
+            if (!slot) slot=std::make_unique<VehicleArt>(renderer_,model,job.get());
+        } else vehicleArt(model);
         ++completed;
     }
     if (preparePlayer) {
@@ -134,7 +145,12 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     }
     if (prepareTraffic) {
         report("Preparing city traffic");
-        AmbientTraffic::prepareNetwork();
+        if (loading) {
+            auto job=std::async(std::launch::async,[]{ AmbientTraffic::prepareNetwork(); });
+            while (job.wait_for(std::chrono::milliseconds(3))!=std::future_status::ready)
+                report("Preparing city traffic");
+            job.get();
+        } else AmbientTraffic::prepareNetwork();
         trafficPrepared_=true;
         ++completed;
     }
@@ -160,6 +176,7 @@ void Scene::releaseWorldArt(const WorldArt& world) {
         if (world.sunset.value) renderer_.destroyEnvironment(world.sunset);
 }
 Scene::~Scene() {
+    for (const auto texture:loadingImages_) if (texture.value) renderer_.destroyTexture(texture);
     if (tyreShade_.value) renderer_.destroyMesh(tyreShade_);
     if (markerMesh_.value) renderer_.destroyMesh(markerMesh_);
     renderer_.destroyMesh(trafficConeMesh_);
@@ -247,7 +264,7 @@ bool Scene::preloadDrivingView(const Race& drive,RaceEffects& effects,CameraView
         if (loading && slice==0u) loading("Loading visible textures",0.f);
         race(drive,effects,view,1.f,0.f,{},nullptr,false,nullptr,character,true);
         renderer_.preloadSceneResources();
-        const auto& uploads=renderer_.statistics();
+        const auto uploads=renderer_.statistics();
         const unsigned missing=missingProfiledCityMeshes();
         const auto state=warmup.step(missing,uploads.pendingVisibleTextures,uploads.meshUploadBytes!=0,
                                      uploads.mipUploadBytes!=0,uploads.texturePreparedPending);
@@ -268,9 +285,11 @@ void Scene::streamCity(float dt) {
     // Keep resident coverage and defer detail when the archive worker is full.
     auto staging=renderer_.tryBackgroundMeshStaging();
     if (!staging) return;
-    const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points).subspan(1):
+    const auto ahead=roadReadAhead_.speed>0.f?std::span<const V3>(roadReadAhead_.points):
         std::span<const V3>(&cityStreamAhead_,1);
-    cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr,dt);
+    const auto& turns=roadReadAhead_.junctions;
+    cityBuild_->advance(cityStreamEye_,ahead,cityStreamGuard_?&*cityStreamGuard_:nullptr,dt,
+                        std::span(turns.exits).first(turns.count),roadReadAhead_.speed);
 }
 
 unsigned Scene::missingProfiledCityMeshes() const {

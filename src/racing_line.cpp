@@ -1,3 +1,4 @@
+#include "vehicle/service_brakes.hpp"
 #include "racing_line.hpp"
 
 #include <algorithm>
@@ -52,6 +53,9 @@ RacingLine::RacingLine(const Track& track,const CarSpec& car):length_(track.leng
         const auto sample=track.at(float(i)*spacing_);
         const V3 center=horizontal(sample.position);
         const auto usable=[&](float direction) {
+            // The motor park has independent circuit paving, with no public
+            // street islands. Its width already excludes kerbs and pit entries.
+            if (northstarRace(track.venue())) return width;
             float reach=0.f;
             for (float offset=.50f;offset<width+.50f;offset+=.50f) {
                 const float next=std::min(offset,width);
@@ -149,7 +153,7 @@ void RacingLine::update(const Vehicle& car,const WeatherSurface& terrain) {
     const float geared=spec.redline*(2.f*rf::pi/60.f)*wheelRadius/(spec.gears[spec.gearCount-1]*setup.finalDrive);
     const float powerLimited=std::cbrt(.84f*power/std::max(.16f,.61f*setup.dragArea));
     const float topSpeed=rf::clamp(std::min(geared,powerLimited),14.f,130.f);
-    const float brakeForce=2.f*setup.brakeTorque/wheelRadius;
+    const float brakeForce=service_brakes::torqueGain*2.f*setup.brakeTorque/wheelRadius;
     const float brakeFade=1.f-.30f*smooth((float(current.heat)/16.f-.51f)/.49f);
     const float tireHealth=1.f-.44f*float(current.wear)/24.f;
 
@@ -176,7 +180,7 @@ void RacingLine::update(const Vehicle& car,const WeatherSurface& terrain) {
         const float lateral=gravity*std::max(.2f,grip*load+point.bank);
         point.limit=std::min(topSpeed*topSpeed,.97f*lateral/k);
         point.target=std::min(topSpeed*topSpeed*.982f,.80f*lateral/k);
-        point.braking=std::max(2.1f,std::min(gravity*grip*.91f,brakeForce/mass*brakeFade)+gravity*point.grade);
+        point.braking=std::max(2.1f,std::min(gravity*grip*.91f*service_brakes::peakBite,brakeForce/mass*brakeFade)+gravity*point.grade);
     }
     for (unsigned sweep=0;sweep<2;++sweep) {
         for (std::size_t i=points_.size();i>0;--i) {

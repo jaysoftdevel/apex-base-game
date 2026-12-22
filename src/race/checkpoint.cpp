@@ -109,11 +109,11 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         // They are only valid as race rivals in that release's checkpoint.
         constexpr unsigned formerTrafficFirst=retiredConceptFirst+1u;
         constexpr auto formerTrafficCheckpoint=RaceCheckpoint(37);
-        const auto trafficModels=carModelCount-unsigned(CarClass::GritlineCompact);
+        const auto trafficModels=unsigned(CarClass::Portliner)-unsigned(CarClass::GritlineCompact);
         if (rival && format==formerTrafficCheckpoint && model>=formerTrafficFirst && model<formerTrafficFirst+trafficModels)
             model=unsigned(CarClass::GritlineCompact)+(model-formerTrafficFirst);
         const bool trafficModel=rival && (format==currentRaceCheckpoint || format==formerTrafficCheckpoint) &&
-            model<carModelCount && trafficVariant(CarClass(model));
+            model<unsigned(CarClass::Portliner) && trafficVariant(CarClass(model));
         if (!trafficModel && model>=(previousRoster?sourceSlots:checkpointCarSlots(format))) invalid();
         const bool changedModel=!previousRoster && model!=unsigned(v.model);
         if (changedModel && !migrateFleet) invalid();

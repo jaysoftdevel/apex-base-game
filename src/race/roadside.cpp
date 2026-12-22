@@ -38,6 +38,10 @@ PropPhysics propPhysics(const RoadsideSign& prop) {
     case RoadsideKind::TrafficLight: return {107.f,8.8f,610.f,205.f,.55f,.11f,.11f,.51f,.53f};
     case RoadsideKind::StreetLight: return {143.f,10.4f,850.f,275.f,.53f,.10f,.12f,.40f,.60f};
     case RoadsideKind::Chevron: return {2.3f,.04f,.04f,0.f,.26f,.025f,.44f,.67f,0.f};
+    case RoadsideKind::DistrictPost: return {12.f,3.1f,52.f,21.f,.57f,.14f,.12f,.46f,.28f};
+    case RoadsideKind::DistrictPanel:
+        // Half-extents give four times their product in square metres.
+        return {2.4f+22.f*prop.halfExtent.x*prop.halfExtent.y,2.4f,48.f,0.f,.49f,.12f,.35f,.86f,.18f};
     case RoadsideKind::Sign: break;
     }
     // Wide direction signs use two mounting posts and a heavier crossbar.
@@ -97,6 +101,7 @@ void Race::addObstacles(std::span<const WorldObstacle> obstacles) {
         roadsideAppearances_[appearance]=index;
         auto& prop=roadsideSigns_.emplace_back();
         prop.barrierMounted=obstacle.barrierMounted;
+        prop.releasePanel=obstacle.releasePanel;
         prop.appearance=appearance;
         prop.position=p;
         prop.halfExtent=obstacle.halfExtent;
@@ -267,12 +272,51 @@ void Race::emitRoadsideImpact(RoadsideSign& prop,V3 position,V3 normal,float jou
         std::min(joules,45000.f),broke,prop.body});
 }
 
+void Race::detachDistrictPanel(const RoadsideSign& post) {
+    if (post.releasePanel>=roadsideAppearances_.size()) return;
+    const auto index=roadsideAppearances_[post.releasePanel];
+    if (index==noProp) return;
+    auto& plate=roadsideSigns_[index];
+    if (plate.kind!=RoadsideKind::DistrictPanel || plate.broken) return;
+    createRoadsideBody(index);
+    world_.motionType(plate.body,jsd::MotionType::Dynamic);
+    if (!plate.moving) movingRoadsideSigns_.push_back(index);
+    plate.pendingRelease=false;
+    plate.moving=plate.broken=true;
+    plate.restTime=0.f;
+    plate.releaseTime=roadsideTime_;
+    fallenSigns_.push_back(index);
+
+    // Share the motion at the lower bracket just as the bolts shear. Apply
+    // equal and opposite impulses, including the lever arms of both bodies.
+    const auto stem=world_.state(post.body),face=world_.state(plate.body);
+    const V3 joint=face.position-V3{0,.56f*plate.halfExtent.y,0};
+    const auto velocity=[&](const jsd::BodyState& s) {
+        return s.velocity+rf::cross(s.angularVelocity,joint-s.position);
+    };
+    const auto difference=velocity(stem)-velocity(face);
+    const float speed=rf::length(difference);
+    if (speed<.001f) return;
+    const V3 axis=difference*(1.f/speed);
+    const auto compliance=[&](jsd::Body body,const jsd::BodyState& s) {
+        const auto basis=rf::compose({},s.rotation);
+        const std::array axes{rf::transformVector(basis,{1,0,0}),rf::transformVector(basis,{0,1,0}),
+                              rf::transformVector(basis,{0,0,1})};
+        return inverseContactMass(world_.massProperties(body),joint-s.position,axis,axes);
+    };
+    const float impulse=std::min(speed/(compliance(post.body,stem)+compliance(plate.body,face)),
+                                 propPhysics(plate).mountImpulse);
+    world_.impulseAt(plate.body,axis*impulse,joint);
+    world_.impulseAt(post.body,axis*(-impulse),joint);
+}
+
 void Race::collideRoadside(RoadsideSign& prop,const jsd::Contact& hit,bool vehicleContact) {
     const bool broke=vehicleContact && prop.pendingRelease && !prop.broken;
     if (vehicleContact) prop.pendingRelease=false;
     if (broke) {
         prop.broken=true;
         fallenSigns_.push_back(roadsideSignBodies_.at(prop.body.value));
+        if (prop.kind==RoadsideKind::DistrictPost) detachDistrictPanel(prop);
     }
     if (!prop.broken && !vehicleContact) return;
     emitRoadsideImpact(prop,hit.position,hit.a==prop.body?hit.normal:hit.normal*-1.f,

@@ -1,4 +1,5 @@
 #include "performance_trace.hpp"
+#include <deque>
 #include "benchmark_telemetry.hpp"
 
 #include <frontier/platform.hpp>
@@ -148,7 +149,7 @@ struct FrameRow {
     unsigned width{},height{},outputWidth{},outputHeight{},draws{},triangles{},pendingMeshes{},particles{},lights{};
     std::size_t meshBytes{},mipBytes{};
     std::size_t residentMeshBytes{},residentTextureBytes{};
-    double uploadCpuMs{},uploadFenceMs{};
+    double uploadCpuMs{},uploadFenceMs{},lightsCpuMs{},instancesCpuMs{};
     unsigned localLights{},lightReferences{},shadowUpdates{};
     unsigned sceneDraws{},culledDraws{},indirectDraws{},gpuDrivenInstances{},lightClusters{};
     unsigned preparationWorkers{},indirectCommands{},workerCommandLists{},commandRecordingLanes{};
@@ -175,6 +176,8 @@ std::string_view signal(const FrameRow& row,bool software) {
         *hardware.system.ramTotalMiB-*hardware.system.ramUsedMiB<512. && hardware.process.faults.value_or(0)>0.;
     const bool vramPressure=row.gpuBudgetBytes && row.gpuUsageBytes>=row.gpuBudgetBytes;
     if (ramPressure || vramPressure) return "memory pressure signal";
+    if (row.lightsCpuMs>=wall*.25) return "light clustering or GL buffer update";
+    if (row.instancesCpuMs>=wall*.25) return "instance packing or GL buffer update";
     if (row.gpu && row.gpu->total>=wall*.68) return software?"software renderer work":"GPU work";
     if (row.uploadFenceMs>=wall*.25) return "upload fence wait";
     if (row.queueWaitMs>=wall*.42) return "GPU queue wait";
@@ -202,6 +205,23 @@ std::filesystem::path sessionDirectory(const std::filesystem::path& output) {
 }
 }
 
+std::optional<double> currentThreadMilliseconds() noexcept {
+    return threadMilliseconds();
+}
+
+std::optional<double> processMilliseconds() noexcept {
+#ifdef _WIN32
+    FILETIME creation{},exit{},kernel{},user{};
+    if (GetProcessTimes(GetCurrentProcess(),&creation,&exit,&kernel,&user))
+        return double(ticks(kernel)+ticks(user))*.0001;
+#else
+    timespec cpu{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&cpu)==0)
+        return double(cpu.tv_sec)*1000.+double(cpu.tv_nsec)*.000001;
+#endif
+    return {};
+}
+
 FrameMeasurement::FrameMeasurement(FramePhases& phases) noexcept
     :phases_(phases),started_(threadMilliseconds()),previous_(jsd::setAssetReadStatistics(&phases.assets)) {}
 FrameMeasurement::~FrameMeasurement() {
@@ -213,9 +233,10 @@ void FrameMeasurement::finish() noexcept {
 }
 
 struct PerformanceTrace::State {
-    State(const rf::Platform& platform,const std::filesystem::path& output)
+    State(const rf::Platform& platform,const std::filesystem::path& output,bool fullDrive)
         :directory(sessionDirectory(output)),driver(platform.graphicsDriver()),telemetry(platform) {
-        rows.reserve(historyLimit);
+        // Keep every presented frame of long benchmarks. Live gameplay retains its ring.
+        keepAll=fullDrive;
         worker=std::jthread([this](std::stop_token stop) {
             try {
                 ProcessCounters process;
@@ -282,7 +303,7 @@ struct PerformanceTrace::State {
               "next_simulation_ms,simulation_overlap_ms,simulation_join_ms,preparation_workers,indirect_commands,"
               "worker_command_lists,command_recording_lanes,opaque_depth_prepass,graph_passes,graph_transitions,"
               "graph_aliases,graph_reused_bytes,async_compute_dispatches,async_particle_sprites,async_occlusion,async_shadowed_fog,"
-              "async_shadow_tiles\n";
+              "async_shadow_tiles,gl_light_grid_cpu_ms,gl_instance_stream_cpu_ms\n";
         const bool dx11=driver.path==rf::GraphicsPath::Direct3D11;
         const bool dx12=driver.path==rf::GraphicsPath::Direct3D12;
         std::vector<double> times;
@@ -292,7 +313,7 @@ struct PerformanceTrace::State {
         unsigned peakInstances{},reflectionFrames{},shadowFrames{},dlssFrames{},fsr2Frames{};
         std::map<std::string,std::vector<double>> scenarios;
         for (std::size_t i=0;i<rows.size();++i) {
-            const auto& row=rows[(rows.size()==historyLimit?(cursor+i)%rows.size():i)];
+            const auto& row=rows[(!keepAll && rows.size()==historyLimit?(cursor+i)%rows.size():i)];
             const auto& p=row.phases;
             frames<<row.atMs<<','<<row.frame<<','<<std::setprecision(9)<<frameTime(row)
                 <<','<<std::setprecision(3)<<p.frameMs;
@@ -351,7 +372,10 @@ struct PerformanceTrace::State {
                 <<','<<row.commandRecordingLanes<<','<<row.opaqueDepthPrepass<<','<<row.graphPasses
                 <<','<<row.graphTransitions<<','<<row.graphAliases<<','<<row.graphReusedBytes
                 <<','<<row.asyncComputeDispatches<<','<<row.asyncParticleSprites
-                <<','<<row.asyncOcclusion<<','<<row.asyncShadowedFog<<','<<row.asyncShadowTiles<<'\n';
+                <<','<<row.asyncOcclusion<<','<<row.asyncShadowedFog<<','<<row.asyncShadowTiles;
+            field(frames,!dx11 && !dx12?std::optional(row.lightsCpuMs):std::nullopt);
+            field(frames,!dx11 && !dx12?std::optional(row.instancesCpuMs):std::nullopt);
+            frames<<'\n';
             reflectionFrames+=row.dxrReflections;
             shadowFrames+=row.dxrShadows;
             dlssFrames+=row.dlssActive;
@@ -420,7 +444,8 @@ struct PerformanceTrace::State {
     std::mutex mutex;
     std::condition_variable_any ready;
     HardwareSample hardware;
-    std::vector<FrameRow> rows;
+    bool keepAll{};
+    std::deque<FrameRow> rows;
     std::size_t cursor{},last{};
     // Written by the sampler and inspected only after joining that thread.
     std::size_t trendSamples{};
@@ -430,8 +455,8 @@ struct PerformanceTrace::State {
     std::jthread worker;
 };
 
-PerformanceTrace::PerformanceTrace(const rf::Platform& platform,const std::filesystem::path& output)
-    :state_(std::make_unique<State>(platform,output)) {}
+PerformanceTrace::PerformanceTrace(const rf::Platform& platform,const std::filesystem::path& output,bool fullDrive)
+    :state_(std::make_unique<State>(platform,output,fullDrive)) {}
 PerformanceTrace::~PerformanceTrace() {
     try { finish(); }
     catch (const std::exception& error) { std::cerr<<"Apex Relay frame timing could not be saved: "<<error.what()<<'\n'; }
@@ -460,6 +485,8 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     row.prepareMs=graphics.preparationMilliseconds;
     row.meshCpuMs=graphics.meshStreamingCpuMilliseconds;
     row.uploadCpuMs=graphics.resourceStreamingCpuMilliseconds;
+    row.lightsCpuMs=graphics.lightGridCpuMilliseconds;
+    row.instancesCpuMs=graphics.instanceStreamCpuMilliseconds;
     row.uploadFenceMs=graphics.uploadFenceWaitMilliseconds;
     row.gpuUsageBytes=graphics.gpuMemoryUsageBytes;
     row.gpuBudgetBytes=graphics.gpuMemoryBudgetBytes;
@@ -512,7 +539,7 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
         const std::lock_guard lock(s.mutex);
         row.hardware=s.hardware;
     }
-    if (s.rows.size()<historyLimit) {
+    if (s.keepAll || s.rows.size()<historyLimit) {
         s.last=s.rows.size();
         s.rows.push_back(std::move(row));
     } else {
@@ -522,6 +549,18 @@ void PerformanceTrace::record(const FramePhases& phases,const rf::gfx::Statistic
     }
     s.waitingForInterval=true;
     collectGpu(graphics);
+}
+
+BenchmarkUsage PerformanceTrace::lastUsage() const {
+    const auto& s=*state_;
+    if (s.rows.empty()) return {};
+    auto result=s.rows[s.last].hardware.system;
+    if (s.driver.isSoftware()) {
+        result.gpuPercent.reset();
+        result.vramUsedMiB.reset();
+        result.vramTotalMiB.reset();
+    }
+    return result;
 }
 
 void PerformanceTrace::collectGpu(const rf::gfx::Statistics& graphics) {

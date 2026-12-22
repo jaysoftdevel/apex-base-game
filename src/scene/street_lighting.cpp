@@ -1,4 +1,5 @@
 #include "scenery/junction_lighting.hpp"
+#include "scenery/track_lighting.hpp"
 #include "street_lighting.hpp"
 #include "draw_helpers.hpp"
 #include "race.hpp"
@@ -16,6 +17,7 @@ void balanceStreetLampPools(WorldArt& world) {
     });
     for (unsigned index=0;index<world.streetLights.size();++index) {
         const auto& optic=world.lights[world.streetLights[index]];
+        if (scenery::trackLamp(optic)) continue;
         const bool motorway=optic.spotPattern==gfx::SpotPattern::Roadway;
         const float reach=motorway?94.f:39.f;
         float crowd=0.f;
@@ -24,6 +26,7 @@ void balanceStreetLampPools(WorldArt& world) {
         },[&](unsigned otherIndex,const rf::VisibilityBounds&) {
             if (index==otherIndex) return;
             const auto& other=world.lights[world.streetLights[otherIndex]];
+            if (scenery::trackLamp(other)) return;
             const auto delta=other.position-optic.position;
             const bool otherMotorway=other.spotPattern==gfx::SpotPattern::Roadway;
             if (std::abs(delta.y)>3.4f || motorway!=otherMotorway ||
@@ -93,7 +96,13 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         const float distanceSquared=lightDistanceSquared(view.origin,source.position);
         if (distanceSquared>=streetLampVisibility*streetLampVisibility) return;
         const float distance=std::sqrt(distanceSquared);
-        const float rangeFade=streetPoolVisibility(distance);
+        const bool track=scenery::trackLamp(source);
+        // Preserve the visible bulb and glow long after its road pool
+        // becomes subpixel. Full-range clusters were shading the same
+        // wet pixels against lamps up to a kilometre down the road.
+        const float reach=track?std::array{305.f,445.f,760.f,streetPoolRange}[quality]:
+            std::array{142.f,245.f,520.f,streetPoolRange}[quality];
+        const float rangeFade=quality==3u?streetPoolVisibility(distance):1.f-smooth(reach*.70f,reach,distance);
         if (rangeFade>0.f) {
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
@@ -104,7 +113,9 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             // approaches. The ordinary verge lights may overlap more.
             const float separation=refined?rf::mix(scenery::junctionLamp(source)?.91f:.63f,
                 .98f,smooth(.50f,1.f,overlap)):1.f;
-            light.intensity*=power*rangeFade*overlap*pool*poolTransmission*separation;
+            // A whole bank of raceway projectors is authored as one strip.
+            // Road spacing compensation would dim it again at the start grid.
+            light.intensity*=power*rangeFade*poolTransmission*(track?1.f:overlap*pool*separation);
             // Shadow admission changes the occlusion only. The pool itself is
             // present from the edge of the view guard through the full approach.
             const float shadowFade=castShadows && source.castShadow && shadows.count<shadows.volumes.size()?
@@ -142,8 +153,11 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         if (scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
         const float opticScale=std::clamp(source.sourceRadiusMetres/.11f,.50f,1.f);
         const float far=smooth(465.f,streetLampVisibility,distance);
-        const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale;
-        const float fade=1.f-smooth(1662.f,streetLampVisibility,distance);
+        const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale*
+            (track?1.f+std::min(.65f,source.sourceRadiusMetres*1.35f):1.f);
+        const float opticReach=track?streetLampVisibility:std::array{740.f,1150.f,streetLampVisibility,streetLampVisibility}[quality];
+        if (distance>=opticReach) return;
+        const float fade=1.f-smooth(std::min(1662.f,opticReach*.82f),opticReach,distance);
         const auto sightLine=view.origin-source.position;
         const float sightLength=std::sqrt(distanceSquared+sightLine.y*sightLine.y);
         const float facing=source.type==gfx::LightType::Spot?

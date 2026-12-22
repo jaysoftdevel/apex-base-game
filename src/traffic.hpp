@@ -53,11 +53,13 @@ public:
         CarClass::GritlineWagon,CarClass::GritlineRoadster,CarClass::GritlineVan,CarClass::GritlinePickup,
         CarClass::GritlineLorry};
     static CarClass modelFor(unsigned seed);
+    static CarClass modelAt(unsigned seed,V3 position,bool carrierFits);
     static unsigned occupantsFor(CarClass model,unsigned seed);
     static float cruiseFactor(unsigned driver);
     static void prepareNetwork();
     void clear(jsd::PhysicsWorld&);
-    void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt);
+    void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt,
+               std::span<const V3> reservedLane={});
     void finishTick(jsd::PhysicsWorld&);
     std::span<const TrafficCar> cars() const { return cars_; }
     float tailVisibilityReach() const { return tailVisibilityReach_; }

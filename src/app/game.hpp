@@ -36,6 +36,16 @@ struct DrivingAdvance {
 };
 using DrivingFrames=DrivingPipeline<Controls,DrivingAdvance>;
 
+struct DriveConfig {
+    bool sampled{},presetScale{},fixedStep{},snapshot{},native{};
+    float initialScale(GraphicsPreset preset,float scale,int height) const {
+        if (native) return 1.f;
+        if (!presetScale && preset==GraphicsPreset::Minimal) return MinimalFrameBudget{}.reset(height);
+        return scale;
+    }
+    unsigned seconds{}; // Optional short frontend test, zero runs the complete route.
+};
+
 class Game {
 public:
     Game(rf::Platform&,gfx::Renderer&,RacingAudio&,Interface&,std::filesystem::path data,Preferences);
@@ -55,7 +65,10 @@ public:
     void captureBenchmarkSuite(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
     void captureRouteProfile(const std::filesystem::path& out,RouteProfile mode);
+    void driveBenchmark(const std::filesystem::path&,GraphicsPreset,DriveConfig,
+                        Clock::time_point launched,LoadingScreen*);
     void captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture,bool streetscape);
+    void captureLoading(const std::filesystem::path& out);
     void captureWorkshop(const std::filesystem::path& out);
     void captureCar(const std::filesystem::path& out, CarClass model);
     void captureFleet(const std::filesystem::path& out);
@@ -63,12 +76,13 @@ public:
     void verifySession();
     static const HighwayGuideSign* verifyMotorwaySigns(const CityLayout&,const WorldArt&);
     static void verifyAdvanceSigns(const CityLayout&,const WorldArt&);
-    void verifyCityUpdate(const std::filesystem::path&);
+    enum class CityCheck { Complete, Barriers, DrivingHud, Entry, Speedway, Condition, Network, NetworkMap, Southhaven, Freight };
+    void verifyCityUpdate(const std::filesystem::path&,CityCheck focus=CityCheck::Complete);
 private:
     void show(Screen next);
     void setMap(bool open);
     bool routeAvailable(const Waypoint&) const;
-    void fastTravelToEvent(Venue);
+    void fastTravelTo(const Waypoint&);
     void act(Choice);
     void goBack();
     void actGraphics(Choice);
@@ -82,7 +96,7 @@ private:
     void cycleResolution(int);
     void applyResolution();
 #endif
-    bool resetCar();
+    bool resetCar(bool service=false);
     void beginBenchmark();
     void startBenchmark();
     void prepareBenchmarkLevel();
@@ -98,7 +112,8 @@ private:
         std::optional<RaceRules> rules=std::nullopt);
     void startOpenWorld(std::optional<Venue> after=std::nullopt);
     std::pair<V3,V3> openWorldSpawn(std::optional<Venue> after) const;
-    std::unique_ptr<Race> prepareOpenWorldRace(CarClass,Tune,const std::pair<V3,V3>& spawn);
+    std::unique_ptr<Race> prepareOpenWorldRace(CarClass,Tune,const std::pair<V3,V3>& spawn,
+                                               const OwnedCar* owner=nullptr,const DrivingCondition* condition=nullptr);
     void saveOpenPosition();
     void beginDriving(Venue,CarClass,Tune);
     void enterGarage(const GarageSite&);

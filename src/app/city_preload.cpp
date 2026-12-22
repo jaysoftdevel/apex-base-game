@@ -126,11 +126,13 @@ std::unique_ptr<CityBuild> CityPreload::finish(const LoadingProgress& progress) 
         }
         if (report) {
             progress(phase,completion);
-            nextProgress=now+std::chrono::milliseconds(16);
+            // Service the next presentation before admitting more uploads.
+            // Always leave a slot for a pending worker request even on a slow GPU.
+            nextProgress=now+std::chrono::milliseconds(4);
         }
         if (!serviceUpload()) {
             std::unique_lock lock(mutex_);
-            ready_.wait_for(lock,std::chrono::milliseconds(8),[&] { return finished_ || bool(upload_); });
+            ready_.wait_until(lock,progress?nextProgress:Clock::now()+std::chrono::milliseconds(8),[&] { return finished_ || bool(upload_); });
         }
     }
 }

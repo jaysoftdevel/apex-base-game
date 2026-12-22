@@ -25,7 +25,8 @@ void clippedLine(gfx::Renderer& renderer,V3 start,V3 end,float x,float y,float r
     const V3 p=start+delta*t0,q=start+delta*t1;
     renderer.line(p.x,p.z,q.x,q.z,col,thickness);
 }
-void minimapDeck(gfx::Renderer& renderer,const std::array<V3,4>& corners,float x,float y,float radius,Color color) {
+void minimapDeck(gfx::Renderer& renderer,std::span<const V3> corners,float x,float y,float radius,Color color) {
+    if (corners.size()<3 || corners.size()>4) return;
     const float radiusSquared=radius*radius;
     std::array<std::array<float,2>,4> coordinates;
     bool inside=true;
@@ -39,7 +40,7 @@ void minimapDeck(gfx::Renderer& renderer,const std::array<V3,4>& corners,float x
         inside&=dx*dx+dy*dy<=radiusSquared;
     }
     if (inside) {
-        renderer.convexPolygon(coordinates,color);
+        renderer.convexPolygon(std::span(coordinates).first(corners.size()),color);
         return;
     }
     const float dx=std::clamp(x,left,right)-x,dy=std::clamp(y,top,bottom)-y;
@@ -62,8 +63,8 @@ void minimapDeck(gfx::Renderer& renderer,const std::array<V3,4>& corners,float x
     Polygon polygon,scratch;
     auto* input=&polygon;
     auto* output=&scratch;
-    std::copy(coordinates.begin(),coordinates.end(),input->begin());
-    std::size_t count=coordinates.size();
+    std::copy_n(coordinates.begin(),corners.size(),input->begin());
+    std::size_t count=corners.size();
     for (const auto normal:normals) {
         const auto distance=[&](const auto& p) { return (p[0]-x)*normal.x+(p[1]-y)*normal.z-edge; };
         std::size_t next=0;
@@ -72,7 +73,7 @@ void minimapDeck(gfx::Renderer& renderer,const std::array<V3,4>& corners,float x
         for (std::size_t i=0;i<count;++i) {
             const auto to=(*input)[i];
             const float current=distance(to);
-            if ((current<=0.f)!=(prior<=0.f)) {
+            if ((current<0.f && prior>0.f) || (current>0.f && prior<0.f)) {
                 const float t=prior/(prior-current);
                 (*output)[next++]={rf::mix(from[0],to[0],t),rf::mix(from[1],to[1],t)};
             }
@@ -110,9 +111,9 @@ Color mapRoad(StreetKind kind) {
 }
 Color streetColor(StreetKind kind) {
     switch (kind) {
-    case StreetKind::Local: return {.43f,.55f,.61f,.77f};
+    case StreetKind::Local: return {.306f,.395f,.452f,1.f};
     case StreetKind::Avenue: return {.72f,.79f,.85f,.95f};
-    case StreetKind::Orchard: return {.49f,.57f,.47f,.68f};
+    case StreetKind::Orchard: return {.327f,.386f,.327f,1.f};
     case StreetKind::Bridge: return {.85f,.80f,.66f,.98f};
     case StreetKind::Drag: return {.82f,.62f,.42f,.96f};
     }
@@ -120,7 +121,7 @@ Color streetColor(StreetKind kind) {
 }
 float streetWeight(const CityStreet& street,float scale) {
     const bool local=street.kind==StreetKind::Local || street.kind==StreetKind::Orchard;
-    return std::max(local?.82f:1.24f,2.f*street.halfWidth*scale);
+    return std::max(local?1.06f:1.38f,2.f*street.halfWidth*scale);
 }
 
 bool mapWaypointVisible(const Waypoint& place,unsigned carClass,unsigned driverLevel) {
@@ -131,6 +132,7 @@ std::string eventEntryLabel(Venue venue,bool careerMode) {
         "ANY DRIVER LEVEL  /  "+upper(raceClasses(venue));
 }
 std::string_view mapWaypointName(const Waypoint& place) {
+    if (place.motorway) return place.name;
     if (place.ramp) return "Saved waypoint";
     if (!place.event && !place.garage && !place.fuel && !place.destination &&
         cityLayout().streets()[place.road.street].rampDirection)
@@ -173,10 +175,17 @@ PlaceSign placeSign(const Waypoint& place) {
         return {PlaceIcon::Metro,railMapColor,"Metro station","G1  /  Trains depart every five minutes in both directions."};
     case DestinationKind::MotorPark:
         return {PlaceIcon::Flag,circuitMapColor,"Motor racing circuit",
-            "Enter Northstar Motor Park through the main gate for the oval, infield course and pit lane."};
+            "Turn right for P1 visitor parking. The gates lift on approach to the track."};
+    case DestinationKind::Port:
+        return {PlaceIcon::Port,{.38f,.84f,.93f,1},"Container port",
+            "Take M6 exit 55 for the quay and the North and South Cargo Piers."};
     case DestinationKind::RidgeSign:
-        return {PlaceIcon::Ridge,landmarkMapColor,"Hillside landmark",
-            "Look for the GLASSPORT letters on the slope below the summit."};
+        return {PlaceIcon::Ridge,landmarkMapColor,"Scenic overlook",
+            "Visit the viewing terrace on Clover Close for a close view of the floodlit Glassport sign."};
+    case DestinationKind::Store:
+        return {PlaceIcon::Parking,{.57f,.86f,.77f,1},"Store","Follow the driveway to the storefront parking bays."};
+    case DestinationKind::Supermarket:
+        return {PlaceIcon::Parking,{.82f,.91f,.52f,1},"Supermarket","Use the signed customer parking entrance."};
     case DestinationKind::Mall:
         return {PlaceIcon::Parking,{.55f,.81f,1.f,1},"Shopping mall","Drive inside the parking garage and use the ramps between decks."};
     case DestinationKind::Observatory: case DestinationKind::Windmill:
@@ -198,6 +207,12 @@ void placeIcon(gfx::Renderer& renderer,PlaceIcon icon,float x,float y,float size
         renderer.rect(x+px*size,y+py*size,w*size,h*size,color);
     };
     switch (icon) {
+    case PlaceIcon::Port:
+        stroke({{-6.8f,-.5f},{0,-2.5f},{6.8f,-.5f},{4.2f,4.f},{-4.2f,4.f},{-6.8f,-.5f}});
+        stroke({{-4.f,-1.5f},{-4.f,-5.f},{4.f,-5.f},{4.f,-1.5f}});
+        tile(-1,-7,2,2);
+        stroke({{-7,6},{-4,5.5f},{0,6.6f},{4,5.5f},{7,6}},1.3f);
+        break;
     case PlaceIcon::Ridge:
         stroke({{-7.f,5.f},{-1.f,-6.2f},{2.f,-.6f},{4.1f,-3.3f},{7.f,5.f},{-7.f,5.f}},1.4f);
         stroke({{-3.8f,-.7f},{-1.6f,.2f},{.4f,-1.7f}},1.1f);

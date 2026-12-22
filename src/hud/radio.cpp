@@ -36,8 +36,8 @@ void mutedSpeaker(gfx::Renderer& renderer,float x,float y,Color color) {
 
 void Interface::radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,
                              const WeatherFrame& weather) {
-    const float width=driving?198.f:259.f,height=driving?hud_detail::drivingRadioHeight:38.f;
-    constexpr Color lcd{.095f,.067f,.037f,.88f},rim{.033f,.029f,.022f,.76f};
+    const float width=driving?174.f:259.f,height=driving?hud_detail::drivingRadioHeight:38.f;
+    const Color lcd{.095f,.067f,.037f,driving?.52f:.88f},rim{.033f,.029f,.022f,driving?.30f:.76f};
     constexpr Color amber{.95f,.68f,.33f,1.f},amberLight{.91f,.76f,.51f,1.f};
     const float x=hud_detail::drivingHudRight-width,y=driving?hud_detail::drivingRadioTop:26.f;
     const float divide=driving?72.f:98.f;

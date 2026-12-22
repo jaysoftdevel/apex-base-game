@@ -10,6 +10,18 @@ inline float rearRamp(float start,float end,float value) {
     return t*t*(3.f-2.f*t);
 }
 
+inline float rearReflectionReach(float film) {
+    return 1.5f*rf::mix(62.f,103.f,std::clamp(film,0.f,1.f));
+}
+
+inline float rearReflectionFade(float metres,float reach,float spareDistance) {
+    // Fade over the whole added distance. Keep the spare bounded by the
+    // horizon so a new car entering the queue cannot dim an existing one.
+    const float approach=1.f-rearRamp(reach/1.5f,reach,metres);
+    const float edge=std::min(reach,spareDistance);
+    return std::min(approach,rearRamp(0.f,18.f,edge-metres));
+}
+
 inline float npcRearRange(float reach,float fog) {
     // Even the heavy-rain profile remains below the sea-fog transition.
     const float mist=rearRamp(.59f,.93f,fog);

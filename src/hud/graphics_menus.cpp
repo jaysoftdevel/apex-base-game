@@ -98,18 +98,20 @@ void Interface::fps(double framesPerSecond,bool driving) {
         std::snprintf(info,sizeof(info),"   -- FPS     -- MS");
     const float x=driving?minimapLeft:30.f;
     const float y=driving?drivingFpsTop:661.f;
-    renderer_.roundedRect(x,y,162,driving?18.f:22.f,6,{.025f,.043f,.054f,.94f});
+    renderer_.roundedRect(x,y,162,driving?18.f:22.f,6,{.025f,.043f,.054f,driving?.65f:.94f});
     mono(info,x+10.f,y+2.f,11,white);
 }
-void Interface::screenshotToast(float opacity) {
-    renderer_.roundedRect(29,354,200,35,7,{.025f,.043f,.054f,.94f*opacity});
-    renderer_.roundedRect(35,363,6,17,2,{lime.r,lime.g,lime.b,opacity});
-    mono("Screenshot saved",54,361,14,{white.r,white.g,white.b,opacity});
+void Interface::screenshotToast(float opacity,bool driving) {
+    const float y=driving?drivingCaptureTop:354.f;
+    const float x=driving?drivingToastLeft:29.f;
+    renderer_.roundedRect(x,y,200,35,7,{.025f,.043f,.054f,(driving?.65f:.94f)*opacity});
+    renderer_.roundedRect(x+6.f,y+9.f,6,17,2,{lime.r,lime.g,lime.b,opacity});
+    mono("Screenshot saved",x+25.f,y+7.f,14,{white.r,white.g,white.b,opacity});
 }
 
 void Interface::radioToast(std::string_view station,std::string_view track,float opacity,bool driving) {
-    const float x=driving?29.f:456.f,y=driving?398.f:110.f,w=driving?198.f:368.f;
-    renderer_.roundedRect(x,y,w,track.empty()?35.f:56.f,7,{.025f,.043f,.054f,.94f*opacity});
+    const float x=driving?drivingToastLeft:456.f,y=driving?drivingSongTop:110.f,w=driving?198.f:368.f;
+    renderer_.roundedRect(x,y,w,track.empty()?35.f:56.f,7,{.025f,.043f,.054f,(driving?.65f:.94f)*opacity});
     renderer_.roundedRect(x+6.f,y+9.f,6,17,2,{lime.r,lime.g,lime.b,opacity});
     const auto fitted=[&](std::string_view text,float size) {
         const auto boundary=[&](std::size_t end) {

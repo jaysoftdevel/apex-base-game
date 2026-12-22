@@ -231,7 +231,7 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
             scene_.warmCity(eye,150.f);
             scene_.cameraCut();
             benchmarkEffects_.clear();
-            benchmarkEffects_.configure(options.particles,options.decals);
+            benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
             for (unsigned i=0;i<preloadLimit;++i) {
                 scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,0.f,{},&cam,false,nullptr,std::nullopt,true);
                 renderer_.preloadSceneResources();
@@ -537,7 +537,7 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
             const auto image="downtown-"+std::to_string(sample+1u)+'-'+condition+".ppm";
             scene_.cameraCut();
             benchmarkEffects_.clear();
-            benchmarkEffects_.configure(options.particles,options.decals);
+            benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
             const auto start=Clock::now();
             for (unsigned i=0;i<settleFrames;++i) {
                 constexpr float dt=1.f/60.f;
@@ -605,7 +605,7 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         actor.racers.front().vehicle.bodyWetness=weather.wetness*.68f;
         benchmarkEffects_.update(actor,{},delta,{});
         const auto chase=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,delta);
-        ui_.driving(actor,layout_,CameraView::Chase,false,false,1u,{}, {},nullptr,
+        ui_.driving(actor,layout_,scene_.vehicleArt(actor.racers.front().vehicle.model).fitment(),CameraView::Chase,false,false,1u,{}, {},nullptr,
             scene_.cityArt().mapBuildings,nullptr,delta);
         renderer_.end();
         scene_.streamCity(delta);
@@ -837,7 +837,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
             actor.carLights=conditions.night;
             scene_.cameraCut();
             benchmarkEffects_.clear();
-            benchmarkEffects_.configure(options.particles,options.decals);
+            benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
             // A short rendering tail lets timestamp queries from the last measured frames retire.
             for (unsigned i=0;i<warmupFrames+measuredFrames+6u;++i) {
                 if (pump) pump({},0.f);

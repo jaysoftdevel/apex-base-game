@@ -11,7 +11,7 @@ struct Input {
     OrbitInput orbit;
     float gas{}, brake{}, steer{}, hand{}, overdrive{};
     int shift{};
-    bool quit{}, recover{}, camera{}, transmission{}, fps{}, map{}, lights{}, lostFocus{}, displayChanged{};
+    bool quit{}, recover{}, service{}, camera{}, transmission{}, fps{}, map{}, lights{}, lostFocus{}, displayChanged{};
     bool digitalSteering{}, frontView{}, screenshot{}, horn{};
     bool radioToggle{}, radioNext{}, radioStation{}, radioMute{};
 };

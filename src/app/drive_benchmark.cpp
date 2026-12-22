@@ -1,0 +1,460 @@
+#include "game.hpp"
+#include "drive_driver.hpp"
+#include "loading_screen.hpp"
+#include "performance_trace.hpp"
+
+#include <deque>
+
+#include <frontier/jobs.hpp>
+#include <jsd/engine.hpp>
+#include <jsd/filesystem.hpp>
+#include <jsd/project.hpp>
+#include <frontier/sdl.hpp>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+
+namespace relay::app {
+namespace {
+using Kind=drive::Itinerary::Kind;
+constexpr unsigned rate=drive::Itinerary::hz, ticks=drivingHz/rate, warmup=12, drain=8;
+static_assert(drivingHz%rate==0);
+constexpr float framePeriod=1.f/rate;
+constexpr auto model=CarClass::FoundryGt; // Largest source triangle count in the 0.1.25 playable fleet.
+
+double ms(Clock::duration d) { return std::chrono::duration<double,std::milli>(d).count(); }
+std::optional<double> cpuDelta(std::optional<double> a,std::optional<double> b) {
+    if (a && b && *b>=*a) return *b-*a;
+    return {};
+}
+
+// The same submit/join path as driving. Scripted inputs never open a menu.
+struct Playback {
+    Input poll(bool,bool,bool) const { return {}; }
+};
+struct Sample {
+    drive::Pose pose{};
+    Control control{};
+    Kind kind=Kind::Timed;
+    unsigned physicsTicks{};
+    float delta{};
+    Race::DriveTimes times;
+    std::uint64_t id{};
+    unsigned traffic{},pendingTextures{},visibleMips{},pendingStructures{},buildingsWaiting{};
+    std::size_t clusters{},textureRam{};
+    float hour{};
+    double advance{},hud{},submit{},wall{},guideTime{},navTime{},worldTime{},audioTime{};
+    double simStart{},submitStart{};
+    bool rerouted{};
+    std::optional<double> cpu,simCpu;
+    unsigned compiled{},loaded{};
+    double compileTime{},loadTime{};
+};
+std::ofstream reportFile(const std::filesystem::path& path) {
+    std::ofstream out(path);
+    out.exceptions(std::ios::failbit|std::ios::badbit);
+    out.imbue(std::locale::classic());
+    out<<std::fixed<<std::setprecision(4);
+    return out;
+}
+}
+
+void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset,DriveConfig config,
+                          Clock::time_point launched,LoadingScreen* loading) {
+    const bool live=!config.fixedStep;
+    const bool sampled=config.sampled;
+    const auto driver=platform_.graphicsDriver();
+    const bool unsynced=!platform_.window || platform_.setVSync(false);
+    if (!unsynced)
+        std::clog<<"The driver declined the VSync setting. Display refresh may limit this run.\n";
+    const auto options=graphics(preset,menu_.graphicsTier);
+    // Keep the original game preset identity, including Minimal's dedicated rain path.
+    scene_.setGraphics(options);
+    auto settings=options.renderer;
+    settings.renderScale=config.initialScale(preset,settings.renderScale,platform_.height);
+    settings.gpuProfiling=true;
+    settings.frameInterpolation=false;
+    settings.gpuTargetHz=0;
+    renderer_.setSettings(settings);
+    scene_.setViewport(platform_.width,platform_.height);
+    const auto progress=[&](std::string_view phase,float amount) {
+        if (loading) loading->update(phase,.94f+.055f*amount);
+    };
+    std::optional<Controls> controls;
+    const auto pump=[&] {
+        if (!controls) return;
+        // Consume the same SDL event queue as a normal drive. Keep steering
+        // scripted, and never time hidden or resized frames as full-screen work.
+        const auto input=controls->poll(false,true,false);
+        if (input.quit || input.ui.back) throw jsd::shell::StartupCancelled{};
+        const int width=platform_.width,height=platform_.height;
+        platform_.dimensions();
+        constexpr unsigned minimized=0x40; // SDL_WINDOW_MINIMIZED
+        if ((SDL_GetWindowFlags(platform_.window)&(vl::sdl::hidden|minimized)) ||
+            platform_.width<=0 || platform_.height<=0 ||
+            width!=platform_.width || height!=platform_.height)
+            throw std::runtime_error("Display size changed. Keep the benchmark visible and restart the run.");
+    };
+    const drive::Itinerary route(layout_);
+    std::vector<float> windows;
+    if (sampled) {
+        const auto plan=route.schedule(true);
+        for (std::size_t i=4;i<plan.size();++i)
+            if (plan[i]==Kind::Timed && plan[i-1]!=Kind::Timed)
+                windows.push_back(route.frames[i-4].metres);
+    }
+    std::size_t window=0;
+    unsigned remaining=0;
+    float transfer=0.f;
+    std::optional<drive::Driver> pilot;
+    PerformanceTrace trace(platform_,out,true);
+    if (driver.isSoftware())
+        std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
+    auto metadata=reportFile(trace.directory()/"run.txt");
+    metadata<<"recipe=glassport-2\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+        <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
+        <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
+        <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
+        <<"\nlogical_cpus="<<rf::availableHardwareThreads()<<"\nworker_threads="<<renderer_.preparationJobs().count()
+        <<"\nvsync_disabled="<<unsynced<<"\naudio_device="<<audio_.available()<<"\nrequested_seconds="<<config.seconds
+        <<"\npreset="<<presetName(preset)<<"\nrender_scale="<<settings.renderScale
+        <<"\nmode="<<(live?"live":sampled?"sampled":"continuous")<<"\ncar="<<vehicleAssetStem(model)
+        <<"\nweather=heavy rain, saturated roads, 16:00 to 22:00\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / Glassport International Airport"
+        <<"\nroute_length_m="<<route.ends[2]<<"\noverlook_m="<<route.ends[0]<<"\ncentre_m="<<route.ends[1]
+        <<"\nphysics_hz="<<drivingHz<<"\nticks_per_step="<<(live?0:ticks)
+        <<"\nwarmup="<<warmup<<"\n";
+    metadata.flush();
+    std::cout<<"Driving "<<route.ends[2]<<" m with "<<vehicleAssetStem(model)<<", "<<presetName(preset)
+             <<(live?", real-time frontend clock":sampled?", sampled test":", fixed-step test")<<"\n"
+             <<"Reports in "<<jsd::path_utf8(trace.directory())<<std::endl;
+    std::string error;
+    if (!gfx::saveSettings(trace.directory()/"requested.ini",renderer_.settings().requested,error) ||
+        !gfx::saveSettings(trace.directory()/"effective.ini",renderer_.settings().effective,error))
+        throw std::runtime_error("Failed to save benchmark settings "+error);
+
+    const auto& start=route.frames.front();
+    scene_.prepare(progress,start.position);
+    scene_.warmCity(start.position,150.f,progress);
+    Race actor(layout_,model,{},start.position,start.heading);
+    actor.addCityScenery(scene_.cityArt());
+    actor.setTrafficEnabled(true);
+    actor.carLights=true;
+    actor.setAirTrafficClock(-1.,31u); // Follow the replay weather clock, even offscreen.
+    scene_.prepareDrivingVehicles(actor,progress);
+    if (loading) {
+        loading->update("Starting benchmark",1.f,true);
+        loading->finishStartup();
+        if (loading->skipRequested()) throw jsd::shell::StartupCancelled{};
+    }
+    if (platform_.window) controls.emplace(platform_);
+    scene_.cameraCut();
+    benchmarkEffects_.clear();
+    benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
+    audio_.beginRace(audioGain(menu_.audio.game));
+    ui_.setCompactDrivingHud(menu_.compactDrivingHud);
+    ui_.setUnits(menu_.units);
+    Navigation nav;
+    // The next sample is created by the simulation worker. References into a
+    // deque survive an append, even on runs longer than the gameplay trace ring.
+    std::deque<Sample> samples;
+    const auto kind=[&](std::size_t i){return samples[i].kind;};
+    double elapsed=0.;
+    std::uint64_t totalTicks=0;
+    float dt=framePeriod;
+    double displayFps=0.,timedWall=0.;
+    std::vector<RoadsideImpact> roadside;
+    const auto simulate=[&](std::size_t i,double seconds) {
+        const auto began=Clock::now();
+        const auto beganCpu=currentThreadMilliseconds();
+        auto& row=samples.emplace_back();
+        if (!i) {
+            pilot.emplace(route);
+            window=remaining=0;
+            transfer=0.f;
+        }
+        // Keep a fractional remainder across submits, including frames at >240 FPS.
+        // Match the normal driving limit on catch-up after a stall.
+        if (live) {
+            const double advance=std::clamp(seconds,0.,maxDrivingSteps*drivingStep);
+            const double next=elapsed+advance;
+            row.delta=float(next-elapsed);
+            elapsed=next;
+            const auto target=std::uint64_t(elapsed*drivingHz+1e-7);
+            row.physicsTicks=unsigned(target-totalTicks);
+            totalTicks=target;
+        } else {
+            row.delta=framePeriod;
+            row.physicsTicks=ticks;
+            totalTicks+=ticks;
+            elapsed=double(i)/rate;
+        }
+        row.pose=pilot->pose();
+        const auto& pose=row.pose;
+        const float hour=16.f+6.f*pose.metres/route.ends.back();
+        actor.setWeather({Weather::HeavyRain,120.+elapsed,hour,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+        row.simStart=ms(began-launched);
+        const auto beforeNav=Clock::now();
+        const auto revision=nav.revision();
+        if (!i || samples[i-1].pose.leg!=pose.leg)
+            nav.select(cityLayout(),pose.position,route.stops[pose.leg]);
+        else nav.update(cityLayout(),pose.position);
+        const auto afterNav=Clock::now();
+        row.rerouted=nav.revision()!=revision;
+        row.guideTime=ms(beforeNav-began);
+        row.navTime=ms(afterNav-beforeNav);
+        row.times={};
+        Clock::duration worldTime{};
+        roadside.clear();
+        for (unsigned j=0;j<row.physicsTicks;++j) {
+            const auto physicsStarted=Clock::now();
+            pilot->tick(actor);
+            actor.tick(float(drivingStep),pilot->input,false,nav.path(),&row.times,pilot->reserveAhead());
+            worldTime+=Clock::now()-physicsStarted;
+            const auto hits=actor.takeRoadsideImpacts();
+            audio_.updateVehicleAudio(float(drivingStep),actor,audioGain(menu_.audio.game),false,hits);
+            roadside.insert(roadside.end(),hits.begin(),hits.end());
+            benchmarkEffects_.sampleTires(actor,&scene_.cityArt().pavingGrid);
+        }
+        if (row.times.npcContactStarts)
+            std::cerr<<"Player-traffic contact near "<<int(pose.metres)<<" m ("<<pose.sector<<")"<<std::endl;
+        pilot->contacts+=row.times.npcContactStarts;
+        row.pose=pilot->pose();
+        row.control=pilot->input;
+        if (sampled) {
+            if (!remaining && window<windows.size() && pose.metres>=windows[window]) {
+                remaining=22;
+                ++window;
+            }
+            row.kind=remaining ? (remaining>18?Kind::Lead:Kind::Timed) :
+                pose.metres>=transfer ? Kind::Lead:Kind::Skip;
+            if (remaining) --remaining;
+            if (pose.metres>=transfer) transfer+=160.f;
+        }
+        const auto ended=Clock::now();
+        row.simCpu=cpuDelta(beganCpu,currentThreadMilliseconds());
+        row.advance=ms(ended-began);
+        row.worldTime=ms(worldTime);
+        row.audioTime=ms(ended-afterNav-worldTime);
+        row.hour=hour;
+        row.traffic=unsigned(actor.traffic().size());
+    };
+    const auto finishStep=[&] {
+        benchmarkEffects_.update(actor,actor.takeImpacts(),dt,roadside);
+    };
+    const auto draw=[&] {
+        const auto camera=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,dt,{},nullptr,false,&nav);
+        const auto beforeHud=Clock::now();
+        const auto& car=actor.racers.front().vehicle;
+        audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,false,false,dt);
+        const auto& here=samples.back().pose;
+        const DriveReadout readout{presetName(preset),here.sector,here.metres/route.ends.back(),
+                                   timedWall*.001,trace.lastUsage()};
+        ui_.driving(actor,layout_,scene_.vehicleArt(model).fitment(),CameraView::Chase,false,false,1u,
+            careerCarRating(model,{},car.bodyStyle),{},&nav,scene_.cityArt().mapBuildings,nullptr,dt,nullptr,1.f,live?&readout:nullptr);
+        if (live) {
+            const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
+                audio_.radioNowPlaying():RadioInfo{};
+            ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,true,actor.weather());
+            if (displayFps>0.) ui_.fps(displayFps,true);
+        }
+        return beforeHud;
+    };
+    const auto beforeWarmup=Clock::now();
+    for (unsigned j=0;j<warmup;++j) {
+        pump();
+        samples.clear();
+        elapsed=0.;
+        totalTicks=0;
+        simulate(0,framePeriod);
+        finishStep();
+        draw();
+        renderer_.end();
+        scene_.streamCity(dt);
+        platform_.present();
+        trace.collectGpu(renderer_.statistics());
+    }
+    renderer_.waitForGpu();
+    const auto& first=renderer_.statistics();
+    const auto outputWidth=first.outputWidth,outputHeight=first.outputHeight;
+    if (!outputWidth || !outputHeight || !first.renderWidth || !first.renderHeight)
+        throw std::runtime_error("Benchmark received an empty framebuffer");
+    const auto width=first.renderWidth,height=first.renderHeight;
+    metadata<<"width="<<width<<"\nheight="<<height<<"\noutput_width="<<outputWidth<<"\noutput_height="<<outputHeight<<"\n";
+    Playback playback;
+    DrivingPipeline<Playback,bool> pipeline(playback);
+    std::cout<<"Warmup complete, "<<width<<" x "<<height<<" render, "<<ms(Clock::now()-beforeWarmup)<<" ms"<<std::endl;
+    auto shaderBase=renderer_.shaderCacheStatistics();
+    metadata<<"startup_programs_compiled="<<shaderBase.compiled<<"\nstartup_programs_loaded="<<shaderBase.loaded
+            <<"\nstartup_compile_ms="<<shaderBase.compileMilliseconds
+            <<"\nstartup_program_load_ms="<<shaderBase.loadMilliseconds<<'\n';
+    auto previousCpu=processMilliseconds();
+    const auto driveCpu=previousCpu;
+    auto previous=Clock::now();
+    const auto beganDrive=previous;
+    samples.clear();
+    elapsed=0.;
+    totalTicks=0;
+    std::size_t count=0;
+    double fpsMs=0.;
+    unsigned fpsFrames=0;
+    simulate(0,live?drivingStep:framePeriod);
+    for (std::size_t i=0;i<samples.size();++i) {
+        auto& sample=samples[i];
+        const auto& pose=sample.pose;
+        dt=std::max(.000001f,sample.delta);
+        if (kind(i)==Kind::Skip) {
+            if (i%15u==0) pump();
+            finishStep();
+            if (!pilot->done()) simulate(i+1,framePeriod);
+            continue;
+        }
+        if (sampled && kind(i)==Kind::Lead && (!i || samples[i-1].pose.sector!=pose.sector || remaining==18))
+            std::cout<<pose.sector<<" "<<int(pose.metres)<<" m, "<<ms(Clock::now()-beganDrive)*.001<<" s"<<std::endl;
+        const auto started=Clock::now();
+        const auto workCpu=processMilliseconds();
+        FramePhases phases;
+        FrameMeasurement measure(phases);
+        pump();
+        pipeline.acquire(false,true,false);
+        finishStep();
+        const auto sceneStart=Clock::now();
+        const auto beforeHud=draw();
+        const auto beforeSubmit=Clock::now();
+        const auto job=pipeline.submit(renderer_.preparationJobs(),[&](double seconds,const Input&) {
+            if (live) {
+                if (!pilot->done() && (!config.seconds || started-beganDrive<std::chrono::seconds(config.seconds)))
+                    simulate(i+1,seconds);
+            } else if (!pilot->done()) simulate(i+1,framePeriod);
+            return true;
+        },[&]{ renderer_.end(); });
+        const auto beforeCity=Clock::now();
+        scene_.streamCity(dt);
+        const auto beforePresent=Clock::now();
+        platform_.present();
+        const auto now=Clock::now();
+        measure.finish();
+        const auto cpu=processMilliseconds();
+        const auto& stats=renderer_.statistics();
+        if (stats.renderWidth!=width || stats.renderHeight!=height ||
+            stats.outputWidth!=outputWidth || stats.outputHeight!=outputHeight)
+            throw std::runtime_error("Benchmark resolution changed during measurement");
+        const auto& city=scene_.cityStreamingStats();
+        // The engine owns cumulative counters. Read after submission and
+        // attribute only new work since the preceding draw. Drivers may also
+        // compile internally without reporting a build to the engine.
+        const auto& shaders=renderer_.shaderCacheStatistics();
+        sample.compiled=shaders.compiled-std::min(shaderBase.compiled,shaders.compiled);
+        sample.loaded=shaders.loaded-std::min(shaderBase.loaded,shaders.loaded);
+        sample.compileTime=std::max(0.,shaders.compileMilliseconds-shaderBase.compileMilliseconds);
+        sample.loadTime=std::max(0.,shaders.loadMilliseconds-shaderBase.loadMilliseconds);
+        shaderBase=shaders;
+        sample.id=stats.frameId;
+        sample.submitStart=ms(beforeSubmit-launched);
+        sample.hud=ms(beforeSubmit-beforeHud);
+        sample.submit=ms(beforeCity-beforeSubmit);
+        sample.clusters=scene_.pendingCityClusters();
+        sample.pendingTextures=stats.pendingVisibleTextures;
+        sample.visibleMips=city.visibleMipsPending;
+        sample.pendingStructures=city.visibleStructuresPending;
+        sample.buildingsWaiting=city.buildingTilesWaiting;
+        sample.textureRam=stats.texturePreparedRamBytes;
+        phases.frameMs=ms(now-started);
+        phases.simulationMs=ms(sceneStart-started);
+        phases.sceneMs=ms(beforeHud-sceneStart);
+        phases.presentMs=ms(now-beforePresent);
+        phases.cityMs=ms(beforePresent-beforeCity);
+        phases.renderMs=ms(beforeCity-sceneStart)+phases.presentMs;
+        phases.nextSimulationMs=job.simulationMs;
+        phases.simulationOverlapMs=job.overlapMs;
+        phases.simulationJoinMs=job.joinMs;
+        if (kind(i)==Kind::Timed) {
+            sample.wall=ms(now-previous);
+            sample.cpu=cpuDelta(previousCpu,cpu);
+            trace.record(phases,stats,pose.speed,false,pose.sector);
+            trace.observeInterval(sample.wall*.001);
+            timedWall+=sample.wall;
+            ++count;
+            fpsMs+=sample.wall;
+            ++fpsFrames;
+            if (live && fpsMs>=500.) {
+                displayFps=1000.*fpsFrames/fpsMs;
+                fpsMs=0.;
+                fpsFrames=0;
+            }
+        } else {
+            sample.wall=phases.frameMs;
+            sample.cpu=cpuDelta(workCpu,cpu);
+            trace.collectGpu(stats);
+        }
+        previous=now;
+        previousCpu=cpu;
+    }
+    const auto endDrive=Clock::now();
+    const auto endCpu=processMilliseconds();
+    // Allow delayed timestamp queries to retire without charging a synchronous
+    // readback or a per-frame GPU drain to the measured drive.
+    for (unsigned j=0;j<drain;++j) {
+        pump();
+        draw();
+        renderer_.end();
+        // Take an optional reference from the last untimed output. Keep buffer
+        // readback, file I/O and PNG encoding out of every measured interval.
+        if (config.snapshot && j+1==drain) {
+            try {
+                auto pixels=renderer_.captureRgba();
+                for (std::size_t k=3;k<pixels.rgba.size();k+=4) pixels.rgba[k]=255;
+                jsd::project::writePng({pixels.width,pixels.height,4,std::move(pixels.rgba)},
+                                       trace.directory()/"finish.png");
+                metadata<<"snapshot=finish.png\n";
+            } catch (const std::exception& e) {
+                std::cerr<<"Benchmark snapshot unavailable. "<<e.what()<<'\n';
+            }
+        }
+        platform_.present();
+        trace.collectGpu(renderer_.statistics());
+    }
+    renderer_.waitForGpu();
+    trace.collectGpu(renderer_.statistics());
+    trace.finish();
+    auto csv=reportFile(trace.directory()/"drive.csv");
+    csv<<"step,scenario,metres,x,y,z,kmh,hour,traffic,kind,frame_id,physics_nav_audio_ms,wall_ms,process_cpu_ms,hud_ms,"
+         "submit_join_ms,pending_clusters,pending_textures,visible_mips,pending_structures,waiting_buildings,texture_prepared_bytes,"
+         "sim_start_ms,guide_ms,navigation_ms,route_changed,world_ticks_ms,audio_impacts_tires_ms,submit_start_ms,"
+         "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
+         "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts\n";
+    for (std::size_t i=0;i<samples.size();++i) {
+        const auto& s=samples[i];
+        const auto& p=s.pose;
+        csv<<i<<','<<p.sector<<','<<p.metres<<','<<p.position.x<<','<<p.position.y<<','<<p.position.z
+           <<','<<3.6f*p.speed<<','<<s.hour<<','<<s.traffic<<','
+           <<(kind(i)==Kind::Timed?"timed":kind(i)==Kind::Lead?"lead":"skip")<<',';
+        if (kind(i)!=Kind::Skip) csv<<s.id;
+        csv<<','<<s.advance;
+        if (kind(i)!=Kind::Skip) {
+            csv<<','<<s.wall<<',';
+            if (s.cpu) csv<<*s.cpu;
+            csv<<','<<s.hud<<','<<s.submit<<','<<s.clusters<<','<<s.pendingTextures<<','<<s.visibleMips
+               <<','<<s.pendingStructures<<','<<s.buildingsWaiting<<','<<s.textureRam;
+        } else csv<<",,,,,,,,,,";
+        csv<<','<<s.simStart<<','<<s.guideTime<<','<<s.navTime<<','<<s.rerouted<<','<<s.worldTime<<','<<s.audioTime<<',';
+        if (kind(i)!=Kind::Skip) csv<<s.submitStart;
+        csv<<','<<s.times.traffic<<','<<s.times.vehicle<<','<<s.times.physics<<','<<s.times.contacts<<','<<s.times.cleanup<<',';
+        if (s.simCpu) csv<<*s.simCpu;
+        if (kind(i)!=Kind::Skip) csv<<','<<s.compiled<<','<<s.compileTime<<','<<s.loaded<<','<<s.loadTime;
+        else csv<<",,,,";
+        csv<<','<<s.physicsTicks<<','<<s.delta<<','<<s.control.throttle<<','<<s.control.brake<<','<<s.control.steer<<','<<s.times.npcContactStarts<<'\n';
+    }
+    csv.close();
+    metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks
+            <<"\ndistance_m="<<samples.back().pose.metres<<"\nroute_complete="<<pilot->done()
+            <<"\nnpc_contact_starts="<<pilot->contacts<<"\nbraking_ticks="<<pilot->brakingTicks
+            <<"\npass_attempts="<<pilot->passAttempts<<"\novertakes="<<pilot->overtakes<<'\n';
+    metadata<<"load_ms="<<ms(beforeWarmup-launched)<<"\nwarmup_ms="<<ms(beganDrive-beforeWarmup)
+            <<"\ndrive_ms="<<ms(endDrive-beganDrive)<<"\nprocess_cpu_ms=";
+    if (auto total=cpuDelta(driveCpu,endCpu)) metadata<<*total;
+    metadata<<"\ntimed_ms="<<timedWall<<"\nlaunch_to_report_ms="<<ms(Clock::now()-launched)<<"\ncomplete=1\n";
+    metadata.close();
+    std::cout<<count<<" measured frames, "<<1000.*double(count)/timedWall<<" FPS, drive wall "
+             <<ms(endDrive-beganDrive)*.001<<" s\n";
+}
+}

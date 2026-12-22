@@ -384,19 +384,6 @@ void traceRoadAhead(std::span<V3> output,V3 car,V3 heading,float reach,const Nav
     sample([&](float travel) { return car+heading*travel; });
 }
 
-std::span<const ForecastSegment> forecastSegments(std::span<const V3> points,std::span<ForecastSegment> segments) {
-    std::size_t count=0;
-    float start=0.f;
-    for (std::size_t i=1;i<points.size();++i) {
-        const auto offset=planar(points[i]-points[i-1u]);
-        const float length=rf::length(offset);
-        if (length<.1f) continue;
-        segments[count++]={points[i-1u],offset/length,start,length};
-        start+=length;
-    }
-    return segments.first(count);
-}
-
 constexpr int roadTextureEdge(float metres,int fullEdge,bool rich,bool maximum,float scale) {
     if (maximum) {
         const float distance=metres/scale;
@@ -451,25 +438,6 @@ struct CityProbeCoverage {
     }
 };
 
-// Clip against the expanded tile bounds, including wide objects intersecting a road along one edge.
-std::optional<float> forecastArrival(std::span<const ForecastSegment> path,V3 center,V3 half,
-                                     float corridor,float minimumLead) {
-    for (const auto& segment:path) {
-        float first=std::max(0.f,minimumLead-segment.start),last=segment.length;
-        if (first>last) continue;
-        const auto clip=[&](float delta,float direction,float extent) {
-            const float reach=extent+corridor;
-            if (std::abs(direction)<1.e-5f) return std::abs(delta)<=reach;
-            const float a=(delta-reach)/direction,b=(delta+reach)/direction;
-            first=std::max(first,std::min(a,b));
-            last=std::min(last,std::max(a,b));
-            return first<=last;
-        };
-        if (clip(center.x-segment.origin.x,segment.direction.x,half.x) &&
-            clip(center.z-segment.origin.z,segment.direction.z,half.z)) return segment.start+first;
-    }
-    return {};
-}
 } // namespace
 
 void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navigation) {
@@ -534,10 +502,17 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
         const auto capacity=extended?forecast.meshes.size():48u;
         const float lead=std::min(speed*.4f+14.f,48.f);
         const ForecastBounds envelope(forecast.points,corridor);
+        const auto firstUse=[&](V3 center,V3 half)->std::optional<float> {
+            const auto main=envelope.overlaps(center,half)?
+                forecastArrival(path,center,half,corridor,lead):std::nullopt;
+            if (!forecast.junctions.count || (main && *main<=88.f)) return main;
+            const float across=forecast.junctions.arrival(center,half);
+            if (across==JunctionForecast::missed || (main && *main<=across)) return main;
+            return across;
+        };
         const auto visit=[&](auto&& self,unsigned index)->void {
             const auto& node=city_->visibility[index];
-            if (!envelope.overlaps(node.center,node.halfExtent)) return;
-            const auto arrival=forecastArrival(path,node.center,node.halfExtent,corridor,lead);
+            const auto arrival=firstUse(node.center,node.halfExtent);
             if (!arrival || (forecast.meshCount==capacity && forecast.surfaceCount==forecast.roadSurfaces.size() &&
                 *arrival>std::max(forecast.meshes[capacity-1u].rank,forecast.roadSurfaces.back().rank))) return;
             if (node.left) {
@@ -548,7 +523,9 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
             for (unsigned i=node.begin;i<node.end;++i) {
                 const auto& part=city_->batches[i];
                 // Building tiles request their structural meshes as one group below.
-                const bool road=part.reflection==ReflectiveSurface::Asphalt && part.material.albedoTexture.value;
+                const bool paving=part.reflection==ReflectiveSurface::StreetFilm &&
+                    part.layer==SceneryLayer::Main && (part.halfExtent.x+part.halfExtent.z)>12.f;
+                const bool road=(part.reflection==ReflectiveSurface::Asphalt || paving) && part.material.albedoTexture.value;
                 if ((!part.streamed && !road) || (part.layer==SceneryLayer::Buildings && part.buildingLod!=~0u) ||
                     (part.terrainFallbackTile && city_->fineTerrainTiles[part.terrainFallbackTile-1u]))
                     continue;
@@ -557,8 +534,10 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
                     part.coarse.value && options_.terrainDetail;
                 const bool architecture=(part.layer==SceneryLayer::ArchitectureDetail && options_.materialDetail) ||
                     (part.layer==SceneryLayer::CloseDetail && options_.materialDetail>=2u);
-                if (!road && !structure && !terrain && !architecture) continue;
-                const auto first=forecastArrival(path,part.center,part.halfExtent,corridor,lead);
+                const bool street=part.layer==SceneryLayer::Billboard || (options_.materialDetail &&
+                    (part.layer==SceneryLayer::Advertising || part.layer==SceneryLayer::PublicSpace));
+                if (!road && !structure && !terrain && !architecture && !street) continue;
+                const auto first=firstUse(part.center,part.halfExtent);
                 if (!first) continue;
                 if (road) {
                     // A long motorway can have hundreds of identical batches.
@@ -585,7 +564,11 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
                     }
                     if (!part.streamed) continue;
                 }
-                const float kindPenalty=structure?0.f:part.roadMarking?24.f:69.f;
+                // Reserve structural retention. A ready detail must not displace
+                // missing meshes on a side road or farther along the same route.
+                if (!structure && renderer_.meshResident(part.mesh) &&
+                    (!part.material.albedoTexture.value || renderer_.textureMipReady(part.material.albedoTexture,512))) continue;
+                const float kindPenalty=structure?0.f:part.roadMarking?24.f:street?104.f:69.f;
                 const float cost=*first+rf::flatDistance(car,part.center)*.20f+kindPenalty;
                 const auto where=std::upper_bound(forecast.meshes.begin(),
                     forecast.meshes.begin()+forecast.meshCount,cost,
@@ -648,7 +631,7 @@ Scene::CityResidency Scene::cityResidency(V3 center,float radius) const {
 }
 
 void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds& view,
-                      float time,V3 reflectionAnchor,const OutdoorLight* outdoor) {
+                      float time,V3 reflectionAnchor,const OutdoorLight* outdoor,float fixtureGain) {
     sceneSprites_.clear();
     const auto& settings=renderer_.settings().effective;
     auto& pool=renderer_.preparationJobs();
@@ -656,7 +639,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const auto& caps=renderer_.capabilities();
     const bool capturesReflectionViews=!caps.nativeDirect3D12 && !caps.nativeDirect3D11;
     const bool compact=outdoor && settings.textureQuality==gfx::TextureQuality::Lowest &&
-        !options_.geometry && !options_.materialDetail;
+        !options_.geometry && (!options_.materialDetail || minimalPreset_);
     const float limit=outdoor?std::max(cityMinimumViewDistance,settings.viewDistance):settings.viewDistance;
     const bool richMaterials=options_.materialDetail>=3;
     // Retain the full road network and at least a kilometre of city. Distant
@@ -1129,12 +1112,16 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             constexpr unsigned keySlots=2u;
             const unsigned accentSlots=std::array{0u,0u,2u,4u}[tier];
             const float distanceLimit=std::array{112.f,112.f,148.f,178.f}[tier];
+            constexpr float signReach=465.f;
             const float detailLimit=tier==3u?94.f:72.f;
             std::array<Local,keySlots+1u> keys{};
             std::array<Local,5u> accents{};
-            unsigned keyCount=0,accentCount=0;
+            // The projector row is a single installation. Nearest-two
+            // selection would make patches of light chase the camera.
+            std::array<Local,9u> ridgeLamps{};
+            unsigned keyCount=0,accentCount=0,ridgeCount=0;
             const auto visible=[&](const rf::VisibilityBounds& bounds) {
-                return bounds.distanceSquared(eye)<distanceLimit*distanceLimit && view.frustum.intersects(bounds);
+                return bounds.distanceSquared(eye)<signReach*signReach && view.frustum.intersects(bounds);
             };
             world.monumentLightVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
                 if (!visible(bounds)) return;
@@ -1142,12 +1129,17 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 if (fixture.accent && !accentSlots) return;
                 const auto& spot=fixture.light;
                 const float distance=rf::distance(eye,spot.position);
-                const float spotReach=fixture.accent?detailLimit:distanceLimit;
+                const float spotReach=fixture.ridge?signReach:fixture.accent?detailLimit:distanceLimit;
                 const float strength=monumentPower*(1.f-smooth(spotReach*.74f,spotReach,distance));
                 if (strength<=0.f) return;
-                if (fixture.accent) insert(accents,accentCount,accentSlots+1u,{&spot,strength,distance});
+                if (fixture.ridge) {
+                    // Lower presets keep the distance-graded enamel alone.
+                    if (tier>=2u && ridgeCount<ridgeLamps.size())
+                        ridgeLamps[ridgeCount++]={&spot,strength,distance};
+                } else if (fixture.accent) insert(accents,accentCount,accentSlots+1u,{&spot,strength,distance});
                 else insert(keys,keyCount,keySlots+1u,{&spot,strength,distance});
             });
+            submitAccent(std::span(ridgeLamps).first(ridgeCount),ridgeCount,5.f);
             submitAccent(std::span(keys).first(keyCount),keySlots,5.f);
             submitAccent(std::span(accents).first(accentCount),accentSlots,4.f);
         }
@@ -1614,6 +1606,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             material.emissive=colored(e,(batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures)*
                 rf::mix(1.f,gain,signPower));
         }
+        // The ridge landmark reads as pale enamel at distance. Raise the
+        // floodlit channel faces gradually as the player reaches the viewpoint.
+        if (batch.layer==SceneryLayer::Ridge && batch.lampDiffuser && outdoor && !displaced)
+            material.emissive=colored(material.emissive,rf::mix(1.06f,.093f,smooth(215.f,935.f,distance)));
         if (outdoor && batch.windowEmission) {
             const float contrast=rf::mix(.89f,.65f,smooth(73.f,342.f,finishDistance));
             resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast));
@@ -2045,7 +2041,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     std::array<Local,13> fixtures{};
     unsigned fixtureCount=0;
     if (fixtureBudget==0) return;
-    const V3 anchor=outdoor?reflectionAnchor:eye;
+    const V3 anchor=outdoor || fixtureGain!=1.f?reflectionAnchor:eye;
     const auto considerFixture=[&](const gfx::Light& light,bool pump) {
         const V3 delta=light.position-anchor;
         const float squared=rf::dot(delta,delta);
@@ -2053,7 +2049,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const V3 influence{light.radius,light.radius,light.radius};
         if (squared>=reach*reach || (!outdoor && !view.sees(light.position,influence,limit,3.f))) return;
         const float distance=std::sqrt(squared);
-        const float power=!outdoor?1.f:pump?rf::mix(.16f,1.f,outdoor->fixtures):outdoor->fixtures;
+        const float power=!outdoor?fixtureGain:pump?rf::mix(.16f,1.f,outdoor->fixtures):outdoor->fixtures;
         insert(fixtures,fixtureCount,fixtureBudget+unsigned(outdoor!=nullptr),
             {&light,power*(1.f-smooth(reach*.72f,reach,distance)),distance});
     };

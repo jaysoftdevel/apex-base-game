@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apex Relay · Drive analysis</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;--dim:#a6bbc9;--line:#344650;--teal:#60e0d1;--amber:#ffb36a;--ink:#f2f6fa;background:#0d151c;color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}body{max-width:1370px;margin:auto;padding:28px 4vw}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:15px;gap:12px;flex-wrap:wrap}strong{font-weight:680}.brand,.eyebrow,dt,th{font-size:.77rem;letter-spacing:.085em;text-transform:uppercase;font-weight:650}.brand{letter-spacing:.17em;font-style:italic;font-size:.92rem}.brand:before{content:"";display:inline-block;width:8px;height:13px;transform:skewX(-26deg);background:var(--teal);margin-right:14px;box-shadow:5px 0 #0d151c,8px 0 var(--teal)}h1{font-size:clamp(1.7rem,3vw,2.7rem);margin:22px 0 4px;line-height:1.15;letter-spacing:-.04em}p{margin:8px 0;color:var(--dim)}.tag{color:var(--teal)}.warn{color:var(--amber)}.tiles{display:grid;grid-template-columns:repeat(5,1fr);border-block:1px solid var(--line);padding:16px 0;margin:20px 0;gap:10px}.tiles div{padding:2px 6px}.tiles b{display:block;font-size:clamp(1.4rem,2.1vw,2rem);font-weight:630;line-height:1.25;letter-spacing:-.035em}.tiles span{color:var(--dim);font-size:.86rem}h2{font-size:1.12rem;letter-spacing:-.02em;margin:0 0 4px}small,.note{font-size:.83rem;color:var(--dim)}.plot{display:grid;grid-template-columns:minmax(0,2.5fr) minmax(260px,1fr);gap:16px}article{background:#13202a;border:1px solid #293d49;border-radius:12px;padding:18px;min-width:0}svg{display:block;width:100%;overflow:visible}svg text{font:12px system-ui;fill:var(--dim)}#map{max-height:242px;margin-top:6px}#chart{height:225px;cursor:crosshair;touch-action:pan-y}button,select{background:#203542;color:#dfeef2;border-radius:6px;border:1px solid #415969;padding:7px 10px;font:inherit;font-size:.86rem;cursor:pointer}button:hover,select:hover{border-color:var(--teal)}button:focus-visible,select:focus-visible{outline:2px solid var(--teal)}.flex{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.actions{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.metric{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px 22px;margin:17px 0 4px}dt,th{color:var(--dim);letter-spacing:.03em}dd{margin:2px 0;font-size:1.04rem}section{margin-top:22px}.inspect{margin:16px 0}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.91rem}td,th{white-space:nowrap;padding:9px 10px;text-align:right;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left;padding-left:1px}tbody tr.active{background:#153942;color:#9cf3e7}tbody tr:hover{background:#213644}td button{background:none;border:none;color:var(--teal);padding:1px 3px;text-align:left;font:inherit}footer{margin:20px 0 0;padding-top:13px;border-top:1px solid var(--line)}@media(max-width:850px){.plot{grid-template-columns:1fr}.tiles,.metric{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:480px){body{padding:18px 12px}.tiles,.metric{grid-template-columns:repeat(2,minmax(0,1fr))}article{padding:14px}h2{font-size:1rem}}
+.budget{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));gap:1.6rem;align-items:start;margin:1.2rem 0}.budget h2{margin:0 0 .4rem}.stage{display:grid;grid-template-columns:9rem 1fr 5.7rem;align-items:center;margin:.42rem 0;font-size:.89rem}.stage span:last-child{text-align:right}.meter{height:8px;position:relative;background:#31414e;border-radius:4px}.meter i{height:100%;display:block;border-radius:4px}.meter b{position:absolute;height:14px;top:-3px;width:1px;background:white}.diagnosis p{margin:0 0 .6rem;color:#c3d6e1;font-size:.94rem}
+</style></head>
+<body>
+<header><span class="brand">Apex Relay</span><strong id="version"></strong></header>
+<h1>Southhaven to the airport</h1>
+<p id="info"></p><p id="device"></p>
+<div class="tiles" id="tiles"></div>
+<div class="budget"><article><h2 id="stageTitle"></h2><div id="stages"></div>
+<p class="note">Mean times in the selected area. The white mark shows the 33.33 ms budget. Stages can overlap.</p></article>
+<article class="diagnosis" id="diagnosis"><h2>Run findings</h2></article></div>
+<div class="plot">
+<article>
+<div class="flex"><h2>Frame time</h2><select id="group" aria-label="Filter by section"></select></div>
+<p class="note" id="axisnote"></p>
+<svg id="chart" role="img" aria-label="Frame intervals along the benchmark with the 30 FPS threshold"></svg>
+<div class="flex"><small id="range"></small><div class="actions">
+<button id="prev" aria-label="Previous measured frame">←</button><button id="next" aria-label="Next measured frame">→</button><button id="worst">Slowest frame</button></div></div>
+</article>
+<article><div class="flex"><h2>Route position</h2><small>North up</small></div>
+<svg id="map" viewBox="0 0 320 283" role="img" aria-label="Actual navigation path from the harbour across the hills through downtown to the airport"></svg>
+<p class="note" id="location"></p></article>
+</div>
+<article class="inspect"><div class="flex"><h2 id="frame"></h2><strong id="elapsed" class="warn"></strong></div><dl class="metric" id="details"></dl></article>
+<section><h2>Section comparison</h2><p class="note">Select a section to inspect its slowest frame. Times are in milliseconds.</p>
+<div class="scroll"><table><thead><tr><th>Section</th><th>Frames</th><th>FPS</th><th>1% low</th><th>Median</th><th>P95</th><th>P99</th><th>Worst</th><th>Spikes</th><th>Peak RAM</th></tr></thead><tbody id="sections"></tbody></table></div></section>
+<section><h2>Execution and resource use</h2><dl class="metric" id="usage"></dl></section>
+<footer><p id="notes" class="note"></p><p class="note">A spike takes over 50 ms and more than twice the median of the previous 5–30 consecutive frames. CPU and rendering measurements overlap. N/A means the counter was unavailable. Process RAM includes the entire application. System and adapter readings include other applications. Prep lanes count the threads that shared the draw preparation work for a frame. Other threads can run physics, streaming or audio at the same time. Counter age shows how recently the system metrics were sampled. Averages weight each frame equally. See report.md for stage distributions and counter coverage.</p></footer>
+<script id="data" type="application/json">REPORT_DATA_GOES_HERE</script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const {meta:m,points:points,route,sections,total:t,findings}=JSON.parse(el("data").textContent);
+const soft=m.software==='1', sampled=m.mode==='sampled';
+const num=(v,d=1,unit='')=>v==null?'N/A':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d})+unit;
+const time=v=>num(v,2,' ms'), mib=v=>num(v,0,' MiB'), km=v=>num(v/1000,3,' km');
+const put=(id,msg)=>{el(id).textContent=msg;};
+const make=(tag,txt,parent)=>{
+ const node=document.createElement(tag);node.textContent=txt;parent.appendChild(node);return node;
+};
+const dl=(id,data)=>{
+ const target=el(id);target.replaceChildren();
+ for(const [key,value] of data){const box=make('div','',target);make('dt',key,box);make('dd',value,box);}
+};
+const svg=(parent,tag,attributes,txt='')=>{
+ const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ Object.entries(attributes).forEach(([k,v])=>n.setAttribute(k,v));n.textContent=txt;parent.appendChild(n);return n;
+};
+put('version',m.game+'  /  '+m.preset+'  /  '+m.mode+(m.presentation?'  /  '+m.presentation:'')+(m.route_complete==='0'?'  /  Short run':''));
+put('info',km(+m.distance_m)+'  ·  Foundry GT  ·  Heavy rain  ·  16:00–22:00  ·  '+m.width+' × '+m.height+' internal  ·  '+m.output_width+' × '+m.output_height+' output');
+put('device',m.adapter+'   /   '+m.backend+(soft?'  ·  Software rendering. Hardware GPU counters unavailable.':''));
+if(m.vsync_disabled==='0') el('device').append('  ·  The display refresh rate may cap FPS. VSync control was unavailable.');
+if(soft || m.vsync_disabled==='0')el('device').className="warn";
+for (const [desc,value] of [['Mean FPS',num(t.avg_fps,2)],['Median interval',time(t.median_ms)],['P99 interval',time(t.p99_ms)],['Worst interval',time(t.worst_ms)],['Spikes / frames',t.spikes+' / '+num(t.frames,0)]]){
+ const card=make('div','',el("tiles")); make('span',desc,card);make('b',value,card);
+}
+dl('usage',[
+ ['Loading',num(m.load_ms/1000,2,' s')],['Warmup',num(m.warmup_ms/1000,2,' s')],['Drive elapsed',num(m.drive_ms/1000,2,' s')],
+ ['Timed intervals',num(t.elapsed_s,2,' s')],['Total to export',num(m.launch_to_report_ms/1000,2,' s')],
+ ['Logical CPUs',num(m.logical_cpus,0)],['Renderer worker pool',num(m.worker_threads,0)],
+ ['CPU cores used',num(t.cpu_cores,2)],['Main CPU mean',time(t.main_cpu_ms)],['Peak RAM',mib(t.peak_rss_mib)],
+ ['Adapter VRAM peak',mib(t.adapter_vram_mib)],['GPU mean',time(t.gpu_ms)],
+ ['System CPU mean',num(t.system_cpu_pct,1,' %')],['Adapter load mean',num(t.gpu_busy_pct,1,' %')],
+ ['System RAM peak',mib(t.system_ram_peak_mib)],['Audio output',m.audio_device==null?'N/A':m.audio_device==='1'?'Active':'Unavailable']]);
+put('notes',(m.mode==='live'?'Every draw was submitted. The route follows elapsed time with 240 Hz physics and bounded catch-up. ':sampled?'Physics ran along the full route. Dots show frames from 14 timed windows. Sparse draws change streaming history. Frames between windows do not contribute to the distributions.':'The drive renders every fixed replay step. Each step advances eight 240 Hz physics ticks. ')+
+ ' CPU cores used is all-thread CPU time divided by measured wall time. Peak RAM is the highest process resident reading associated with a timed frame.');
+const map=el("map"), xy=(x,z)=>[154-x*.036,128-z*.036];
+for(let i=-3;i<=3;i++){
+ const offset=36*i;
+ svg(map,'line',{x1:154+offset,x2:154+offset,y1:14,y2:268,stroke:'#233740'});
+ svg(map,'line',{y1:128+offset,y2:128+offset,x1:4,x2:310,stroke:'#233740'});
+}
+svg(map,"polyline",{points:route.map(p=>xy(...p).join(',')).join(' '),fill:'none',stroke:'#65cabe','stroke-linejoin':'round','stroke-width':2.6});
+for (const [name,x,z,dx,dz] of [['Docks',3782,-3380,8,2],['Overlook',-3080,-2784,-32,23],['Centre',0,13,7,18],['Airport',2561,2580,-19,-10]]){
+ const [a,b]=xy(x,z);
+ svg(map,'circle',{cx:a,cy:b,r:3,fill:'white'});
+ svg(map,'text',{x:a+dx,y:b+dz},name);
+}
+const marker=svg(map,'circle',{r:5.5,stroke:'#fff','stroke-width':2,fill:'#f49840'});
+put('axisnote',(sampled?'Measured frames in route order. Gaps separate capture windows.':'Consecutive frames in route order.')+' The dashed line marks 33.3 ms.');
+const chart=el('chart'),selector=el('group'),all='All timed frames';
+let selected=0,subset=[],positions=[],cursor,highlight,distY,chartWidth;
+for (const row of [t,...sections]){
+ const opt=make('option',row.section,selector);opt.value=row.section;
+ const tr=make('tr','',el('sections'));tr.dataset.section=row.section;
+ const b=make('button',row.section,make('td','',tr));
+ b.onclick=()=>{selector.value=row.section;selectGroup();chart.scrollIntoView({block:'center'});};
+ for(const value of [num(row.frames,0),num(row.avg_fps,2),num(row.low_1pct_fps,2),num(row.median_ms),num(row.p95_ms),num(row.p99_ms),num(row.worst_ms),row.spikes,mib(row.peak_rss_mib)])make('td',value,tr);
+}
+function show(index){
+ selected=Math.min(subset.length-1,Math.max(0,index));
+ const f=subset[selected], [x,y]=xy(f[4],f[5]),cx=positions[selected];
+ cursor.setAttribute('x1',cx);cursor.setAttribute('x2',cx);
+ highlight.setAttribute('cx',cx);highlight.setAttribute('cy',distY(f[6]));
+ marker.setAttribute('cx',x);marker.setAttribute('cy',y);
+ put('frame',f[0]+'   /   frame '+f[1]+(f[19]?'   ·   spike':''));
+ put('location',km(f[3])+' along route   ·   '+num(f[18],0,' km/h'));
+ put('elapsed',time(f[6]));
+ dl('details',[
+  ['Main thread CPU',time(f[7])],['Scene setup',time(f[8])],['Submit and join',time(f[9])],['Present',time(f[10])],['City streaming',time(f[11])],
+  ['Next simulation',time(f[12])],['Simulation wait',time(f[22])],['GPU queue wait',time(f[20])],['Upload fence wait',time(f[21])],
+  ['Next simulation CPU',time(f[24])],['JSD build time',time(f[25])],['JSD cache load',time(f[26])],['Programs built',num(f[27],0)],['Programs loaded',num(f[28],0)],
+  [soft?'Software timer':'GPU timer',time(f[13])],['Draw calls',num(f[23],0)],['Triangles',num(f[15],0)],['Mesh + mip upload',num(f[14],2,' MiB')],['Process RAM',mib(f[16])],['Adapter VRAM',soft?'N/A':mib(f[17])],
+  ['System CPU',num(f[29],1,' %')],['Adapter load',soft?'N/A':num(f[30],1,' %')],['System RAM',mib(f[31])],['Counter age',time(f[32])],
+  ['Prep lanes',num(f[33],0)],['Worker command lists',num(f[34],0)],['Indirect commands',num(f[35],0)],
+  ['Geometry',time(f[36])],['Post-processing',time(f[37])],['Transparency',time(f[38])],['GL timer gap',time(f[39])],
+  ['Traffic',time(f[40])],['Physics',time(f[41])],['Light references',num(f[42],0)],['Local lights',num(f[43],0)],
+  ...(f[44]==null?[]:[['GL light grid CPU',time(f[44])],['GL instances CPU',time(f[45])]]),
+  ...(f[46]==null?[]:[['Brake',num(f[46]*100,1,' %')],['Steering',num(f[47],2)],['Throttle',num(f[48]*100,1,' %')]])]);
+ put('range',num(selected+1,0)+' of '+num(subset.length,0)+'  ·  step '+num(f[2],0));
+}
+function plot(){
+ chart.replaceChildren(); chartWidth=Math.max(254,chart.getBoundingClientRect().width);
+ chart.setAttribute('viewBox','0 0 '+chartWidth+' 225');
+ let upper=60;
+ for (const f of subset) upper=Math.max(upper,1.08*f[6]);
+ const log=upper>300, bottom=205;
+ distY=v=>bottom-188*(log?Math.log1p(v/10)/Math.log1p(upper/10):v/upper);
+ const levels=log?[0,33.3333,100,300,1000,3000,10000,30000]:[0,33.3333,60,100,150,200,250];
+ for(const v of levels.filter(v=>v<=upper)){
+  const y=distY(v),limit=Math.floor(v)==33;
+  svg(chart,'line',{x1:46,x2:chartWidth-8,y1:y,y2:y,stroke:limit?'#ffb36a':'#314754','stroke-dasharray':limit?'5 4':'none'});
+  svg(chart,'text',{x:40,y:y+4,'text-anchor':'end'},limit?'33.3':String(v));
+ }
+ svg(chart,'text',{x:46,y:12},log?'ms  ·  log scale':'ms');
+ let steps=0;
+ positions=subset.map((f,i)=>{if(i) steps+=f[2]-subset[i-1][2]>1?4:1;return steps;});
+ positions=positions.map(i=>50+(chartWidth-62)*i/Math.max(1,steps));
+ let line='';
+ for(let i=0;i<subset.length;i++){
+  const f=subset[i],x=positions[i],y=distY(f[6]);
+  line+=(i&&f[2]===subset[i-1][2]+1?'L':'M')+x.toFixed(2)+' '+y.toFixed(2);
+ }
+ svg(chart,'path',{d:line,stroke:'#62d8c8',fill:'none','stroke-width':1.5});
+ subset.forEach((f,i)=>{if(f[19]||subset.length<400)svg(chart,'circle',{cx:positions[i],cy:distY(f[6]),fill:f[19]?'#ffb36a':'#60e0d1',r:f[19]?3.5:1.75});});
+ cursor=svg(chart,'line',{y1:16,y2:210,stroke:'white',opacity:.68});
+ highlight=svg(chart,'circle',{stroke:'white',fill:'#f49840',r:4.7,'stroke-width':1.8});
+ show(selected);
+}
+function worst(){return subset.reduce((best,f,i)=>f[6]>subset[best][6]?i:best,0);}
+for(const line of findings)make('p',line,el('diagnosis'));
+el('diagnosis').hidden=!findings.length;
+function compareStages(){
+ const target=el('stages');target.replaceChildren();
+ put('stageTitle',selector.value+' · average time');
+ const stages=[['Frame interval',6],[soft?'Software timer':'GPU timeline',13],['Geometry',36],['Transparency',38],['Post-processing',37],['Traffic CPU',40],['Physics CPU',41],['Simulation wait',22]];
+ const means=stages.map(([label,i])=>{
+  const xs=subset.filter(p=>p[i]!=null);
+  return [label,xs.length?xs.reduce((a,p)=>a+p[i],0)/xs.length:null];
+ });
+ const scale=100/Math.max(40,...means.map(p=>p[1]||0));
+ for(const [label,ms] of means){
+  if(ms==null)continue;
+  const row=make('div','',target);row.className='stage';make('span',label,row);
+  const bar=make('div','',row);bar.className='meter';
+  const fill=make('i','',bar);fill.style.width=ms*scale+'%';fill.style.background=ms>1000/30?'var(--amber)':'var(--teal)';
+  make('b','',bar).style.left=(1000/30)*scale+'%';make('span',time(ms),row);
+ }
+}
+function selectGroup(){
+ subset=points.filter(f=>selector.value===all||f[0]===selector.value);
+ selected=worst();plot();compareStages();
+ for(const tr of el('sections').children)tr.classList.toggle('active',tr.dataset.section===selector.value);
+}
+selector.onchange=selectGroup;
+chart.onclick=ev=>{
+ const x=(ev.clientX-chart.getBoundingClientRect().left)*chartWidth/chart.getBoundingClientRect().width;
+ show(positions.reduce((best,p,i)=>Math.abs(x-p)<Math.abs(x-positions[best])?i:best,0));
+};
+el("prev").onclick=()=>show(selected-1);
+el("next").onclick=()=>show(selected+1);
+el("worst").onclick=()=>show(worst());
+window.addEventListener('resize',plot);
+selectGroup();
+</script></body></html>

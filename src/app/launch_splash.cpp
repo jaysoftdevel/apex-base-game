@@ -3,6 +3,7 @@
 #include "screenshot.hpp"
 
 #include <bit>
+#include <cstdlib>
 #include <utility>
 
 extern "C" {
@@ -22,7 +23,35 @@ SDL_Surface* rgbaSurface(unsigned char* pixels,int width,int height) {
 }
 }
 
-LaunchSplash::LaunchSplash(const std::filesystem::path& install) {
+void configureWindowIdentity() {
+#ifdef _WIN32
+    // SDL registers the Win32 class on first video init. The shell and
+    // window class share the multi-resolution resource in the executable.
+    SDL_SetHintWithPriority("SDL_WINDOWS_INTRESOURCE_ICON","101",vl::sdl::overrideHint);
+    SDL_SetHintWithPriority("SDL_WINDOWS_INTRESOURCE_ICON_SMALL","101",vl::sdl::overrideHint);
+#else
+    setenv("SDL_VIDEO_X11_WMCLASS","apex-relay",1);
+    setenv("SDL_VIDEO_WAYLAND_WMCLASS","apex-relay",1);
+#endif
+}
+
+void setWindowIcon(SDL_Window* window) {
+#ifndef _WIN32
+    if (!window) return;
+    static constexpr unsigned char png[]={
+#include "apex_icon.inc"
+    };
+    static auto icon=jsd::decodeImage(png);
+    if (auto* surface=rgbaSurface(icon.rgba.data(),icon.width,icon.height)) {
+        SDL_SetWindowIcon(window,surface);
+        SDL_FreeSurface(surface);
+    }
+#else
+    (void)window;
+#endif
+}
+
+LaunchSplash::LaunchSplash(jsd::Image artwork) : artwork_(std::move(artwork)) {
     SDL_SetMainReady();
 #ifdef _WIN32
     // Set the same DPI policy as Platform before SDL initializes video.
@@ -34,15 +63,7 @@ LaunchSplash::LaunchSplash(const std::filesystem::path& install) {
     // SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP | SDL_WINDOW_SKIP_TASKBAR.
     constexpr U32 style=0x10u|0x8000u|0x10000u;
     window_=SDL_CreateWindow("Apex Relay",vl::sdl::centered,vl::sdl::centered,768,432,style|vl::sdl::hidden);
-    try {
-        std::error_code error;
-        const auto sidecar=install/"startup-splash.jpg";
-        const auto path=std::filesystem::is_regular_file(sidecar,error)?sidecar:
-            install/"assets"/"startup"/"night-grid.jpg";
-        artwork_=jsd::loadImage(path);
-    } catch (const std::exception&) {
-        // The game can still draw its fallback and validate its runtime asset packs.
-    }
+    setWindowIcon(window_);
     if (!window_ || artwork_.rgba.empty()) return;
 
     auto* picture=rgbaSurface(artwork_.rgba.data(),artwork_.width,artwork_.height);

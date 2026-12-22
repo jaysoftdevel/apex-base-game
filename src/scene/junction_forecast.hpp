@@ -1,5 +1,7 @@
 #pragma once
 
+#include "route_corridor.hpp"
+
 #include "city_layout.hpp"
 #include <algorithm>
 #include <array>
@@ -18,10 +20,7 @@ inline constexpr float forecastStation(float reach,float fraction) {
 // Short, independent sight lines off the primary route. A left and a right
 // turn are alternatives, not consecutive waypoints across the city block.
 struct JunctionForecast {
-    struct Exit {
-        V3 origin,axis;
-        float reach{},lead{};
-    };
+    using Exit=StreamBranch;
     static constexpr float missed=std::numeric_limits<float>::max();
     std::array<Exit,12> exits{};
     unsigned count{};
@@ -84,18 +83,7 @@ struct JunctionForecast {
     float arrival(V3 center,V3 half) const {
         if (!count || std::abs(center.x-origin.x)>700.f+half.x || std::abs(center.z-origin.z)>700.f+half.z)
             return missed;
-        float nearest=missed;
-        for (unsigned n=0;n<count;++n) {
-            const auto& e=exits[n];
-            const V3 v=center-e.origin;
-            const float side=std::abs(v.x*e.axis.z-v.z*e.axis.x);
-            if (side>70.f+half.x*std::abs(e.axis.z)+half.z*std::abs(e.axis.x)) continue;
-            const float depth=rf::dot(e.axis,v);
-            const float extent=half.x*std::abs(e.axis.x)+half.z*std::abs(e.axis.z);
-            if (depth+extent<0.f || depth-extent>e.reach) continue;
-            nearest=std::min(nearest,e.lead+std::max(0.f,depth-extent));
-        }
-        return nearest;
+        return branchArrival(std::span(exits).first(count),center,half);
     }
 };
 

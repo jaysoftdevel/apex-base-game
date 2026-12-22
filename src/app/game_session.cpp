@@ -165,10 +165,12 @@ void Game::loadSession(bool manual) {
                 next=std::make_unique<Race>(layout_,car,tune,start.position,start.forward);
             } else {
                 const auto ai=rules.value_or(RaceRules{performanceClass(car,tune),skill});
-                next=std::make_unique<Race>(course,car,tune,laps,grid,kind==SessionKind::City,RaceGrid::Full,ai);
+                next=std::make_unique<Race>(course,car,tune,laps,grid,kind==SessionKind::City,seriesRace?RaceGrid::Championship:RaceGrid::Full,ai);
             }
             next->readCheckpoint(in,static_cast<RaceCheckpoint>(version),true);
             if (openWorld) recoverFormerSafehouse(*next,layout_);
+            if (profile && profile->active()==car)
+                next->racers.front().vehicle.bodyStyle=profile->car().body.installed;
             prepareCity(next->racers.front().vehicle.state.position,next.get());
             next->addCityScenery(scene_.cityArt());
             if (careerMode) next->keepPlayerCondition();
@@ -198,8 +200,8 @@ void Game::loadSession(bool manual) {
         if (kind==SessionKind::CityReturn) {
             const auto spawn=openWorldSpawn(course);
             driveVenue=layout_.district(spawn.first);
-            next=prepareOpenWorldRace(car,tune,spawn);
-            if (returnCondition) returnCondition->apply(next->racers.front().vehicle);
+            next=prepareOpenWorldRace(car,tune,spawn,profile && profile->active()==car?&profile->car():nullptr,
+                                      returnCondition?&*returnCondition:nullptr);
         }
         if (next) prepareDrivingView(*next,forecast.sample(),lights,
             profile?std::optional(profile->character()):std::nullopt);

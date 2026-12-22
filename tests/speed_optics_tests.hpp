@@ -20,6 +20,11 @@ inline void speedOptics(const TerrainSurface& pad) {
             for (float speed:{25.f,40.f,55.f,70.f,85.f,100.f,125.f}) {
                 const auto lens=travelFov(base,roadZoom(speed),mounted);
                 const auto nitrous=travelFov(base,roadZoom(speed),mounted,1.f);
+                const auto light=minimalBoostFov(lens,mounted,roadZoom(speed),1.f);
+                require(minimalBoostFov(lens,mounted,0.f,0.f)==lens && light>lens*.88f &&
+                        light<minimalBoostFov(lens,mounted,roadZoom(speed),.5f) && light<lens-.8f &&
+                        minimalBoostFov(base,mounted,0.f,1.f)<base-.6f,
+                        "Minimal NOS must zoom in smoothly from launch to full speed");
                 const float magnification=std::tan(lens*rf::pi/360.f)/std::tan(nitrous*rf::pi/360.f);
                 require(nitrous>base*.75f && nitrous<lens && lens<previous && magnification>previousRatio,
                     "Travel zoom or the nitrous multiplier stalled or changed direction at speed");

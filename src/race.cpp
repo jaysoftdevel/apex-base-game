@@ -5,6 +5,7 @@
 
 #include <jsd/project.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -20,16 +21,40 @@ namespace relay {
 using namespace race_detail;
 
 namespace {
-constexpr std::array<Driver,fieldSize> drivers{{
-    {"YOU", "Player", .99f,.89f,8.1f,1,0, {.64f,.96f,.17f,1}},
-    {"MARA VALE", "Late braker", 1.00f,.93f,9.1f,.97f,.28f, {.93f,.25f,.095f,1},.98f},
-    {"KENZO ITO", "Precision", .980f,.86f,9.4f,.99f,-.29f, {.08f,.52f,.95f,1},.97f},
-    {"INEZ SOL", "Overtaker", .970f,.90f,8.9f,.95f,.49f, {.92f,.63f,.08f,1},.97f},
-    {"LIO RUSK", "Defender", .945f,.84f,8.4f,.91f,-.48f, {.59f,.16f,.92f,1},.96f},
-    {"SAM NORTH", "Conservative", .905f,.76f,7.6f,.96f,.10f, {.89f,.91f,.88f,1},.94f},
-    {"NOOR KHAN", "Momentum", .955f,.83f,8.0f,.94f,-.23f, {.10f,.77f,.64f,1},.96f},
-    {"TESS KELL", "Developing", .870f,.73f,7.15f,.88f,.39f, {.86f,.14f,.38f,1},.92f}
+// A persistent ID identifies a driver. Grid indices only identify race slots.
+constexpr std::array<std::string_view,rivalCount> rivalNames{
+    "FINN PARK","ZOE BRANT","NICO ROSE","ALMA MORI","RAVI DAY",
+    "KAI HARPER","LUNA WATTS","TESS KELL","HUGO REED","BO MIN",
+    "ADA NOVAK","JAN SILVA","ELI SOTO","MAE VEGA","LUCA RENE",
+    "NIA COLE","TAO FENG","SAM NORTH","ZARA REYES","KEI SATO",
+    "PIA FALCO","ELIO LIMA","ARLO PAGE","LEA NOEL","RIO BLAKE",
+    "MO DIAZ","ALEX CHOI","LIV WYNN","LEON BECK","NOOR KHAN",
+    "SOFIA WONG","LIO RUSK","AKIRA ONO","SOL HAYES","IRIS WU",
+    "VIK SHAH","ALBA RUIZ","MILO VOSS","UMA BELL","MAX DUVAL",
+    "KIARA FOX","JACE LI","AMIR NASH","SKYE DAVIS","REI KATO",
+    "EVAN KING","YARA COSTA","INEZ SOL","KENZO ITO","MARA VALE"
+};
+constexpr std::array<std::string_view,7> styles{
+    "Late braker","Precision","Overtaker","Defender","Momentum","Smooth","Trail braker"
+};
+constexpr std::array<Color,7> liveries{{
+    {.93f,.25f,.095f,1},{.08f,.52f,.95f,1},{.92f,.63f,.08f,1},{.59f,.16f,.92f,1},
+    {.89f,.91f,.88f,1},{.10f,.77f,.64f,1},{.86f,.14f,.38f,1}
 }};
+constexpr auto roster=[] {
+    std::array<Driver,rivalCount+1> all{};
+    all[0]={"YOU","Player",.99f,.89f,8.1f,1,0,{.64f,.96f,.17f,1}};
+    for (unsigned i=0;i<rivalCount;++i) {
+        const float k=float(i)/float(rivalCount-1);
+        const unsigned style=(i*3+i/7)%styles.size();
+        const float line=std::array{.28f,-.29f,.49f,-.48f,.10f,-.23f,.39f}[style];
+        all[i+1]={rivalNames[i],styles[style],.884f+.116f*k,
+            .739f+.16f*k+(style==0 || style==2?.025f:0.f),7.25f+2.16f*k,
+            .89f+.085f*k+(style==1 || style==5?.015f:0.f),line,
+            liveries[i%liveries.size()],.923f+.057f*k,i+1,2*(i+1)};
+    }
+    return all;
+}();
 float laneLimit(const Track& track) { return track.halfWidth()-1.36f; }
 float stagingThrottle(const Vehicle& car,const Driver& driver) {
     return car.spec().electric?0.f:.19f+.28f*driver.nerve;
@@ -48,7 +73,25 @@ bool outsideCity(V3 p) {
 }
 }
 
-const Driver& driver(unsigned index) { return drivers.at(index); }
+const Driver& driver(unsigned identity) { return roster.at(identity); }
+
+const Driver& gridDriver(Venue venue,DriverSkill difficulty,unsigned slot,bool championship) {
+    if (!slot) return roster.front();
+    if (slot>=fieldSize) throw std::out_of_range("Invalid race slot");
+    // Disjoint skill bands. A fixed seed keeps a championship field together
+    // through every round and resume. Other grids vary with the event ID.
+    constexpr std::array<unsigned,4> cuts{0,17,34,rivalCount};
+    const unsigned tier=unsigned(difficulty), start=cuts.at(tier);
+    const unsigned count=cuts.at(tier+1)-start;
+    const unsigned seed=championship?13u:unsigned(venue);
+    // Stagger the seven selections, then order strongest first. Step five
+    // is coprime to both band lengths, so nobody fills two slots.
+    std::array<unsigned,fieldSize-1> ids{};
+    for (unsigned i=0;i<ids.size();++i)
+        ids[i]=start+1+(seed*7u+seed/17u*3u+5u*i)%count;
+    std::ranges::sort(ids,std::greater<>{});
+    return driver(ids[slot-1]);
+}
 
 GarageAccess garageAccess(const Vehicle& car) { return garageAccess(car,cityLayout().garage()); }
 GarageAccess garageAccess(const Vehicle& car,const GarageSite& site) {
@@ -78,25 +121,27 @@ Race::Race(const OpenWorld& map,CarClass model,Tune tune,V3 ground,V3 forward)
 }
 Race::Race(Venue venue,CarClass model,Tune tune,unsigned laps,const Order& grid,bool freeDrive,RaceGrid mode,
            const OpenWorld* map,std::optional<RaceRules> rules)
-    : track(venue),world_(worldSettings()),field_(drivers),laps_(std::max(1u,laps)),freeDrive_(freeDrive),openWorld_(map),
+    : track(venue),world_(worldSettings()),field_{},laps_(std::max(1u,laps)),freeDrive_(freeDrive),openWorld_(map),
       weatherSurface_(track,map) {
     timeout_=std::max(350.f,track.length()*float(laps_)/11.f+124.f);
     if (freeDrive_) countdown_=0.f;
     const unsigned entries=freeDrive_ || mode==RaceGrid::Solo?1u:fieldSize;
     const bool drag=!freeDrive_ && trackInfo(venue).type==EventType::Drag;
+    for (unsigned i=0;i<entries;++i)
+        field_[i]=gridDriver(venue,rules?rules->skill:DriverSkill::Skilled,i,mode==RaceGrid::Championship);
     if (rules && entries>1) {
         const auto& challenge=venueChallenge(venue,rules->skill);
         const unsigned skill=unsigned(rules->skill);
-        brakingMargin_=challenge.braking;
+        brakingMargin_=challenge.braking*std::array{.97f,.945f,.93f}[skill];
         for (unsigned i=1;i<entries;++i) {
             auto& driver=field_[i];
-            driver.pace*=.42f+.58f*challenge.pace;
-            driver.nerve=rf::clamp(driver.nerve*(.45f+.55f*challenge.nerve));
-            driver.reaction*=challenge.reaction;
-            driver.consistency=rf::clamp(driver.consistency+std::array{-.035f,0.f,.012f}[skill]);
-            driver.line*=challenge.line;
-            driver.power+=std::array{-.03f,0.f,.02f}[skill];
-            if (drag && rules->skill==DriverSkill::Expert) driver.power=1.f;
+            driver.pace*=(.42f+.58f*challenge.pace)*std::array{1.055f,1.072f,1.09f}[skill];
+            driver.nerve=rf::clamp(driver.nerve*(.45f+.55f*challenge.nerve)+.041f+.009f*skill);
+            driver.reaction*=challenge.reaction*std::array{1.11f,1.16f,1.22f}[skill];
+            driver.consistency=rf::clamp(driver.consistency+std::array{-.012f,.019f,.035f}[skill]);
+            driver.line*=challenge.line*.91f;
+            driver.power+=std::array{-.008f,.018f,.035f}[skill];
+            if (drag && rules->skill==DriverSkill::Expert) driver.power=1.025f;
         }
     }
     std::array<GridEntry,fieldSize> lineup{{{model,tune}}};
@@ -163,7 +208,7 @@ const RacingLine& Race::racingLine() const {
     return *racingLine_;
 }
 
-bool Race::recoverWater(Racer& racer) {
+bool Race::recoverWater(Racer& racer,std::span<const V3> route) {
     const auto& city=cityLayout();
     const auto& car=racer.vehicle;
     const auto unsafe=[&](V3 p) {
@@ -177,7 +222,25 @@ bool Race::recoverWater(Racer& racer) {
     const V3 current=car.state.position,previous=car.previous.position;
     if (!unsafe(current) && (rf::flatDistance(current,previous)<.64f || !unsafe(rf::mix(previous,current,.5f))))
         return false;
-    const auto [position,forward]=city.closestStreetRecovery(current,rf::transformVector(car.pose(1.f),{0,0,1}));
+    const bool player=freeDrive_ && &racer==&racers.front();
+    const auto heading=player?recoveryHeading(route):rf::transformVector(car.pose(1.f),{0,0,1});
+    auto [position,forward]=city.closestStreetRecovery(current,heading);
+    // The nearest shore can be on the wrong side of a two-way street. With
+    // guidance active try the matching legal lane on the same road first.
+    if (player && route.size()>1u && rf::dot(heading,forward)<0.f) {
+        const auto& road=city.streets()[city.nearestRoad(position,true).street];
+        if (!road.travelDirection()) {
+            const float s=road.project(position).along;
+            const bool ahead=rf::dot(heading,road.heading(s,true))>=0.f;
+            const auto candidate=road.at(s,road.laneCenter(ahead,0));
+            V3 lane{candidate.x,city.elevation(candidate.x,candidate.z),candidate.z};
+            if (!unsafe(lane) && city.islandClearance(lane)>=2.7f && rf::flatDistance(position,lane)<24.f) {
+                position=lane;
+                forward=road.heading(s,ahead);
+            }
+        }
+    }
+    if (player) setArrivalHeading(forward);
     racer.vehicle.place(world_,position,forward);
     racer.vehicle.settleWheelContacts(terrain());
     racer.progress.relocate(track,racer.vehicle.state.position);
@@ -214,7 +277,7 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
             std::max(10.f,rf::dot(aim,aim)))/v.steerRange()-v.state.angularVelocity.y*.10f,-1.f,1.f);
         const float target=cooling?std::max(0.f,22.f-(p.s-track.length())*.27f):105.f;
         const float brake=rf::clamp((speed-target)/8.f);
-        const float launchDelay=std::max(.06f,.46f-d.reaction*.037f);
+        const float launchDelay=std::max(.039f,.44f-d.reaction*.036f);
         if (i && elapsed()<launchDelay) return {stagingThrottle(v,d),.96f,steer,0.f,false};
         const float throttle=tractionThrottle(rf::clamp((target-speed)*.22f)*(1.f-brake));
         const bool boost=i && !cooling && v.hasNitrous() && v.nitrousKg>0.f && throttle>.92f && speed>14.f &&
@@ -287,12 +350,13 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
     const auto physical=surface.grip*v.setup.grip*(wet?v.setup.rainGrip:1.f)*
         (1.f-.28f*waterRisk);
     const bool loose=surface.loose>.35f;
-    const float lateralLimit=9.80665f*physical*(.45f+.20f*d.nerve)*(.78f+.22f*d.pace)*(loose?.81f:wet?.91f:1.f);
-    const float braking=9.80665f*physical*(.48f+.18f*d.nerve)*(loose?.87f:1.f);
-    const float horizon=rf::clamp(speed*speed/(2*braking)+25.f,40.f,174.f);
+    const float control=i?rf::clamp((d.reaction-5.f)/9.f):0.f;
+    const float lateralLimit=9.80665f*physical*(.45f+.20f*d.nerve+.065f*control)*(.78f+.22f*d.pace)*(loose?.81f:wet?.93f:1.f);
+    const float braking=9.80665f*physical*(.48f+.18f*d.nerve+.045f*control)*(loose?.87f:1.f);
+    const float horizon=rf::clamp(speed*speed/(2*braking)+25.f,40.f,345.f);
     float target=cooling?(loose?17.f:22.f):(loose?46.f:78.f)*d.pace;
     const float brakingMargin=(loose?14.f:10.1f)*brakingMargin_;
-    for (float ds=0;ds<horizon;ds+=2.6f) {
+    for (float ds=0;ds<horizon;ds+=ds<126.f?2.6f:4.2f) {
         const float turnCap=std::sqrt(lateralLimit/std::max(.001f,std::abs(track.curvatureAt(p.s+ds))));
         target=std::min(target,std::sqrt(turnCap*turnCap+2.f*braking*std::max(0.f,ds-brakingMargin)));
     }
@@ -317,8 +381,8 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
         std::abs(nextCurve)<.006f && std::abs(farCurve)<.0045f;
     return {throttle,brake,racer.steerMemory,0,false,boost?1.f:0.f};
 }
-void Race::placeReset(Racer& racer,float s,float offset) {
-    racer.vehicle.place(world_,track,s,offset);
+void Race::placeReset(Racer& racer,float s,float offset,float sign) {
+    racer.vehicle.place(world_,track.lane(s,offset),track.at(s).tangent*sign);
     racer.vehicle.settleWheelContacts(terrain());
     racer.progress.relocate(track,racer.vehicle.state.position);
     racer.progress.distance=s;
@@ -327,7 +391,7 @@ void Race::placeReset(Racer& racer,float s,float offset) {
     racer.withoutProgress=0.f;
     racer.input={};
     ++racer.recoveries;
-    racer.vehicle.fuel=std::max(0.f,racer.vehicle.fuel-.12f);
+    if (!freeDrive_) racer.vehicle.fuel=std::max(0.f,racer.vehicle.fuel-.12f);
 }
 void Race::rescue(Racer& racer,bool automatic) {
     const float gateS=track.gateDistance(racer.progress.passed);
@@ -349,26 +413,59 @@ void Race::setTrafficEnabled(bool enabled) {
     trafficEnabled_=enabled;
 }
 
-void Race::tick(float dt,const Control& input,bool demo) {
+void Race::updatePitService(float dt) {
+    auto& car=racers.front().vehicle;
+    if (!northstar::inPitBox(car.state.position) || car.speed>.5f ||
+        rf::transformVector(car.pose(1.f),{0,1,0}).y<.8f) {
+        pitSeconds_=0.f;
+        return;
+    }
+    if (pitSeconds_>=serviceSeconds) return;
+    pitSeconds_=std::min(serviceSeconds,pitSeconds_+dt);
+    if (pitSeconds_<serviceSeconds) return;
+    car.damage={};
+    for (auto& wheel:car.wheels) {
+        wheel.temperature=.29f;
+        wheel.brakeHeat=wheel.treadRiseK=wheel.rubberSmoke=0.f;
+    }
+    car.settleWheelContacts(terrain());
+}
+
+void Race::tick(float dt,const Control& input,bool demo,std::span<const V3> route,DriveTimes* timing,
+                std::span<const V3> reservedLane) {
     if (finished_ && racers.front().progress.finish<=0.f)
         return;
+    if (freeDrive_) rememberHeading();
     const float running=std::max(0.f,dt-countdown_);
     countdown_=std::max(0.f,countdown_-dt);
     if (!finished_) elapsed_+=double(running);
     if (openWorld_) {
+        // The benchmark owns one accumulator per replay step. Ordinary driving
+        // never reads a profiling clock here or shares counters across threads.
+        using Clock=std::chrono::steady_clock;
+        auto stamp=timing?Clock::now():Clock::time_point{};
+        const auto mark=[&](double DriveTimes::*field) {
+            if (!timing) return;
+            const auto now=Clock::now();
+            timing->*field+=std::chrono::duration<double,std::milli>(now-stamp).count();
+            stamp=now;
+        };
         auto& player=racers.front();
         player.input=input;
         player.impactCooldown=std::max(0.f,player.impactCooldown-dt);
-        if (trafficEnabled_) traffic_.apply(world_,terrain(),player.vehicle,weather(),dt);
-        updateAirportGates(dt);
+        if (trafficEnabled_) traffic_.apply(world_,terrain(),player.vehicle,weather(),dt,reservedLane);
+        mark(&DriveTimes::traffic);
+        updateAccessGates(dt);
         player.vehicle.apply(world_,terrain(),input,dt,weather().wind);
         releaseRoadsideSigns(dt);
+        mark(&DriveTimes::vehicle);
         world_.step(dt);
+        mark(&DriveTimes::physics);
         player.vehicle.finishTick(world_);
         if (trafficEnabled_) traffic_.finishTick(world_);
         if (!airport::vehicleAccess(player.vehicle.state.position,true)) {
             auto prior=player.vehicle.previous;
-            if (!airport::vehicleAccess(prior.position,true)) resetPlayer();
+            if (!airport::vehicleAccess(prior.position,true)) resetPlayer(ResetMode::Position,route);
             else {
                 prior.velocity={};
                 prior.angularVelocity={};
@@ -376,10 +473,13 @@ void Race::tick(float dt,const Control& input,bool demo) {
                 player.vehicle.settleWheelContacts(terrain());
             }
         }
-        collisions(dt);
+        collisions(dt,timing);
+        mark(&DriveTimes::contacts);
+        updatePitService(dt);
         updateDebris(dt);
         settleRoadsideSigns(dt);
-        if (!recoverWater(player) && outsideCity(player.vehicle.state.position)) resetPlayer();
+        if (!recoverWater(player,route) && outsideCity(player.vehicle.state.position)) resetPlayer(ResetMode::Position,route);
+        mark(&DriveTimes::cleanup);
         return;
     }
     const bool drag=!freeDrive_ && trackInfo(track.venue()).type==EventType::Drag;
@@ -440,6 +540,7 @@ void Race::tick(float dt,const Control& input,bool demo) {
         if (i>0u) racer.indicator.update(racer.vehicle,dt);
     }
     collisions(dt);
+    if (!finished_ && running>0.f) updatePitService(running);
     for (auto& racer:racers)
         if (!racer.progress.done() || racer.progress.finish>0.f) recoverWater(racer);
     updateDebris(dt);

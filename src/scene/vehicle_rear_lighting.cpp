@@ -55,11 +55,13 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
     // roughness determine the highlight width rather than adding a decal.
     const bool refined=options_.geometry>=3u && options_.localLights>=3u;
     const float dry=refined?.126f*(1.f-reflection):0.f;
-    const float flux=(2.6f*rear.running+10.7f*rear.brake)*(dry+reflection)*rear.visibility*capacityFade;
-    if (flux<.15f) return;
+    const float brakeDry=player && !refined?.088f*(1.f-reflection):dry;
+    const float flux=(2.6f*rear.running*(dry+reflection)+
+        (player?16.8f:10.7f)*rear.brake*(brakeDry+reflection))*rear.visibility*capacityFade;
+    if (flux<=0.f) return;
     const auto& art=*rear.art;
     const auto& damage=*rear.damage;
-    const float detail=player?1.f:1.f-smooth(24.f,86.f,rear.distance);
+    const float detail=player?1.f:1.f-smooth(36.f,129.f,rear.distance);
     // Hybrid reflections carry the lamp image. Add only its downward spill,
     // tapering the gain as the film becomes continuous. The resulting flux
     // remains monotone. Keep the full signal on the Basic fallback path.
@@ -71,13 +73,17 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
     const Color emission=hybrid?Color{1.f,.018f,.007f,1.f}:rearRed;
     for (unsigned side=0;side<2;++side) {
         const float output=art.lampOutput(damage,side,false,rear.lod);
-        if (output*flux<.15f) continue;
+        if (output<=0.f) continue;
         const auto& lens=art.lamp(VehicleLampKind::Tail,side,rear.lod);
         const auto surface=art.deformedPoint(damage,lens.position);
         // The wet reflection follows the actual lens height. Keep the centre
         // of the pool clear of the bumper on low and high-mounted lamp sets.
         const float height=surface.y+carSpec(art.model()).ride;
-        const float slope=refined?std::clamp(height/rf::mix(3.2f,4.6f,rear.brake),.11f,.30f):.18f;
+        // Keep brake spill attached to the bumper. A tail optic spreads light
+        // over the nearby surface and gets wider as the brake element lights up.
+        const float baseSlope=refined?std::clamp(height/rf::mix(3.2f,4.6f,rear.brake),.11f,.30f):.18f;
+        const float spread=player?rear.brake:0.f;
+        const float slope=rf::mix(baseSlope,std::clamp(height/1.82f,.24f,.50f),spread);
         auto direction=rf::normalized(V3{lens.normal.x*.24f,-slope+std::clamp(lens.normal.y,-.32f,.32f)*.18f,-1.f});
         if (damage.scarCount) {
             const auto bent=art.deformedPoint(damage,lens.position+direction*.16f)-surface;
@@ -85,7 +91,8 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
         }
         const auto position=rf::transformPoint(rear.pose,surface+lens.normal*.038f);
         auto spill=gfx::spotLightLumens(position,rf::transformVector(rear.pose,direction),flux*output*coupling,
-            rf::mix(7.5f,13.3f,rear.brake),hybrid?.11f:.16f,hybrid?.65f:.48f,emission);
+            rf::mix(7.5f,player?9.8f:13.3f,rear.brake),rf::mix(hybrid?.11f:.16f,.095f,spread),
+            rf::mix(hybrid?.65f:.48f,hybrid?.77f:.64f,spread),emission);
         spill.shadowId=vehicleLightBase+std::uint64_t(rear.index)*12u+4u+side;
         spill.sourceRadiusMetres=std::max(.036f,lens.radius());
         spill.sourceSpan=rf::transformVector(rear.pose,lens.span)*detail;

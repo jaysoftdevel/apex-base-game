@@ -5,6 +5,7 @@
 #include "draw_helpers.hpp"
 #include "vehicle_fitment.hpp"
 #include "wall_embers.hpp"
+#include "wet_wake.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -44,7 +45,7 @@ std::optional<float> impactFloor(const Race& race,V3 contact) {
 
 void RaceEffects::emit(unsigned count,V3 position,V3 velocity,gfx::ParticleStyle style,Color color,float size,float life,
                        float spread,float gravity,float drag,float stretch,float positionJitter,std::optional<float> floor) {
-    const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
+    const std::size_t limit=wet_wake::budget[density_];
     const bool spark=style==gfx::ParticleStyle::Spark,rain=style==gfx::ParticleStyle::Rain;
     for (unsigned i=0;i<count && particles_.size()<limit;++i) {
         const auto rnd=[&](){return random01(++sequence_);};
@@ -205,9 +206,11 @@ void RaceEffects::release(gfx::Renderer& renderer) {
     if (treadMask_.value) renderer.destroyTexture(treadMask_);
     treadMask_={};
 }
-void RaceEffects::configure(unsigned density,bool markings) {
+void RaceEffects::configure(unsigned density,bool markings,bool minimalMist) {
     density=std::min(density,3u);
-    if (density_!=density) {
+    if (density_!=density || minimalMist_!=minimalMist) {
+        minimalMist_=minimalMist;
+        emitClock_=0.f;
         density_=density;
         grind_={};
         contactLumens_=0.f;
@@ -249,32 +252,21 @@ void RaceEffects::spray(const Wheel& wheel,WheelSpray& flow,V3 motion,V3 outward
                        const WeatherFrame& weather,const jsd::PhysicsWorld* world,float emission) {
     constexpr float interval=1.f/24.f;
     const float pathSpeed=std::hypot(wheel.groundSpeed,wheel.lateralSpeed);
-    // A spinning tire can lift standing water even if the body barely moves.
-    // Water pickup depends on tread speed, but only actual travel sweeps the source.
-    const float pickup=.44f*std::abs(wheel.longitudinalSlipSpeed)*(1.f-smooth(1.f,6.f,pathSpeed));
-    const float speed=std::max(pathSpeed,pickup);
-    const float depth=std::clamp(wheel.surface.waterDepth,0.f,.036f);
+    const auto source=wet_wake::sample(wheel.grounded,wheel.surface.loose,wheel.surface.waterDepth,tread,
+                                       wheel.normalLoad,wheel.groundSpeed,wheel.lateralSpeed,wheel.longitudinalSlipSpeed);
     const auto normal=wheel.normal;
     const auto travel=rf::normalized(motion-normal*rf::dot(motion,normal));
-    if (speed<1.6f || depth<.00014f || rf::dot(travel,travel)<.5f || wheel.normalLoad<35.f) {
-        flow={};
-        return;
-    }
+    if (source.spray<=0.f || rf::dot(travel,travel)<.5f) { flow={}; return; }
     const auto lateral=outward-normal*rf::dot(outward,normal);
     const auto side=rf::normalized(lateral-travel*(.74f*rf::dot(lateral,travel)));
-    const float puddle=smooth(.0013f,.011f,depth);
-    const float load=smooth(55.f,2700.f,wheel.normalLoad);
-    const float shear=smooth(.6f,12.f,std::hypot(wheel.longitudinalSlipSpeed,wheel.lateralSpeed));
-    const float litres=1000.f*depth*tread*speed*(.39f+.61f*load);
-    const float spray=smooth(.026f,4.7f,litres);
-    const float motionScale=smooth(1.6f,36.f,speed);
+    const float speed=source.speed,load=source.load,shear=source.shear;
+    const float spray=source.spray,puddle=source.puddle,motionScale=source.atomization;
     const float height=(.23f+speed*(.032f+.079f*puddle))*(.83f+.17f*load);
     const float spread=.31f+speed*(.055f+.09f*puddle)+1.4f*shear;
     const auto origin=wheel.contact-travel*.11f+side*(tread*.37f)+normal*.067f;
     // Fill the swept contact interval at motorway speed. Restrict the
     // extrapolation on sharply banked or uneven surfaces.
-    const float sweep=density_==3u?std::min(pathSpeed*interval,rf::mix(.75f,2.4f,smooth(.88f,.99f,normal.y))):
-        std::min(.65f,pathSpeed*interval);
+    const float sweep=std::min(pathSpeed*interval,rf::mix(.75f,2.7f,smooth(.88f,.99f,normal.y)));
     const V3 jet=travel*(speed*(.14f+.065f*puddle))+side*spread+normal*height;
     // One static ray per nearby wheel clamps the whole jet against a curb, wall or barrier.
     float room=1.f;
@@ -288,40 +280,41 @@ void RaceEffects::spray(const Wheel& wheel,WheelSpray& flow,V3 motion,V3 outward
         fraction-=float(count);
         return count;
     };
-    const float density=std::array{0.f,.50f,.80f,1.f}[density_]*emission;
-    const unsigned drops=budget(flow.droplets,density*(65.f*spray+95.f*puddle)*(.35f+.65f*motionScale),8u);
-    const unsigned mist=budget(flow.mist,density*(74.f*spray+31.f*shear)*motionScale,5u);
-    const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
+    const float density=std::array{.23f,.50f,.80f,1.f}[density_]*emission;
+    const unsigned drops=!density_?0u:budget(flow.droplets,density*(65.f*spray+95.f*puddle)*(.35f+.65f*motionScale),8u);
+    const unsigned mist=budget(flow.mist,density*source.mistHz,5u);
+    const std::size_t limit=wet_wake::budget[density_];
     for (unsigned j=0;j<drops+mist && particles_.size()<limit;++j) {
         const auto rnd=[&](){return random01(++sequence_);};
         const bool fine=j>=drops;
         const float fan=rnd(),heightVariation=rnd();
         gfx::ParticleSprite sprite;
         // Jitter along the contact path so individual batches do not form stationary bands.
-        const float along=density_==3u?(float(fine?j-drops:j)+rnd())/float(fine?mist:drops):rnd();
+        const float along=(float(fine?j-drops:j)+rnd())/float(fine?mist:drops);
         sprite.position=origin-travel*(along*sweep)+
             side*((rnd()-.5f)*tread*.81f)+normal*(rnd()*.045f);
         sprite.velocity=jet+side*((fan-.36f)*spread*1.35f)+
             travel*((rnd()-.48f)*speed*.18f)+normal*((heightVariation-.28f)*height*.92f);
         sprite.velocity=sprite.velocity*rf::mix(.34f,1.f,room);
         sprite.style=fine?gfx::ParticleStyle::WaterMist:gfx::ParticleStyle::WaterDrop;
-        sprite.color=fine?Color{.43f,.53f,.59f,.071f+.15f*spray}:Color{.70f,.77f,.81f,.20f+.26f*spray};
+        sprite.color=fine?Color{.63f,.67f,.69f,.053f+.18f*spray}:Color{.70f,.77f,.81f,.20f+.26f*spray};
         if (fine) {
             // Light mist travels farther sideways in the wheel wake than dense droplets.
-            sprite.velocity=sprite.velocity+side*((.26f+.63f*fan)*spread*room)
-                +weather.wind*(.19f*room);
+            // Entrainment in the passing vehicle wake carries fine spray
+            // forward initially, then drag brings it towards the wind speed.
+            sprite.velocity+=travel*(room*speed*.19f)+side*((.15f+.32f*fan)*spread*room);
             // Entrained fog rises behind the shoulder of each tyre. Keep
             // the heavier ballistic droplets below it and avoid a solid veil.
             sprite.color.a*=.52f+.42f*heightVariation;
             sprite.velocity+=normal*(.19f+.28f*spray)*fan+side*((fan-.5f)*.36f*spread);
         }
-        sprite.size=fine?(.081f+.17f*spray)*(.71f+rnd()*.79f):(.010f+.017f*puddle)*(.61f+rnd()*.90f);
+        sprite.size=fine?(.13f+.21f*spray)*(.78f+rnd()*.65f)*(density_?.99f:1.40f):(.010f+.017f*puddle)*(.61f+rnd()*.90f);
         sprite.rotation=fine?rnd()*rf::pi*2.f:0.f;
         sprite.stretch=fine?.044f:.23f+.13f*motionScale;
         sprite.softness=fine?.46f:.095f;
-        const float life=(fine?.36f+.31f*spray:.16f+.28f*puddle)*(.72f+.47f*rnd())*rf::mix(.26f,1.f,room);
-        sprite.flight=gfx::ParticleFlight{weather.wind*(fine?.83f:.18f),fine && density_!=3u?V3{}:normal,
-            0.f,fine?-.82f:-9.81f,fine?2.45f:1.04f,rf::dot(wheel.contact,normal)};
+        const float life=(fine?.36f+.33f*spray+.19f*motionScale:.16f+.28f*puddle)*(.72f+.47f*rnd())*rf::mix(.26f,1.f,room);
+        sprite.flight=gfx::ParticleFlight{weather.wind*(fine?.83f:.18f),normal,
+            0.f,fine?-1.15f:-9.81f,fine?3.05f:1.04f,rf::dot(wheel.contact,normal)};
         particles_.push_back({sprite,life,0.f,0.f,0.f});
     }
 }
@@ -331,33 +324,35 @@ void RaceEffects::spray(const Wheel& wheel,WheelSpray& flow,V3 motion,V3 outward
 void RaceEffects::sprayTraffic(const Race& race,V3 eye) {
     struct Candidate {
         const TrafficCar* car{};
-        float rank=64.f;
+        float rank=100.f;
         float rate{};
     };
-    std::array<Candidate,3> nearest{};
+    const float reach=wet_wake::reach[density_];
+    std::array<Candidate,8> slots{};
+    std::span nearest(slots.data(),wet_wake::trafficCount[density_]);
     for (const auto& traffic:race.traffic()) {
         const auto& car=traffic.vehicle;
         const auto delta=car.state.position-eye;
         const float distanceSquared=rf::dot(delta,delta);
-        if (distanceSquared>=58.f*58.f || car.speed<1.6f || traffic.lightFadeSeconds<=0.f) continue;
+        if (distanceSquared>=reach*reach || car.speed<3.2f || traffic.lightFadeSeconds<=0.f) continue;
         const auto wet=[](const Wheel& w) {
             return w.grounded && w.normalLoad>=35.f && w.surface.waterDepth>=.00014f && w.surface.loose<=.38f;
         };
         if (!wet(car.wheels[2]) && !wet(car.wheels[3])) continue;
         const float distance=std::sqrt(distanceSquared);
         const bool active=std::ranges::find(trafficWakes_,traffic.id,&TrafficWake::id)!=trafficWakes_.end();
-        const float rank=distance-(active?4.f:0.f);
+        const float rank=distance-(active?4.f:0.f)-std::min(car.speed,40.f)*.12f;
         auto slot=std::ranges::max_element(nearest,{},&Candidate::rank);
         if (rank<slot->rank) {
-            const float fade=smooth(0.f,.70f,traffic.lightFadeSeconds)*(1.f-smooth(24.f,58.f,distance));
-            *slot={&traffic,rank,.64f*fade};
+            const float fade=smooth(0.f,.70f,traffic.lightFadeSeconds)*(1.f-smooth(reach*.43f,reach,distance));
+            *slot={&traffic,rank,.78f*fade};
         }
     }
     const auto previous=trafficWakes_;
     trafficWakes_={};
     for (std::size_t i=0;i<nearest.size();++i) {
         const auto& entry=nearest[i];
-        if (!entry.car || entry.rate<=0.f || particles_.size()>=1100u) continue;
+        if (!entry.car || entry.rate<=0.f || particles_.size()>=wet_wake::budget[density_]*9u/10u) continue;
         auto& current=trafficWakes_[i];
         current.id=entry.car->id;
         const auto old=std::ranges::find(previous,current.id,&TrafficWake::id);
@@ -369,7 +364,7 @@ void RaceEffects::sprayTraffic(const Race& race,V3 eye) {
             if (!wheel.grounded || wheel.surface.loose>.38f) { current.rear[side]={}; continue; }
             const auto motion=car.state.velocity+rf::cross(car.state.angularVelocity,wheel.contact-car.state.position);
             spray(wheel,current.rear[side],motion,right*(side?1.f:-1.f),car.spec().tread(false),
-                  race.weather(),&race.world(),entry.rate);
+                  race.weather(),density_>=2u && entry.rank<24.f?&race.world():nullptr,entry.rate);
         }
     }
 }
@@ -394,7 +389,7 @@ void RaceEffects::tireSmoke(const Wheel& wheel,V3 forward,float outward,float tr
     const auto wind=weather.wind*.76f;
     const float life=.75f+.78f*amount;
     const auto sweep=motion*(1.f/std::max(24.f,rf::length(motion)*.64f));
-    const std::size_t limit=std::array{0u,290u,740u,1410u}[density_];
+    const std::size_t limit=wet_wake::budget[density_];
     for (unsigned j=0;j<count && particles_.size()<limit;++j) {
         const float phase=(float(j)+rnd())/float(count);
         const float eddy=rnd(),local=rnd()-.5f;
@@ -430,8 +425,7 @@ void RaceEffects::surfaceParticles(const Vehicle& car,V3 forward,const WeatherFr
             if (wheel.grounded && ground.loose<=.38f && ground.waterDepth>=.00014f) {
                 // In a slide, the rear contact velocity can be several m/s
                 // sideways relative to the chassis centre.
-                auto motion=density_==3u?
-                    velocity+rf::cross(car.state.angularVelocity,wheel.contact-car.state.position):velocity;
+                auto motion=velocity+rf::cross(car.state.angularVelocity,wheel.contact-car.state.position);
                 if (speed<6.f && std::abs(wheel.longitudinalSlipSpeed)>3.f)
                     motion=motion-wheelHeading(forward,wheel)*(.44f*wheel.longitudinalSlipSpeed*
                         (1.f-smooth(1.f,6.f,speed)));
@@ -532,8 +526,10 @@ void RaceEffects::roadsideParticles(const RoadsideImpact& hit,std::optional<floa
         Fragments{{.68f,.57f,.27f,.93f},.058f,6u}, // Signal body.
         Fragments{{.48f,.53f,.54f,.95f},.042f,6u}, // Lamp door and footplate.
         Fragments{{.98f,.80f,.17f,.92f},.027f,4u}, // Reflective chevron.
+        Fragments{{.60f,.62f,.64f,.89f},.023f,3u}, // Galvanized fasteners.
+        Fragments{{.29f,.42f,.61f,.90f},.021f,3u}, // Enamel chips.
     };
-    static_assert(materials.size()==unsigned(RoadsideKind::Chevron)+1u);
+    static_assert(materials.size()==unsigned(RoadsideKind::DistrictPanel)+1u);
     const auto index=unsigned(hit.kind);
     if (index>=materials.size()) return;
     const auto& material=materials[index];
@@ -612,7 +608,7 @@ void RaceEffects::wallParticles(const Race& race,const WallContact& hit,float dt
                 {.60f,.53f,.45f,.34f*grit*(1.f-wet)},.18f+.13f*grit,.53f,1.25f,.12f,2.75f,0,.086f,floor);
     }
     if (!count) return;
-    const auto limit=std::array{0u,290u,740u,1410u}[density_];
+    const auto limit=wet_wake::budget[density_];
     const auto rnd=[&](){return random01(++sequence_);};
     const auto up=rf::normalized(rf::projectOnPlane({0,1,0},normal));
     const auto lateral=rf::cross(normal,up);
@@ -650,10 +646,27 @@ void RaceEffects::wallParticles(const Race& race,const WallContact& hit,float dt
 
 void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,float dt,
         std::span<const RoadsideImpact> roadside) {
-    if (!density_) return;
+    if (!density_ && !minimalMist_) return;
     dt=std::min(.06f,dt);
     const auto& player=race.racers.front().vehicle;
     ageParticles(dt);
+    if (!density_) {
+        // Minimal keeps only the two rear fans and a small shared mist pool.
+        if (emitInterval(dt)) {
+            for (unsigned i=0;i<race.racers.size();++i) {
+                const auto& v=race.racers[i].vehicle;
+                if (i && rf::flatDistance(v.state.position,player.state.position)>29.f) { sprays_[i]={}; continue; }
+                const auto right=rf::transformVector(v.pose(1.f),{1,0,0});
+                for (unsigned j=2;j<4;++j) {
+                    const auto& w=v.wheels[j];
+                    const auto motion=v.state.velocity+rf::cross(v.state.angularVelocity,w.contact-v.state.position);
+                    spray(w,sprays_[i][j],motion,right*(j==2?-1.f:1.f),v.spec().tread(false),race.weather(),nullptr,i?.38f:1.f);
+                }
+            }
+            sprayTraffic(race,player.state.position);
+        }
+        return;
+    }
     wallParticles(race,race.wallContact(),dt,0.f);
     for (const auto& event:roadside) {
         if (rf::flatDistance(player.state.position,event.position)<75.f)
@@ -726,9 +739,7 @@ void RaceEffects::update(const Race& race,std::span<const RaceImpact> impacts,fl
             surfaceParticles(v,forward,race.weather(),sprays_[i],sprayWorld);
             wreckEffects(v,pc);
         }
-        // Preserve the main racer budget. Background wakes use at most six
-        // obstacle rays per emission step and leave headroom for rain.
-        if (density_==3u) sprayTraffic(race,player.state.position);
+        sprayTraffic(race,player.state.position);
         for (const auto& traffic:race.traffic()) {
             const auto& v=traffic.vehicle;
             const V3 offset=v.state.position-player.state.position;

@@ -7,6 +7,50 @@
 
 namespace relay::app {
 
+void Game::captureLoading(const std::filesystem::path& out) {
+    std::filesystem::create_directories(out);
+    scene_.setViewport(platform_.width,platform_.height);
+    const auto save=[&](const std::string& name) {
+        renderer_.end();
+        renderer_.check();
+        renderer_.validateFrame();
+        renderer_.screenshot(out/(name+".ppm"));
+    };
+    Tune tune;
+    tune.parts[unsigned(UpgradePart::Suspension)]=UpgradeTier::Racing;
+    tune.parts[unsigned(UpgradePart::Engine)]=UpgradeTier::Performance;
+    BodyStyle style;
+    style.paint=5;
+    style.options[unsigned(BodyPart::Rims)]=2;
+    style.options[unsigned(BodyPart::Tint)]=2;
+    style.options[unsigned(BodyPart::FrontBumper)]=2;
+    auto car=LoadingCar::selected(CarClass::FoundryGt,tune,style);
+    {
+        StartupFilm opening(car);
+        jsd::Image frame;
+        if (!opening.take(frame) || frame.rgba.empty()) throw std::runtime_error("Missing launch frame");
+        jsd::project::writePng({frame.width,frame.height,4,std::move(frame.rgba)},out/"startup.png");
+    }
+    for (const float t:{0.f,3.6f,4.f,7.6f,8.f,11.6f}) {
+        scene_.cameraCut();
+        car.studio=t<2.f || t>=15.f;
+        scene_.loadingShot(car,t);
+        ui_.loadingStrip(car,"Preparing Glassport",.34f+t*.02f,t,true);
+        save("bay-"+std::to_string(int(t)));
+    }
+    const auto origin=layout_.event(Venue::River).position;
+    Race city(layout_,productionCar,{},origin,{0,0,1});
+    auto& player=city.racers.front().vehicle;
+    const auto& fitment=scene_.vehicleArt(player.model).fitment();
+    for (unsigned i=0;i<4;++i) {
+        player.place(city.world(),origin,rf::rotate({0,0,1},-float(i)*rf::pi*.5f));
+        renderer_.beginUi({.08f,.1f,.12f,1.f});
+        ui_.setCompactDrivingHud(i%2!=0u);
+        ui_.driving(city,layout_,fitment,CameraView::Chase,false,false,1,careerCarRating(player.model,{}));
+        save("compass-"+std::to_string(i));
+    }
+}
+
 void Game::startCityPreload(V3 origin) {
     if (cityPreload_ || preloadUnavailable_) return;
     try {
@@ -33,6 +77,13 @@ void Game::preloadMenuCity() {
 
 void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
     loadingDistrictVisible_=false;
+    if (loadingScreen_) {
+        const auto* pending=race?race:race_.get();
+        auto car=pending && !benchmark_?LoadingCar::from(pending->racers.front().vehicle):
+            LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed);
+        car.studio=pending && pending->freeDrive();
+        loadingScreen_->select(scene_,ui_,renderer_,car);
+    }
     const bool ready=scene_.cityReady();
     if (ready && !start && !race) return;
     const auto started=Clock::now();
@@ -104,6 +155,8 @@ void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headl
                               std::optional<CareerCharacter> character) {
     const auto started=Clock::now();
     bool visible=loadingDistrictVisible_;
+    if (loadingScreen_ && !visible)
+        loadingScreen_->select(scene_,ui_,renderer_,LoadingCar::from(drive.racers.front().vehicle));
     loadingDistrictVisible_=false;
     drive.setTrafficEnabled(menu_.npcTraffic);
     drive.setWeather(weather);
@@ -127,10 +180,15 @@ void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headl
     }
     if (!scene_.preloadDrivingView(drive,effects_,view_,character,update))
         throw LoadingAborted{"The driving view could not fit in the streaming budget."};
-    if (visible) update("Ready to drive",1.f);
+    if (visible) {
+        update("Ready to drive",1.f);
+        scene_.cameraCut();
+    }
 }
 
 void Game::cancelLoading(const char* message) {
+    scene_.cameraCut();
+    loadingDistrictVisible_=false;
     if (race_ && !menu_.careerMode) {
         saveOpenPosition();
         menu_.model=activeModel_;

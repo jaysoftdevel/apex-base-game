@@ -119,8 +119,8 @@ void Game::setGraphics() {
     if (performanceTrace_) settings.gpuProfiling=true;
     renderer_.setSettings(settings);
     scene_.setGraphics(menu_.graphics);
-    effects_.configure(menu_.graphics.particles,menu_.graphics.decals);
-    benchmarkEffects_.configure(menu_.graphics.particles,menu_.graphics.decals);
+    effects_.configure(menu_.graphics.particles,menu_.graphics.decals,menu_.preset==GraphicsPreset::Minimal);
+    benchmarkEffects_.configure(menu_.graphics.particles,menu_.graphics.decals,menu_.preset==GraphicsPreset::Minimal);
 }
 
 void Game::updateDrivingScale(double frameMs) {

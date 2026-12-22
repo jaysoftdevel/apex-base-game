@@ -20,8 +20,8 @@ public:
     void exhaust(const Vehicle&,const Mat4&,const VehicleFitment&,const WeatherFrame&,float distance);
     void draw(gfx::Renderer&,const scene_detail::ViewBounds&,std::vector<gfx::ParticleSprite>&,const RainCover&,
               bool localLights=false,V3 trackingVelocity={});
-    void configure(unsigned density,bool markings);
-    void resetPlayerTrail() { trails_.front()={}; grind_={}; contactLumens_=0.f; }
+    void configure(unsigned density,bool markings,bool minimalMist=false);
+    void resetPlayerTrail() { trails_.front()={}; sprays_.front()={}; grind_={}; contactLumens_=0.f; }
     void clear();
     void release(gfx::Renderer&);
 
@@ -66,7 +66,7 @@ private:
         unsigned id=~0u;
         std::array<WheelSpray,2> rear{};
     };
-    std::array<TrafficWake,3> trafficWakes_{};
+    std::array<TrafficWake,8> trafficWakes_{};
     struct Grind {
         V3 point{},normal{};
         float distance{},remaining{};
@@ -79,6 +79,7 @@ private:
     void clearMarks();
     std::vector<Particle> particles_;
     unsigned density_=2;
+    bool minimalMist_{};
     bool dustTrails_=true;
     std::deque<MarkChunk> marks_;
     std::deque<gfx::TireDecal> projectedTires_;

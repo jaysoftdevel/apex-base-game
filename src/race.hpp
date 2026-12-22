@@ -1,6 +1,7 @@
 #pragma once
 
 #include "airport/air_traffic.hpp"
+#include "northstar_entry.hpp"
 #include "career.hpp"
 #include "racing_line.hpp"
 #include "parked_traffic.hpp"
@@ -16,6 +17,7 @@
 
 namespace relay {
 struct WorldArt;
+enum class ResetMode { Position, Service };
 constexpr unsigned fieldSize = 8;
 constexpr unsigned roundCount = 4;
 constexpr std::array<Venue,roundCount> seriesVenues{Venue::Westbank,Venue::River,Venue::Orchard,Venue::Lakeside};
@@ -38,7 +40,7 @@ inline auto championshipCourses(CarClass car,const Tune& tune) {
 }
 constexpr std::array<int,fieldSize> racePoints{25,18,15,12,10,8,6,4};
 using Order = std::array<unsigned,fieldSize>;
-enum class RaceGrid { Full, Solo };
+enum class RaceGrid { Full, Solo, Championship };
 enum class RaceCheckpoint : unsigned { LegacyRoster=1, CurrentRoster, RivalTiming, Mustang, GtrR35, Challenger, AcuraNsx, Chiron300Plus, AudiTtRs, CorvetteC7, SupraA90 };
 inline constexpr unsigned superchargerCheckpointVersion=25u;
 inline constexpr unsigned seriesFormatVersion=unsigned(RaceCheckpoint::Mustang)+carCount+1u;
@@ -64,8 +66,11 @@ struct Driver {
     float pace, nerve, reaction, consistency, line;
     Color color;
     float power=1.f;
+    unsigned identity{}, rating{};
 };
-const Driver& driver(unsigned index);
+inline constexpr unsigned rivalCount=50;
+const Driver& driver(unsigned identity);
+const Driver& gridDriver(Venue,DriverSkill,unsigned slot,bool championship=false);
 
 struct Progress {
     int passed{};
@@ -146,6 +151,7 @@ struct RoadsideSign {
     float restTime{};
     bool moving{}, pendingRelease{};
     bool barrierMounted{};
+    unsigned releasePanel=~0u;
 };
 
 struct Entry {
@@ -162,6 +168,9 @@ public:
     void start(CarClass car,Tune selected,DriverSkill difficulty=DriverSkill::Skilled);
     void score(std::span<const unsigned> order,const std::array<bool,fieldSize>& classified);
     Order standings() const;
+    const Driver& entrant(unsigned slot) const {
+        return gridDriver(Venue::Westbank,difficulty,slot,true);
+    }
     bool save(const std::filesystem::path&) const;
     bool load(const std::filesystem::path&);
     void write(std::ostream&) const;
@@ -173,14 +182,22 @@ public:
     Race(Venue,CarClass,Tune,unsigned laps,const Order& grid,bool freeDrive=false,RaceGrid=RaceGrid::Full,
          std::optional<RaceRules> rules=std::nullopt);
     Race(const OpenWorld&, CarClass, Tune, V3 ground, V3 forward);
-    void tick(float dt,const Control& input,bool demo=false);
-    bool resetPlayer();
+    struct DriveTimes {
+        double traffic{},vehicle{},physics{},contacts{},cleanup{};
+        unsigned npcContactStarts{};
+    };
+    void tick(float dt,const Control& input,bool demo=false,std::span<const V3> route={},DriveTimes* timing=nullptr,
+              std::span<const V3> reservedLane={});
+    // A successful fast travel starts a new journey, even before the first throttle input.
+    void setArrivalHeading(V3 heading) { lastDrivingHeading_=rf::normalized({heading.x,0.f,heading.z}); }
+    bool resetPlayer(ResetMode mode=ResetMode::Position,std::span<const V3> route={});
     void keepPlayerCondition() { persistentCondition_=true; }
     const Driver& opponent(unsigned index) const { return field_[index]; }
     void addObstacles(std::span<const WorldObstacle>);
     void addPromenade(const PromenadeGround&);
     void addCityScenery(const WorldArt&);
-    float airportGateLift(unsigned index,float alpha) const;
+    static std::span<const airport::Barrier> accessBarriers();
+    float gateLift(unsigned index,float alpha) const;
     void setAirTrafficClock(double seconds,unsigned seed) { airportClock_=seconds; airportSeed_=seed; }
     double airTrafficClock() const { return airportClock_>=0.?airportClock_:weather().seconds; }
     airport::AirTrafficFrame airTraffic() const;
@@ -198,6 +215,8 @@ public:
     float elapsed() const { return float(elapsed_); }
     float countdown() const { return countdown_; }
     unsigned laps() const { return laps_; }
+    static constexpr float serviceSeconds=4.f;
+    float pitProgress() const { return pitSeconds_/serviceSeconds; }
     bool freeDrive() const { return freeDrive_; }
     unsigned waterRecoveries() const { return waterRecoveries_; }
     bool carLights=true;
@@ -239,11 +258,14 @@ private:
     std::optional<float> interval(unsigned leader,unsigned follower) const;
     void settle();
     void rescue(Racer&,bool automatic);
-    void placeReset(Racer&,float distance,float lane);
-    bool recoverWater(Racer&);
-    void collisions(float dt);
-    void addAirportGates(const WorldArt&);
-    void updateAirportGates(float dt);
+    void placeReset(Racer&,float distance,float lane,float sign=1.f);
+    void rememberHeading();
+    V3 lastDrivingHeading_{};
+    V3 recoveryHeading(std::span<const V3> route) const;
+    bool recoverWater(Racer&,std::span<const V3> route={});
+    void collisions(float dt,DriveTimes* timing=nullptr);
+    void addAccessGates(const WorldArt&);
+    void updateAccessGates(float dt);
     void fragment(const Vehicle&,const Impact&,CrashPart);
     void updateDebris(float dt);
     void refreshRoadsideBodies();
@@ -251,6 +273,7 @@ private:
     void removeRoadsideBody(RoadsideSign&);
     void releaseRoadsideSigns(float dt);
     void settleRoadsideSigns(float dt);
+    void detachDistrictPanel(const RoadsideSign& post);
     void collideRoadside(RoadsideSign&,const jsd::Contact&,bool vehicleContact);
     bool roadsideSpawnClear(V3 center,V3 halfExtent,V3 forward) const;
     void transferBarrierImpact(const jsd::Contact&,V3 direction);
@@ -264,12 +287,12 @@ private:
     AmbientTraffic traffic_;
     bool trafficEnabled_=true;
     ParkedTraffic parking_;
-    struct AirportGate {
+    struct AccessGate {
         jsd::Body body{},blocker{};
         float previousLift{},lift{},hold{};
         bool passageOpen{};
     };
-    std::array<AirportGate,airport::entryBarrierCount> airportGates_;
+    std::array<AccessGate,airport::entryBarrierCount+northstar::entryArms.size()> accessGates_;
     double airportClock_=-1.;
     unsigned airportSeed_=0x5ca7u;
     std::vector<RaceImpact> impacts_;
@@ -290,6 +313,8 @@ private:
     double elapsed_{};
     float countdown_=3.65f,afterPlayer_{},timeout_{};
     unsigned laps_{};
+    void updatePitService(float dt);
+    float pitSeconds_{};
     bool finished_{},freeDrive_{},persistentCondition_{};
     const OpenWorld* openWorld_{};
     WeatherSurface weatherSurface_;

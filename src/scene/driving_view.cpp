@@ -97,8 +97,12 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     // camera cuts, orbit moves and the independent cinematic camera.
     const V3 sparkTracking=travelView && !cut_ && dt>0.f && inspect<.035f?planarVelocity:V3{};
     const auto& graphics=renderer_.settings().effective;
-    const bool speedBlur=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f;
-    const float travelBlur=shutterTravel(followSpeed_,graphics.motionBlurStrength,inspect,travelView && speedBlur);
+    // DX11 has a protected radial resolve but no velocity buffer. Respect
+    // the requested switch on that path and use only one ordinary blur path.
+    const bool radialOnly=renderer_.capabilities().nativeDirect3D11 && graphics.motionBlur==gfx::Quality::Off;
+    const auto& optics=radialOnly?renderer_.settings().requested:graphics;
+    const float blurStrength=optics.motionBlur!=gfx::Quality::Off?optics.motionBlurStrength:0.f;
+    const float travelBlur=shutterTravel(followSpeed_,blurStrength,inspect,travelView);
     const float zoom=travelView?roadZoom(followSpeed_)*(1.f-inspect):0.f;
     // Leave room to see the rear wheels on launch, then lock the chase gap.
     // Moving the eye backwards while closing the lens cancels magnification.
@@ -161,7 +165,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         // Brief ignition cuts between gears should not pump the lens.
         const float release=player.shiftTimer>0.f && player.overdrive>.1f?1.2f:5.5f;
         nitrousView_=rf::mix(nitrousView_,flow,rf::dampingWeight(flow>nitrousView_?13.f:release,step));
-        nitrousLag_=rf::mix(nitrousLag_,flow,rf::dampingWeight(4.5f,step));
+        nitrousLag_=minimalPreset_?0.f:rf::mix(nitrousLag_,flow,rf::dampingWeight(4.5f,step));
     } else {
         nitrousView_=nitrousLag_=0.f;
     }
@@ -169,7 +173,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float viewFov=bumper?8.f:hood?7.f:far?3.f:close?-2.f:0.f;
     const float lensFov=cockpit?std::clamp(options_.fieldOfView+2.f,53.f,68.f):
         options_.fieldOfView+rf::mix(viewFov,-5.f,inspect);
-    const float fov=travelFov(lensFov,zoom,mountedView,boost);
+    const float fov=minimalPreset_?
+        minimalBoostFov(travelFov(lensFov,zoom,mountedView),mountedView,zoom,boost):
+        travelFov(lensFov,zoom,mountedView,boost);
     if (bumperOnly) {
         // The lens can extend ahead of the collision hull. Pull it inside
         // the bumper when a wall or another body is in the way.
@@ -257,16 +263,15 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
                                                weather.wind-planarVelocity);
     }
     gfx::SpeedEffects speedEffects;
-    // Only actual injection opens the second shutter. Sample the scene's
-    // own colours and leave procedural streaks disabled on every backend.
-    if (boost>.001f || travelBlur>.001f) {
+    // Widen the existing exposure during injection. Never draw coloured streaks.
+    if (!minimalPreset_ && (boost>.001f || travelBlur>.001f)) {
         if (boost>.001f) {
             const float onset=std::max(0.f,nitrousView_-nitrousLag_)*(1.f-inspect);
-            const float shutter=speedBlur?rf::clamp(graphics.motionBlurStrength*5.f):0.f;
-            speedEffects.radialBlur=shutter*(boost*(.24f+.32f*zoom)+.18f*onset);
+            speedEffects.radialBlur=boostShutter(blurStrength,boost,zoom,onset);
             speedEffects.vignette=boost*(.07f+.055f*zoom);
         }
-        speedEffects.travel=travelBlur;
+        if (radialOnly) speedEffects.radialBlur+=.39f*travelBlur*(1.f-speedEffects.radialBlur);
+        else speedEffects.travel=travelBlur;
         if (cockpit) speedEffects.subject={.50f,.045f,.64f,.34f};
         else if (hoodOnly) speedEffects.subject={.50f,.021f,.43f,.27f};
         else if (!bumperOnly) speedEffects.subject=vehicleScreenBounds(viewBounds,body,spec,camera.nearPlane);
@@ -402,7 +407,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float npcTailLampGain=rf::mix(1.f,2.64f,tailNight);
     const float npcTailFill=rf::mix(.27f,.16f,npcHeadlights);
     constexpr unsigned farDetail=vehicleMeshLods-1u;
-    const float reflectionReach=rf::mix(62.f,103.f,lighting.rearRoadFilm);
+    const float reflectionReach=rearReflectionReach(lighting.rearRoadFilm);
     const unsigned reflectionBudget=std::array{1u,2u,3u,4u}[options_.localLights];
     std::array<RearLights,5> rearCandidates{};
     auto rearReflectors=std::span(rearCandidates).first(reflectionBudget+1u);
@@ -489,11 +494,12 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             look.tailLampGain=npcTailLampGain;
             look.rearLampFill=npcTailFill;
             look.frontLampFill=npcFrontLights-npcHeadlights;
-        } else if (refinedVehicles) {
+        } else {
             // Keep the running optic distinct from braking under night exposure.
             // A disabled circuit remains completely dark.
             const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,1.f);
-            look.tailLampGain=rf::mix(1.f,8.35f,tailNight)*cover.transmission;
+            if (refinedVehicles) look.tailLampGain=rf::mix(1.f,8.35f,tailNight)*cover.transmission;
+            look.brakeLampGain=rf::mix(2.15f,1.94f,tailNight)*cover.transmission;
         }
         if (look.drawInCamera) contactShades(vehicle,pose,wheels,distance,(1ull<<52)+uint64_t(i)*8u);
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
@@ -507,7 +513,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,
             i!=0u || !race.freeDrive(),driverView,i==0u && appearance?&*appearance:nullptr);
         if (i==0) {
-            drawPlayerLights(art,lod,pose,look,lighting,wheels);
+            drawPlayerLights(art,lod,pose,look,lighting,wheels,camera.position);
             // Small, intermittent afterfire follows actual exhaust outlets
             // and the live valve, without leaving a wake when it closes.
             if (player.nitrousFlow>.022f && player.hasNitrous() && !spec.electric && !vehicle.disabled() && !preloadView) {
@@ -590,10 +596,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         queueNpcRear(art,vehicle,pose,distance,lod,index,trafficTailReach,lightFade);
     }
     const auto spare=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
-    const float reflectionEdge=std::min(reflectionReach,spare->distance);
     for (const auto& rear:rearReflectors) {
         if (rear.art && &rear!=&*spare)
-            drawRearLightSpill(rear,lighting.rearRoadFilm,smooth(0.f,12.f,reflectionEdge-rear.distance));
+            drawRearLightSpill(rear,lighting.rearRoadFilm,rearReflectionFade(rear.distance,reflectionReach,spare->distance));
     }
     gfx::Material coneMaterial;
     coneMaterial.roughness=.54f;
@@ -613,7 +618,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             (1ull<<47)+uint64_t(fragment.body.value)*256u);
     }
     drawCityWeather(weather,car,ahead);
-    if (minimalRain_ && !preloadView)
+    if (minimalPreset_ && !preloadView)
         appendMinimalRain(sceneSprites_,viewBounds,weather,planarVelocity,1.f,lighting.night,&world.rainCover);
     vfx.draw(renderer_,viewBounds,sceneSprites_,world.rainCover,options_.localLights!=0,sparkTracking);
     if (!sceneSprites_.empty()) renderer_.particles(sceneSprites_);

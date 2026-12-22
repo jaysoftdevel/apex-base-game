@@ -1,8 +1,50 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.154 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.156 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Live drive benchmark in 0.1.27
+
+Run **`benchmark.bat`** on Windows or **`bash benchmark.sh`** on Linux after a desktop Release build. Choose Minimal, Performance, High or Max. The default opens the full-screen desktop game and follows the Foundry GT for 21.63 km from Southhaven Docks through Glassport Sign Overlook and Station Approach to Glassport International Airport. Keep the game visible at its starting resolution. Escape stops the run. The benchmark uses its own session and leaves your career untouched.
+
+The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
+
+The game renders the chase view and HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. Heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. A marked adjacent lane and enough clearance are required to pass. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The new recipe is glassport-2. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
+
+| Launcher option | Effect |
+| --- | --- |
+| `--preset minimal` | Select a preset without the prompt. Also accepts performance, high and max. |
+| `--runs 2` | Compare the slowest frame in each shared 25 m section across fresh launches. Driver caches remain intact. Accepts 1 through 5. |
+| `--windowed` | Use a visible 1280 × 720 window. |
+| `--size 1920x1080` | Choose a window size. Accepted range is 960 × 540 to 3840 × 2160. |
+| `--seconds 30` | Time a short opening section after warmup. The report marks it as partial. |
+| `--snapshot` | Save `finish.png` with the HUD after the timed drive. The game reads the final frame on the untimed pass. |
+| `--native` | Render the 3D scene at the full output size for comparison. |
+| `--preset-scale` | Take the raw renderer scale from the preset before applying a gameplay budget. |
+| `--offscreen` | Explicitly run without a game window. Defaults to 1280 × 720 output. |
+| `--fixed-step` | Reproduce the old 30 Hz schedule with eight physics ticks per draw. Elapsed time depends on frame rate. |
+| `--sampled` | Simulate the full route, time 14 short windows, and draw occasional frames between them. |
+| `--output PATH` | Write a fresh session inside this directory. The default is `benchmarks`. |
+| `--report FOLDER` | Rebuild a report from an existing completed trace. |
+
+For a quick on-screen check run `benchmark.bat --seconds 30 --snapshot` on Windows or `bash benchmark.sh --seconds 30 --snapshot` on Linux. Timing begins after loading and warmup and stops on a frame boundary. A slow frame can extend the run.
+
+In the HTML report, select a location to compare stage timings with the 33.33 ms frame budget. The GL timer gap estimates time outside named rendering passes. Submission stalls and work without individual queries can both affect it. Two new OpenGL CPU measurements cover instance packing and upload, and light clustering and upload. Use `run.txt` for traffic contacts and completed passes, and `drive.csv` for steering, throttle and brake histories.
+
+For intermittent stalls start with `benchmark.bat --preset minimal --runs 2` or `bash benchmark.sh --preset minimal --runs 2`. Open the generated `report.html` for frame spikes, route positions and resource readings. The report identifies the adapter, display mode and actual resolution. Software rendering places graphics work on the CPU. Adapter counters can include other processes. Empty counters are unavailable. `matched-sections.csv` compares live runs by distance. Fixed-step and sampled runs compare identical steps in `matched-frames.csv`.
+
+The raw command `--drive-benchmark DIRECTORY --preset minimal` defaults to full-screen live rendering. It accepts the display and timing options above except the launcher shorthand `--fullscreen`. The launchers require Python 3.10 or later and also produce HTML, Markdown and comparison tables. Use `--offscreen --sampled` to match 0.1.25’s offscreen diagnostic recipe.
+
+On a hardware adapter the drive follows the normal optional shader warmup budget. Compare `program_compile_ms` and `program_load_ms` with frame spikes. They count JSD shader programs or pipeline state creation and cache restores. Drivers can compile additional code internally. In `drive.csv`, `simulation_thread_cpu_ms` measures CPU on the thread advancing that step. Rendering step N overlaps simulation of step N+1, so `slow-frames.csv` also aligns `next_sim_thread_cpu_ms` to the submitted frame. A long simulation only blocks submission to the extent shown in `simulation_join_ms`. Thread clocks can have coarse granularity, especially on Windows.
+
+## Southhaven and the city districts in 0.1.24
+
+The two cargo piers and the southern quay use the same surveyed paving boundaries for rendering and tire contact. Concrete blocks give way to asphalt on the roads and to grass inside the planted beds. Warehouses, processing plants, hotels and public gardens now share the waterfront with two moored freighters.
+
+The north has wider glass frontages and blue enamel, the east has tighter spacing and basalt piers, the south has recessed balconies and clay façades, and the west has metal screens and braced crowns. These changes affect the layout of lots and buildings. Existing streets, navigation and race routes keep their coordinates.
+
+Run the game with `--verify-southhaven DIRECTORY --size 1536x864` to check the property mix, street access, highway setbacks and garden locations. The check saves three PPM frames from the live renderer in the specified directory. The regular simulation tests also cover tire patches, material channels and route prediction.
 
 ## Measure the render pipeline
 
@@ -15,6 +57,10 @@ py -3 tools\profile_rtx.py D:\Profiles --pipeline --windowed --size 1920x1080
 ```
 
 The tool creates a new directory and runs the same seven Max 30 route scenarios twice. The direct reference turns off bundles, indirect draws and asynchronous compute. The candidate restores automatic selection. Both use the current build, early depth, worker preparation, adaptive resolution and the render graph. This test isolates DX12 scheduling. The interactive simulation overlap requires a driving trace. Check the per-run missed frames, internal resolution, feature counts and `direct-vs-pipeline.csv` together. The 30 FPS test fails on any measured interval longer than 1000/30 ms.
+
+## Application icons
+
+The Windows executable includes the multi-size icon and version metadata. In a Linux source or player directory run `bash desktop/install-desktop.sh` to register this copy for the current user. Add `--desktop` to create a desktop shortcut too. Rerun after moving the folder.
 
 ## Play the compiled release
 
@@ -248,7 +294,7 @@ On both platforms build launchers show the compiled targets and diagnostics and 
 
 A fresh profile uses the **Performance** graphics preset in borderless fullscreen at the desktop resolution. All stock presets, including **Minimal** and **Performance**, draw to at least 500 m using distant geometry. Existing stock presets adopt the new distance automatically. The FPS and frame-time overlay starts on. The game saves display and graphics choices, including custom settings, when they change and on a normal exit. Camera and transmission choices return on the next launch. Earlier profiles are imported automatically. Toggle the overlay with **F3** or in Settings. It stays in the driving HUD and uses measured frame time including presentation.
 
-**Minimal** targets 30 FPS while driving. At 1920 × 1080 it starts at 1440 × 810 and can drop to 1152 × 648 after sustained slow frames. The HUD stays at display resolution. The preset uses the authored asphalt, up to 256 px material maps, basic wet-road reflections and spatial upscaling where supported. The first 128 MiB of staged mesh payloads stay in memory. Additional immutable geometry uses a compressed, session-only cache in the user's cache directory on Linux or the temporary directory on Windows. At registration, individual texture levels of 256 KiB or more above the current quality limit can also use file-backed storage. Select Minimal before loading the city to minimize startup memory. Raising the quality restores the source bytes. The game falls back to RAM if it cannot write there. A cache on a RAM disk can still consume system memory.
+**Minimal** targets 30 FPS while driving. It uses 4× anisotropic filtering where available, adds detail to nearby surfaces and tightens the field of view during nitrous injection without the full-screen boost effect. At 1920 × 1080 it starts at 1440 × 810 and can drop to 1152 × 648 after sustained slow frames. The HUD stays at display resolution. The preset uses the authored asphalt, up to 256 px material maps, basic wet-road reflections and spatial upscaling where supported. The first 128 MiB of staged mesh payloads stay in memory. Additional immutable geometry uses a compressed, session-only cache in the user's cache directory on Linux or the temporary directory on Windows. At registration, individual texture levels of 256 KiB or more above the current quality limit can also use file-backed storage. Select Minimal before loading the city to minimize startup memory. Raising the quality restores the source bytes. The game falls back to RAM if it cannot write there. A cache on a RAM disk can still consume system memory.
 
 Use `--minimal-profile DIRECTORY --size 1920x1080 --windowed` to check performance. In the new run folder, check the adapter in `route-profile.txt`, then open `routes.txt` for FPS and the count of frames over 33.33 ms. The summary includes median and 95th percentile frame times. Each of the six runs includes 24 warm-up and 120 measured frames with VSync off. Camera and weather are repeatable. This test exercises traffic, physics and city rendering without the driving HUD. Use F3 to check normal play with your usual display settings.
 
@@ -259,6 +305,20 @@ For a longer session, add `--diagnose-fps DIRECTORY`. The process writes `memory
 For adaptive Minimal comparisons, also check the range of internal pixel counts. The same display resolution can have a different rendering cost on two runs. The route comparison tool includes the fraction of frame times above the target and the median rendered pixel count.
 
 A pair of values such as `HIGH / MEDIUM` shows the saved request and the active renderer setting. Advanced shader and lighting options are managed by the presets. Existing custom profiles retain their saved values.
+
+### Resetting the car
+
+Press **R** to return to a clear lane. The car stops and keeps its damage, tire wear, dirt, wetness, fuel and NOS in Free Drive. The pause menu's **Reset position** and the controller reset use the same action. On a timed course, the existing checkpoint and fuel penalties still apply.
+
+Press **O** to reset and service the car in Free Drive. The service repairs damage, replaces worn tires, cleans the car and replenishes NOS. An empty tank receives a travel reserve in Open World. In Career, **O** resets the position and opens the roadside service prices. Choose a service to authorize the charge or go back to keep driving without it. Use the pause menu for a tow. Timed events retain their normal recovery rules.
+
+With navigation active, the car follows the current section of the route, including when that direction differs from the last driving direction. Otherwise, a reset uses your last stable forward movement. Spins and short reversing maneuvers do not change it. One-way lanes and the official direction of a timed event still apply.
+
+### Loading and HUD
+
+The first loading view uses your last selected car and its saved setup. While the renderer starts, a software camera pass uses the car mesh, ride height, paint, wheels, tint and installed panel finishes. In-game loads use a moving gallery or workshop camera and the incoming car's actual setup and condition. Press **Esc** or **B** during a cancellable load to go back. For reproducible studio and minimap views, run the game with `--capture-loading DIRECTORY --size 1920x1080`.
+
+The four minimap letters follow the same directions as the full map. North is cyan. All letters stay upright as the road view turns.
 
 Switch **Driving HUD** to **Compact** in Settings for a smaller speed and gear display and quieter overlays. The radio display sits below the minimap. The FPS and frame-time overlay remains separately configurable.
 
@@ -400,15 +460,17 @@ Shop windows have stocked shelves and lighting set back behind the glass. Warm F
 
 Press **M** or **D-pad Down** to open the full map. Each event and service uses the same symbol on its pin and in the destination list. Focus an entry to read what it offers. In Open World, select an entry or click a street to set a waypoint. Close the map with **M**, **Esc**, or **B** to follow the cyan arrows. The arrows stay at fixed positions on the planned route and fade as you pass. Taking a wrong turn recalculates the route. Race arrows sit at fixed intervals around the course and change color to indicate braking. Glowing start gates match their map pins. Westbank is lime, River Crossing is cyan, Orchard Run is amber, and Lakeside is violet. The HUD map zooms out with speed to show more of the route ahead.
 
-Select an event pin or its destination entry in Open World, then choose **Fast Travel**, press **F**, or use controller **X**. Your current car arrives stopped at the event with its fuel, tuning and condition. Use the event prompt to enter the race.
+In Open World, click a destination on the minimap or select a visible pin, list entry or street on the full map. Confirm **Fast Travel** with the button, **F**, or controller **X**. Your car arrives stopped and keeps its fuel, tuning and condition. The destination determines the parking bay or public road approach. Race and workshop entry rules still apply. The minimap shows destinations only within its current range.
 
-Glassport has four gas stations identified by pump icons on the full map. Follow the painted arrows from the widened entrance into either one-way asphalt pump aisle. Each of the four pumps has its own round, glowing refuel pad. The HUD shows the amount of fuel, the station rate, and the total price before you press **Enter / A**. Continue through the marked exit to leave. Career charges the purchase to your balance and buys only as much fuel as your cash covers. Sandbox records the same price in total spending and has unlimited funds. The purchase price rounds up to the next whole dollar.
+**Northstar Motor Park** is northeast of the city. Seven events on Northstar Drive use the same start straight. The South Esses and East Bend extend beyond the oval. At the eastern fork, Riverside makes a longer loop before rejoining East Bend. Enter Grand Prix or Endurance for combinations of the two outer sectors. The cyan route on the map leads to the race entrance. The racing line inside the park follows the selected layout.
+
+Glassport has 23 fuel stops identified by pump icons on the full map. Follow the painted arrows from the widened entrance into either one-way asphalt pump aisle. Each of the four pumps has its own round, glowing refuel pad. The HUD shows the amount of fuel, the station rate, and the total price before you press **Enter / A**. Continue through the marked exit to leave. Career charges the purchase to your balance and buys only as much fuel as your cash covers. Sandbox records the same price in total spending and has unlimited funds. The purchase price rounds up to the next whole dollar.
 
 Scroll over a block to zoom around the cursor. At close range, the map draws building footprints and shows the road name under the cursor. Middle mouse drag pans, and **Home** or right-stick click returns to the car. The full map draws directly to the display while the race clock is paused. Losing window focus during driving or while the map is open pauses the race.
 
 **Foundry Garage** is on Canal Avenue near the Open World start. Drive through the open door, stop in the marked bay, and confirm **Enter Garage** with **Enter / A**. The garage opens the tuning options for your current car. Return to driving to apply the installed parts to the same car. The car faces the exit and retains its fuel and damage.
 
-The **Glassport Beltway** covers 14.5 km, with a divider separating three marked lanes in each direction. Sixteen ramps connect to local roads at four grade-separated interchanges. Raised signs on the right announce each exit, and overhead gantries mark the approach to the exit lane. Dedicated spotlights illuminate both signs at night. Approach arrows distinguish continuing lanes, exits and merges. Exit gantries belong to departures. On-ramps carry destination panels on the verge, clear of the main carriageway. City approaches use street-name blades, speed limits and one-way ramp signs. The city map and minimap show the beltway in blue, and the destination list includes its entrances. Route guidance takes the correct carriageway to an exit when you set a destination while on the beltway.
+The **Glassport Beltway** covers 14.5 km, with a divider separating three marked lanes in each direction. Sixteen ramps connect to local roads at four grade-separated interchanges. Raised signs on the right announce each exit, and overhead gantries mark the approach to the exit lane. Dedicated spotlights illuminate both signs at night. Approach arrows distinguish continuing lanes, exits and merges. Exit gantries belong to departures. On-ramps carry destination panels on the verge, clear of the main carriageway. City approaches use street-name blades, speed limits and one-way ramp signs. The city map and minimap show the beltway in blue. Route guidance takes the correct carriageway to an exit when you set a destination while on the beltway.
 
 In Open World, each race ring shows the event name and requirements, even when your car class or career level prevents entry. Slow to 21.6 km/h or less and press **Enter / A** when prompted. If you are parked in a service bay, move out of the bay to enter the event. Event cards and race summaries list the required driver level and eligible car classes. Starting a city event uses the car's current fuel, nitrous, and wear. Returning to the city after a finish restores the condition recorded at the finish line. The navigation panel displays the distance along the entire remaining route.
 
@@ -424,7 +486,7 @@ Finish events to earn prize money and driver experience. Finish position, venue,
 
 Existing careers keep their garage, funds, debt and experience. Saves from before the experience system receive XP based on past finishes. Choosing **Start new career** in the career garage archives the previous profile and its automatic checkpoint before the new profile is saved.
 
-Drive to Harbor Auto Repair when the car is still running. If it cannot drive, use **R** or the **Tow to Harbor Auto Repair** entry in the pause menu. Towing costs **$195** and brings the same car to the shop with its damage and fuel level intact. **Roadworthy service** restores enough condition and fuel to get back on the road. **Full restoration** also repairs cosmetic and structural damage. A disabled car qualifies for emergency credit for the tow and roadworthy service if you are short on cash. Up to half of future prizes repays the balance.
+Drive to Harbor Auto Repair when the car is still running. If it cannot drive, press **O** for roadside service or choose **Tow to repair shop** in the pause menu. Towing costs **$195** and brings the same car to the shop with its damage and fuel level intact. **Roadworthy service** restores enough condition and fuel to get back on the road. **Full restoration** also repairs cosmetic and structural damage. A disabled car qualifies for emergency credit for the tow and roadworthy service if you are short on cash. Up to half of future prizes repays the balance.
 
 Westbank Motor Exchange displays the Daybreak 20. Park inside its marked bay and press **Enter / A** to open the showroom. The career garage tracks the car’s condition, mileage, paint and performance upgrades.
 

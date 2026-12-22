@@ -268,10 +268,12 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
         s.renderScale=.75f;
         s.gpuTargetHz=30;
         s.upscaler=gfx::Upscaler::Spatial;
-        s.anisotropy=2;
+        s.anisotropy=4;
         s.viewDistance=cityMinimumViewDistance;
         s.sharpening=.18f;
-        options.materialDetail=options.terrainDetail=options.clutter=options.particles=options.localLights=options.geometry=0;
+        // Refine only nearby surfaces. Keep the compact streaming and car budgets.
+        options.materialDetail=options.terrainDetail=1;
+        options.clutter=options.particles=options.localLights=options.geometry=0;
         options.clutterRange=25;
         options.decals=options.haze=false;
         options.streetReflections=StreetReflections::Basic;
