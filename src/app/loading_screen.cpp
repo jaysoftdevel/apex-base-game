@@ -20,7 +20,6 @@ void LoadingScreen::select(Scene& scene,Interface& ui,rf::gfx::Renderer& rendere
     ui_=&ui;
     renderer_=&renderer;
     car_=car;
-    finishStartup();
 }
 
 void LoadingScreen::beginCancelable(std::string_view phase) {
@@ -37,12 +36,6 @@ void LoadingScreen::start(std::string_view phase,bool animate,bool cancelable) {
     update(phase,0.f,true);
 }
 
-void LoadingScreen::loadBackdrop(std::unique_ptr<StartupFilm> film,jsd::Image artwork) {
-    film.reset();
-    backdrop_=std::move(artwork);
-    ++filmIndex_;
-}
-
 void LoadingScreen::update(std::string_view phase,float completion,bool force) {
     bool screenshot=false;
     skipRequested_|=pollLoadEvents(platform_,true,&screenshot);
@@ -53,15 +46,11 @@ void LoadingScreen::update(std::string_view phase,float completion,bool force) {
         completion_=std::max(completion_,std::clamp(completion,0.f,1.f));
     const auto now=std::chrono::steady_clock::now();
     if (car_) {
-        const int percent=int(completion_*100.f);
+        // Leave an upload window even when a live draw takes longer than
+        // the refresh interval. Forced frames (including F12) bypass both gates.
+        if (!force && now-lastDraw_<std::chrono::milliseconds(6)) return;
+        if (!clock_.sample(now,force)) return;
         platform_.dimensions();
-        const bool changed=phase!=lastPhase_ || percent!=lastPercent_ ||
-            platform_.width!=lastWidth_ || platform_.height!=lastHeight_;
-        if (!clock_.sample(now,force,changed)) return;
-        lastPhase_=phase;
-        lastPercent_=percent;
-        lastWidth_=platform_.width;
-        lastHeight_=platform_.height;
         if (platform_.width<=0 || platform_.height<=0) return;
         scene_->setViewport(platform_.width,platform_.height);
         scene_->loadingShot(*car_,clock_.elapsed);
@@ -69,11 +58,11 @@ void LoadingScreen::update(std::string_view phase,float completion,bool force) {
         renderer_->end();
         if (screenshot) screenshots_.submit([this]{return renderer_->captureRgba();});
         platform_.present();
+        lastDraw_=std::chrono::steady_clock::now();
         return;
     }
     const bool phaseChanged=phase!=lastPhase_;
     if (!force && now-lastDraw_<std::chrono::milliseconds(16)) return;
-
 
     platform_.dimensions();
     if (platform_.width<=0 || platform_.height<=0) return;
@@ -85,7 +74,7 @@ void LoadingScreen::update(std::string_view phase,float completion,bool force) {
     const std::string label=cancelable_?std::string(phase)+"  /  Esc or B to cancel":std::string(phase);
     if (screenshot) screenshots_.finish();
     rf::gfx::FramePixels frame{};
-    shell_.presentLoading(label,percent,{backdrop_.width,backdrop_.height,filmIndex_,backdrop_.rgba},opening,
+    shell_.presentLoading(label,percent,{},opening,
                           screenshot?&frame:nullptr);
     if (screenshot) screenshots_.submit([&]{return std::move(frame);});
     lastPhase_=phase;

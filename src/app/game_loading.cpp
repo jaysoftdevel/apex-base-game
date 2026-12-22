@@ -26,14 +26,15 @@ void Game::captureLoading(const std::filesystem::path& out) {
     style.options[unsigned(BodyPart::FrontBumper)]=2;
     auto car=LoadingCar::selected(CarClass::FoundryGt,tune,style);
     {
-        StartupFilm opening(car);
-        jsd::Image frame;
-        if (!opening.take(frame) || frame.rgba.empty()) throw std::runtime_error("Missing launch frame");
+        scene_.loadingShot(car,0.f);
+        renderer_.end();
+        renderer_.check();
+        renderer_.validateFrame();
+        auto frame=renderer_.captureRgba();
         jsd::project::writePng({frame.width,frame.height,4,std::move(frame.rgba)},out/"startup.png");
     }
-    for (const float t:{0.f,3.6f,4.f,7.6f,8.f,11.6f}) {
+    for (const float t:{0.f,5.5f,6.f,11.5f,12.f,17.5f}) {
         scene_.cameraCut();
-        car.studio=t<2.f || t>=15.f;
         scene_.loadingShot(car,t);
         ui_.loadingStrip(car,"Preparing Glassport",.34f+t*.02f,t,true);
         save("bay-"+std::to_string(int(t)));
@@ -79,9 +80,8 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
     loadingDistrictVisible_=false;
     if (loadingScreen_) {
         const auto* pending=race?race:race_.get();
-        auto car=pending && !benchmark_?LoadingCar::from(pending->racers.front().vehicle):
+        auto car=pending?LoadingCar::from(pending->racers.front().vehicle):
             LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed);
-        car.studio=pending && pending->freeDrive();
         loadingScreen_->select(scene_,ui_,renderer_,car);
     }
     const bool ready=scene_.cityReady();
@@ -199,8 +199,6 @@ void Game::cancelLoading(const char* message) {
         saveCareer();
         std::tie(menu_.model,menu_.tune)=sandboxSetup_;
     }
-    if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
-    else if (benchmark_) restoreBenchmark(Screen::Title);
     menu_.careerMode=menu_.driveInGarage=menu_.tournamentRace=menu_.worldReturn=false;
     menu_.payout={};
     race_.reset();

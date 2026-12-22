@@ -1,7 +1,7 @@
 #pragma once
 
 #include "audio.hpp"
-#include "city_benchmark.hpp"
+#include "scene.hpp"
 #include "driving_condition.hpp"
 #include "driving_pipeline.hpp"
 #include "input.hpp"
@@ -61,8 +61,6 @@ public:
             (race_ && drivingView()));
     }
     void capture(const std::filesystem::path& out);
-    void captureBenchmark(const std::filesystem::path& out);
-    void captureBenchmarkSuite(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
     void captureRouteProfile(const std::filesystem::path& out,RouteProfile mode);
     void driveBenchmark(const std::filesystem::path&,GraphicsPreset,DriveConfig,
@@ -97,17 +95,6 @@ private:
     void applyResolution();
 #endif
     bool resetCar(bool service=false);
-    void beginBenchmark();
-    void startBenchmark();
-    void prepareBenchmarkLevel();
-    void renderBenchmark(std::ostream* trace=nullptr,bool screenshot=false);
-    void endBenchmark(bool cancelled);
-    void restoreBenchmark(Screen);
-    void startBenchmarkSuite(const std::filesystem::path& out={});
-    void prepareBenchmarkPass();
-    bool renderBenchmarkPass(bool screenshot=false);
-    void presentBenchmark(float progress,const BenchmarkReadout&,unsigned frames,bool screenshot);
-    bool finishBenchmarkSuite(std::string_view outcome,bool completed);
     void startRace(Venue,CarClass,Tune,bool tournament,bool freeDrive=false,bool worldEvent=false,
         std::optional<RaceRules> rules=std::nullopt);
     void startOpenWorld(std::optional<Venue> after=std::nullopt);
@@ -227,17 +214,8 @@ private:
     std::array<std::optional<DrivingCondition>,carCount> openCondition_{};
     std::optional<DrivingCondition> finishCondition_;
     Navigation navigation_;
-    RaceEffects effects_, benchmarkEffects_;
-    std::unique_ptr<CityBenchmark> benchmark_;
-    std::optional<BenchmarkReport> benchmarkSuite_;
-    std::optional<BenchmarkTelemetry> benchmarkTelemetry_;
-    std::array<BenchmarkSamples,benchmarkLights.size()> benchmarkSamples_;
+    RaceEffects effects_;
     jsd::FrameRateCounter frameRate_;
-    BenchmarkSearch benchmarkSearch_;
-    DisplaySize benchmarkSize_;
-    std::string benchmarkTitle_;
-    unsigned benchmarkLight_{},benchmarkFrame_{};
-    bool benchmarkSync_{};
     jsd::FixedStep step_{drivingStep,maxDrivingSteps};
     WorldWeather weather_{std::random_device{}()};
     double airTrafficTime_{};

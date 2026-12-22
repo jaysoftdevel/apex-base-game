@@ -88,7 +88,7 @@ add_library(relay-simulation STATIC
     src/traffic.cpp
     src/parked_traffic.cpp
     src/race.cpp
-    src/city_benchmark.cpp
+    src/render_samples.cpp
     src/benchmark_telemetry.cpp
     src/graphics.cpp
     src/race/checkpoint.cpp
@@ -133,7 +133,6 @@ add_executable(apex-relay
     src/app/driving_condition.cpp
     src/app/drive_benchmark.cpp
     src/app/game.cpp
-    src/app/game_benchmark.cpp
     src/app/game_career.cpp
     src/app/game_driving.cpp
     src/app/game_frame.cpp
@@ -145,7 +144,6 @@ add_executable(apex-relay
     src/app/game_session.cpp
     src/app/input.cpp
     src/app/launch_splash.cpp
-    src/app/startup_film.cpp
     src/app/loading_screen.cpp
     src/app/performance_trace.cpp
     src/app/preferences.cpp

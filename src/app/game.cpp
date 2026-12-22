@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "loading_screen.hpp"
 #include "career_autosave.hpp"
 #include "city_preload.hpp"
 #include "display.hpp"
@@ -77,7 +78,6 @@ Game::Game(rf::Platform& platform,gfx::Renderer& renderer,RacingAudio& audio,Int
 Game::~Game() {
     cityPreload_.reset();
     effects_.release(renderer_);
-    benchmarkEffects_.release(renderer_);
 }
 
 void Game::syncAudioSettings() {
@@ -89,6 +89,8 @@ void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
     loadingScreen_=&loading;
     interactiveTuning_=true;
     setGraphics();
+    loading.select(scene_,ui_,renderer_,LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed));
+    loading.update("Preparing showroom",.76f,true);
 }
 void Game::setGraphics() {
     menu_.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,menu_.graphics.renderer.viewDistance);
@@ -120,7 +122,6 @@ void Game::setGraphics() {
     renderer_.setSettings(settings);
     scene_.setGraphics(menu_.graphics);
     effects_.configure(menu_.graphics.particles,menu_.graphics.decals,menu_.preset==GraphicsPreset::Minimal);
-    benchmarkEffects_.configure(menu_.graphics.particles,menu_.graphics.decals,menu_.preset==GraphicsPreset::Minimal);
 }
 
 void Game::updateDrivingScale(double frameMs) {

@@ -22,7 +22,7 @@ inline void publishCityTree(std::vector<StaticNode>& nodes,std::vector<unsigned>
         const V3 high{std::max(u.x,v.x),std::max(u.y,v.y),std::max(u.z,v.z)};
         const StaticNode parent{(low+high)*.5f,(high-low)*.5f+V3{.001f,.001f,.001f},
             a.begin,b.end,left,root,a.casts || b.casts,a.reflects || b.reflects,
-            a.hasBuildings || b.hasBuildings,a.hasRidge || b.hasRidge,
+            a.hasBuildings || b.hasBuildings,a.hasRidge || b.hasRidge,a.hasStructure || b.hasStructure,
             std::uint8_t(a.distantMask|b.distantMask)};
         nodes.push_back(parent);
         roots.pop_back();

@@ -104,7 +104,8 @@ class DriveReportTest(unittest.TestCase):
         self.assertIn("--native",report)
 
     def test_f12_and_drift_reporting(self):
-        self.metadata.update(recipe="glassport-7", overtakes=1, pass_attempts=1, braking_ticks=18,
+        self.metadata.update(recipe="glassport-8", overtakes=1, pass_attempts=1, braking_ticks=18,
+                             traffic_resets=2, recovery_metres=38.5,
                              npc_contact_starts=0, drifts=3, screenshot_requests=2, screenshots=2)
         for i, step in enumerate(self.steps):
             step.update(screenshot=int(i in (1, 3)), screenshot_ms=2.3 if i in (1, 3) else 0,
@@ -114,6 +115,8 @@ class DriveReportTest(unittest.TestCase):
             bench.summarize(self.directory)
         report = (self.directory / "report.md").read_text(encoding="utf-8")
         self.assertIn("3 controlled drifts", report)
+        self.assertIn("Traffic recovery ran 2 times", report)
+        self.assertIn("38.5 m along the route", report)
         self.assertIn("Saved 2 of 2 requested screenshots", report)
 
     def test_contact_location(self):
@@ -268,7 +271,7 @@ class DriveReportTest(unittest.TestCase):
                 self.metadata.update(preset=preset)
                 if i == 2:
                     self.metadata.update(recipe="glassport-4", opposing_overtakes=1, multilane_overtakes=0,
-                                         turn_lane_overtakes=0)
+                                         turn_lane_overtakes=0, traffic_resets=3, recovery_metres=75)
                 self.write()
                 bench.summarize(self.directory, target)
                 if i == 0:
@@ -293,6 +296,7 @@ class DriveReportTest(unittest.TestCase):
                 if s.get("name").endswith("Max"):
                     self.assertIn("Opposing 1", value("C51"))
                     self.assertIn("Turn or exit 0", value("C51"))
+                    self.assertIn("Resets 3 (75 m)", value("C51"))
                 else:
                     self.assertIn("Block tries", value("C51"))
                 self.assertEqual(float(value("D15")), 35.)

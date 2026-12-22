@@ -1,5 +1,4 @@
 #include "hud_detail.hpp"
-#include "city_benchmark.hpp"
 
 #include <cmath>
 
@@ -45,50 +44,6 @@ Choice Interface::graphicsMenu(const MenuState& m,const UiInput& input,int& focu
 #endif
     footer("UP / DOWN  SELECT    LEFT / RIGHT  ADJUST    ENTER  CONFIRM    ESC  BACK");
     return action;
-}
-void Interface::graphicsTest(std::string_view condition,float progress) {
-    panel({46,40,390,88},soft,lime);
-    label("GRAPHICS BENCHMARK",61,50,15,white,Mono);
-    label(condition,61,77,15,white);
-    label("ESC  CANCEL",348,80,11,muted,Mono);
-    renderer_.rect(61,108,359,3,rule);
-    renderer_.rect(61,108,359*rf::clamp(progress),3,lime);
-}
-void Interface::benchmarkStats(const BenchmarkReadout& stats,unsigned targetSamples) {
-    panel({46,482,328,204},soft,lime);
-    label("PASS STATISTICS",61,494,14,white,Mono);
-    if (!stats.frames) {
-        label("Warming up",61,531,18,muted);
-        return;
-    }
-    char value[64];
-    std::snprintf(value,sizeof(value),"%zu / %u FRAMES",stats.frames,targetSamples);
-    right(value,359,495,11,muted,Mono);
-    const auto row=[&](std::string_view name,float y,std::string_view content) {
-        label(name,61,y,13,muted);
-        right(content,359,y,13,white,Mono);
-    };
-    std::snprintf(value,sizeof(value),"%.1f",stats.fps);
-    row("Mean FPS",520,value);
-    std::snprintf(value,sizeof(value),"%.2f ms",stats.meanMs);
-    row("Mean frame time",541,value);
-    std::snprintf(value,sizeof(value),"%u x %u",stats.width,stats.height);
-    row("Render resolution",562,value);
-    const auto percentage=[&](std::string_view name,float y,std::optional<double> usage) {
-        if (usage) std::snprintf(value,sizeof(value),"%.0f%%",*usage);
-        row(name,y,usage?value:"Unavailable");
-    };
-    const auto memory=[&](std::string_view name,float y,std::optional<double> used,std::optional<double> total) {
-        if (used && total) std::snprintf(value,sizeof(value),"%.0f / %.0f MiB",*used,*total);
-        else if (used) std::snprintf(value,sizeof(value),"%.0f MiB",*used);
-        else if (total) std::snprintf(value,sizeof(value),"%.0f MiB total",*total);
-        row(name,y,(used || total)?value:"Unavailable");
-    };
-    const auto& usage=stats.usage;
-    percentage("CPU usage",583,usage.cpuPercent);
-    percentage("GPU usage",604,usage.gpuPercent);
-    memory("RAM peak",625,usage.ramUsedMiB,usage.ramTotalMiB);
-    memory("VRAM peak",646,usage.vramUsedMiB,usage.vramTotalMiB);
 }
 void Interface::fps(double framesPerSecond,bool driving) {
     char info[48];

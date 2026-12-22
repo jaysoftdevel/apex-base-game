@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "city/stadium.hpp"
 #include "stream_roots.hpp"
 #include "city_shadows.hpp"
 #include "view_bounds.hpp"
@@ -133,7 +134,7 @@ void WorldArt::indexNewBatches() {
     const auto construct=[&](auto&& build,unsigned begin,unsigned end)->unsigned {
         V3 lo=batches[begin].center-batches[begin].halfExtent;
         V3 hi=batches[begin].center+batches[begin].halfExtent;
-        bool casts=false,reflects=false,hasBuildings=false,hasRidge=false;
+        bool casts=false,reflects=false,hasBuildings=false,hasRidge=false,hasStructure=false;
         for (unsigned i=begin;i<end;++i) {
             const auto& item=batches[i];
             const V3 a=item.center-item.halfExtent,b=item.center+item.halfExtent;
@@ -143,11 +144,12 @@ void WorldArt::indexNewBatches() {
             hasRidge|=item.layer==SceneryLayer::Ridge;
             if (opaquePass(item.material)) {
                 casts|=item.material.castShadow;
+                hasStructure|=item.material.castShadow && structuralLayer(item.layer);
                 reflects|=reflectionLayer(item.layer);
             }
         }
         const unsigned id=unsigned(visibility.size());
-        visibility.push_back({(lo+hi)*.5f,(hi-lo)*.5f,begin,end,0,0,casts,reflects,hasBuildings,hasRidge});
+        visibility.push_back({(lo+hi)*.5f,(hi-lo)*.5f,begin,end,0,0,casts,reflects,hasBuildings,hasRidge,hasStructure});
         if (end-begin>8) {
             const unsigned middle=begin+(end-begin)/2;
             const float V3::*axis=hi.x-lo.x>hi.z-lo.z?&V3::x:&V3::z;
@@ -655,15 +657,22 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             unsigned(caps.maxTextureSize),settings.reflections!=gfx::Quality::Off && !settings.wireframe).second:
         std::max(1u,unsigned(float(viewportHeight_)*settings.renderScale+.5f));
     const float screenScale=textureDetailScale(camera.fovDegrees,int(renderHeight));
-    const auto facadeEdge=[&](float metres) { return buildingTextureEdge(metres,fullEdge,screenScale); };
+    const bool farLens=outdoor && camera.optics && camera.optics->distanceBlurPixels>0.f &&
+        settings.depthOfField!=gfx::Quality::Off && settings.maximumBlur>.58f && !settings.wireframe &&
+        camera.optics->distanceBlurPixels*float(renderHeight)>.58f*1080.f;
+    const auto facadeEdge=[&](float metres) {
+        return drivingFacadeEdge(metres,fullEdge,screenScale,farLens);
+    };
     const bool maximum=outdoor && richMaterials && options_.geometry==3u &&
         options_.renderer.textureQuality==gfx::TextureQuality::Ultra;
     // Keep fine road relief in the foreground. Wider lenses still retain
     // the original close-up range, while long lenses resolve it farther.
     const float detailScale=maximum?std::max(1.f,screenScale):1.f;
+    const auto skylineEdge=[&](float metres) {
+        const int edge=skylineTextureEdge(metres,fullEdge,screenScale,richMaterials);
+        return farLens?std::min(edge,metres>520.f?128:metres>330.f?256:edge):edge;
+    };
     const auto emissionMip=[&](float metres,int edge) {
-        if (maximum && metres<76.f*screenScale && metres>=36.f*screenScale)
-            return std::min(edge,1024);
         return windowTextureEdge(metres,edge,screenScale);
     };
     const auto asphaltMip=[&](float metres) {
@@ -930,7 +939,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         unsigned facadeTextures=(extended?40u:24u)-roomTextures/2u;
         unsigned surfaceTextures=(extended?32u:16u)-roomTextures/2u;
         if (shellDistance<unreachable) {
-            const int edge=skylineTextureEdge(shellDistance,fullEdge,screenScale,richMaterials);
+            const int edge=skylineEdge(shellDistance);
             prefetchTexture(world.skylineColor,edge,16.f,previewTextures);
             if (litWindows) prefetchTexture(world.skylineLight,edge,18.f,previewTextures);
         }
@@ -1279,11 +1288,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         shadowView.emplace(camera,aspect_,sun,outdoor->shadowDistance,outdoor->shadowReceiverLead,
             std::min(reflectionAnchor.y,eye.y));
     const auto nearShadowCaster=[&](const rf::VisibilityBounds& bounds,float eyeDistanceSquared,
-                                    bool building,bool acceptsLocal=true) {
+                                    bool structure,bool acceptsLocal=true) {
         // Keep a pole's casters in its own world-space influence as the camera passes.
         if (acceptsLocal) for (const auto& [center,radius]:std::span(shadowInfluences).first(shadowCount))
             if (bounds.distanceSquared(center)<=radius*radius) return true;
-        if (!sunShadows || ((!building || !shadowView) &&
+        // Follow a bridge deck or roof all the way to its receivers.
+        // Clutter keeps its short radius even inside a mixed BVH node.
+        if (!sunShadows || ((!structure || !shadowView) &&
             eyeDistanceSquared>=neighborhoodCasterRange*neighborhoodCasterRange)) return false;
         if (shadowView) return shadowView->intersects(bounds);
         // A caster can sit outside the camera and still darken the street in front of it.
@@ -1339,10 +1350,18 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         std::move_backward(where,offscreenMeshes.begin()+offscreenCount-1u,offscreenMeshes.begin()+offscreenCount);
         *where={distance,mesh};
     };
+    // The closed, opaque base and uninterrupted upper curtain wall hide
+    // all seat decks from road-level cameras outside the bowl. Retain the
+    // full interior for aerial views, shots through the roof and inside.
+    const auto toStands=eye-stadium::origin;
+    const bool hideSeats=outdoor && toStands.y<44.f &&
+        (toStands.x*toStands.x/(stadium::shellX*stadium::shellX)+
+         toStands.z*toStands.z/(stadium::shellZ*stadium::shellZ))>1.02f;
     const auto selectBatch=[&](CityPreparation::Selection& selected,unsigned i,CameraMasks masks,
                               bool shadow,bool reflection,const Mat4* relocation=nullptr,
                               const RoadsideSign* displaced=nullptr) {
         auto& batch=world.batches[i];
+        if (hideSeats && batch.layer==SceneryLayer::StadiumInterior) return;
         const bool skyline=batch.layer==SceneryLayer::Skyline;
         const auto* tile=outdoor && batch.buildingLod!=~0u?&world.buildingLods[batch.buildingLod]:nullptr;
         if (!selectedBuildingLayer(tile,skyline)) return;
@@ -1424,7 +1443,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const bool inGuard=inView || masks.guard!=outside;
         const bool solid=opaquePass(batch.material);
         const bool nearbyCaster=!inView && shadow && solid && batch.material.castShadow &&
-            nearShadowCaster(bounds,squared,building,batch.material.castLocalShadow);
+            nearShadowCaster(bounds,squared,structuralLayer(batch.layer),batch.material.castLocalShadow);
         // The six faces are accumulated across frames. Looking down a road
         // must not admit kilometres of extra scenery into just one face.
         // Keep shrub crowns and trees in probe silhouettes. Individual blades
@@ -1539,7 +1558,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         if (skyline) {
             auto material=batch.material;
-            const int atlasEdge=skylineTextureEdge(distance,fullEdge,screenScale,richMaterials);
+            const int atlasEdge=skylineEdge(distance);
             requestTexture(material.albedoTexture,atlasEdge,textureDistance);
             if (skylineWindowLight>0.f)
                 requestTexture(material.emissiveTexture,atlasEdge,textureDistance+3.f);
@@ -1697,7 +1716,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const float squared=bounds.distanceSquared(eye);
             const float nodeRange=std::max(item.hasBuildings?buildingLimit:limit,item.hasRidge?ridgeLimit:limit);
             masks=squared<nodeRange*nodeRange?clipCamera(bounds,masks):CameraMasks{outside,outside};
-            shadow=shadow && item.casts && nearShadowCaster(bounds,squared,item.hasBuildings);
+            shadow=shadow && item.casts && nearShadowCaster(bounds,squared,item.hasStructure);
             reflection=reflection && item.reflects && (inMirror(bounds,squared) ||
                 probes.intersectsNode(bounds,limit,item.hasBuildings));
             // Only nearby off-screen meshes use the guard for prefetch.

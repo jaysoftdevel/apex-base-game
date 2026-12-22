@@ -10,7 +10,7 @@ inline void streamedTrees(void (*check)(bool,const char*)) {
     for (unsigned i=0;i<7500;++i) {
         const auto count=1u+(i*29u)%8u;
         nodes.push_back({{float(i%90),0.f,float(i/90)},{.5f,1.f,.5f},cursor,cursor+count,0,0,
-            i%4==0,i%5==0,i%6==0,i%17==0,std::uint8_t(i%3==0)});
+            i%4==0,i%5==0,i%6==0,i%17==0,i%9==0,std::uint8_t(i%3==0)});
         scene_detail::publishCityTree(nodes,roots,unsigned(nodes.size()-1));
         cursor+=count;
     }
@@ -28,7 +28,7 @@ inline void streamedTrees(void (*check)(bool,const char*)) {
                     std::abs(d.z)+c.halfExtent.z<=node.halfExtent.z &&
                     (!c.casts || node.casts) && (!c.reflects || node.reflects) &&
                     (!c.hasBuildings || node.hasBuildings) && (!c.hasRidge || node.hasRidge) &&
-                    (!c.distantMask || node.distantMask),
+                    (!c.hasStructure || node.hasStructure) && (!c.distantMask || node.distantMask),
                     "A streaming group culled a visible child");
                 self(self,child,depth+1);
             }

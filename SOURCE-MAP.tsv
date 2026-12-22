@@ -7,7 +7,6 @@ src/app/driving_condition.cpp	src/app/driving_condition.cpp
 src/app/driving_condition.hpp	src/app/driving_condition.hpp
 src/app/game.cpp	src/app/game.cpp
 src/app/game.hpp	src/app/game.hpp
-src/app/game_benchmark.cpp	src/app/game_benchmark.cpp
 src/app/game_career.cpp	src/app/game_career.cpp
 src/app/game_driving.cpp	src/app/game_driving.cpp
 src/app/game_frame.cpp	src/app/game_frame.cpp
@@ -44,8 +43,8 @@ src/city/services.cpp	apex-world/src/city/services.cpp
 src/city/spatial_index.hpp	apex-world/src/city/spatial_index.hpp
 src/city/street_geometry.cpp	apex-world/src/city/street_geometry.cpp
 src/city/street_network.cpp	apex-world/src/city/street_network.cpp
-src/city_benchmark.cpp	src/city_benchmark.cpp
-src/city_benchmark.hpp	src/city_benchmark.hpp
+src/render_samples.cpp	src/render_samples.cpp
+src/render_samples.hpp	src/render_samples.hpp
 src/city_layout.cpp	apex-world/src/city_layout.cpp
 src/city_layout.hpp	apex-world/src/city_layout.hpp
 src/city_survey.hpp	apex-world/src/city_survey.hpp
@@ -224,7 +223,6 @@ tools/bake_vehicle_recordings.py	apex-car-models/tools/bake_vehicle_recordings.p
 tools/build_linux.py	tools/build_linux.py
 tools/build_versions.py	tools/build_versions.py
 tools/check_assets.py	tools/check_assets.py
-tools/compare_benchmarks.py	tools/compare_benchmarks.py
 tools/export_audi.py	apex-car-models/tools/export_audi.py
 tools/export_challenger.py	apex-car-models/tools/export_challenger.py
 tools/export_chiron.py	apex-car-models/tools/export_chiron.py

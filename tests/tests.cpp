@@ -20,11 +20,14 @@
 #include "career_access.hpp"
 #include "hud/map_district.hpp"
 #include "hud/minimap_compass.hpp"
+#include "hud/speed_display.hpp"
 #include "loading_cinema.hpp"
 #include "hud/world_map_projection.hpp"
 #include "scene/city_environment.hpp"
 #include "scene/window_light.hpp"
 #include "scenery/skyline_windows.hpp"
+#include "scenery/building_design.hpp"
+#include "scenery/roof_profiles.hpp"
 #include "scene/city_detail.hpp"
 #include "city_lod_tests.hpp"
 #include "southhaven_tests.hpp"
@@ -50,7 +53,6 @@
 #include "../apex-world/tests/manhole_vents.hpp"
 #include "../apex-world/tests/workshop_floors.hpp"
 #include "scene/wet_reflections.hpp"
-#include "city_benchmark.hpp"
 #include "city_survey.hpp"
 #include "driver_fit.hpp"
 #include "legacy_vehicle_limits.hpp"
@@ -213,6 +215,24 @@ void speedwayServiceAndWear() {
 }
 void suburbanYardsAndTrafficLights() {
     using namespace scene_detail;
+    {
+        using namespace scenery;
+        for (const auto kind:{BuildingKind::House,BuildingKind::Workshop}) {
+            for (unsigned i=0;i<512;++i) {
+                const float w=i%2u?7.f:15.f,d=i%2u?15.f:7.f;
+                const auto roof=planRoof(kind,w,d,i*11939u,true);
+                require(roof.across==(w>d) && roof.rise>=1.12f && roof.rise<=3.55f &&
+                    roof.form!=RoofForm::Sawtooth && slopedRoof(roof),
+                    "Rural homes and sheds need a positive roof pitch over the short span");
+                if (roof.form==RoofForm::Gable || roof.form==RoofForm::Hip)
+                    require(roof.offset==0.f,"Centred ridge moved off its midline");
+            }
+        }
+        constexpr auto ridge=raisedRidge(4.f,2.f);
+        for (unsigned i=1;i<ridge.size();++i)
+            require(ridge[i].first>ridge[i-1].first && (i<=2u?ridge[i].second>ridge[i-1].second:
+                ridge[i].second<ridge[i-1].second),"The hillside ridge must drain toward both eaves");
+    }
     require(rearReflectionReach(0.f)==93.f && rearReflectionReach(.5f)==123.75f &&
         rearReflectionReach(1.f)==154.5f,"Tail spill distance should increase by half in any weather");
     for (const float film:{0.f,.25f,.5f,.75f,1.f}) {
@@ -263,7 +283,8 @@ void temporalScaleUnderLoad() {
             shutterTravel(78.f,.20f,1.f,true)==0.f && shutterTravel(78.f,.20f,0.f,false)==0.f,
             "Speed optics must respect inspection, camera type and disabled blur");
     require(scene_detail::drivingShutterGain(0.f,0.f)==1.f &&
-            scene_detail::drivingShutterGain(highSpeed,0.f)>1.45f*1.64f &&
+            scene_detail::drivingShutterGain(highSpeed,0.f)>3.3f &&
+            scene_detail::drivingShutterGain(.5f,0.f)>2.f &&
             scene_detail::boostShutter(.2f,1.f,.5f,0.f)>.55f &&
             scene_detail::boostShutter(.2f,1.f,1.f,1.f)<=.90f &&
             scene_detail::boostShutter(0.f,1.f,1.f,1.f)==0.f &&
@@ -609,6 +630,12 @@ void sceneryVisibility() {
         !scene_detail::CityShadowView(camera,aspect,highSun,195.f,0.f,0.f).intersects(tower) &&
         !scene_detail::CityShadowView(camera,aspect,lowSun,78.f,0.f,0.f).intersects(tower),
         "Tall off-camera buildings must cast low-sun shadows onto visible streets within the shadow range");
+    const rf::VisibilityBounds overpass{{92.f,12.f,52.f},{7.f,1.f,6.f}};
+    require(!cityCamera.intersects(overpass) && highQuality.intersects(overpass) &&
+        !scene_detail::CityShadowView(camera,aspect,highSun,195.f,0.f,0.f).intersects(overpass) &&
+        scene_detail::structuralLayer(SceneryLayer::Infrastructure) &&
+        scene_detail::structuralLayer(SceneryLayer::Main) && !scene_detail::structuralLayer(SceneryLayer::CloseDetail),
+        "Off-screen spans must shade the street at a low sun angle without extending the clutter pass");
     const rf::VisibilityBounds approaching{{100.f,40.f,185.f},{1.f,30.f,1.f}};
     require(!scene_detail::CityShadowView(camera,aspect,lowSun,150.f,0.f,0.f).intersects(approaching) &&
         scene_detail::CityShadowView(camera,aspect,lowSun,150.f,26.f,0.f).intersects(approaching),
@@ -1672,12 +1699,28 @@ void motorwayLightingAndFinish() {
         break;
     }
     require(covered,"Overpass mask lost its ground shadow or projected over the entire street");
+    {
+        const std::array buildings{MapBuilding{.center={0,0,0},.front={1,0,0},.right={0,0,-1},
+            .halfWidth=3.f,.halfDepth=15.f,.roofHeight=32.f}};
+        std::vector<unsigned char> mask(side*side*4u);
+        const auto pixel=[](int x,int z) { return ((side/2+z)*side+side/2+x)*4; };
+        mask[pixel(0,0)]=19;
+        mask[pixel(0,0)+1]=243;
+        scenery::bakeBuildingMask(mask,side,{-.5f*side*step,-9.f,-.5f*side*step},step,range,buildings);
+        const int centre=pixel(0,0);
+        require(mask[centre]==19 && mask[centre+1]==243 && mask[centre+3]>100 &&
+            mask[pixel(4,0)+3]>mask[pixel(0,4)+3] && mask[pixel(0,7)+3]==0 &&
+            std::abs(float(mask[centre+2])*range/float(mask[centre+3])-39.f)<1.f,
+            "Building sky cover lost wall orientation, height, edge falloff or the independent deck channels");
+    }
     const scenery::CastCoordinates uv(ring->length(),.42f,true);
     const auto first=uv(0.f,.85f),last=uv(ring->length(),.85f);
     require(std::abs(std::remainder(last.u-first.u,1.f))<.001f &&
             std::abs(std::remainder(last.v-first.v,1.f))<.001f,"Concrete texture jumps at the beltway joint");
     const auto finish=scenery::highwayCastFinish({});
     require(finish.projection==gfx::TextureProjection::WeatheredUV,"Beltway material lost its curved, weathered UVs");
+    require(finish.castShadow && finish.doubleSided,
+        "A downward-facing deck must block light arriving from above");
     MeshBuilder casting,white,amber;
     const auto tangent=rf::normalized(V3{.33f,.061f,.9f});
     scenery::barrierReflector(casting,white,amber,{12,5,80},tangent);
@@ -1871,7 +1914,7 @@ void weatherAndSignals() {
     wetNight.wetness=1.f;
     const auto wetLamps=scene_detail::applyCityEnvironment(underpass,wetNight,maxLights,{2},true,
         gfx::Quality::Ultra,true,true);
-    require(underpass.diffuseIrradiance.skyMaskEnabled && !clearDay.diffuseIrradiance.skyMaskEnabled &&
+    require(underpass.diffuseIrradiance.skyMaskEnabled && clearDay.diffuseIrradiance.skyMaskEnabled &&
         underpass.ambientIntensity<clearNight.ambientIntensity && wetLamps.streetLamps>0.f,
         "Max wet night requires local lights, sky occlusion and darker street fill");
     maxLights.shadows=gfx::Quality::Off;
@@ -2135,6 +2178,14 @@ void weatherAndSignals() {
     verifyWetPersistence(require,outdoor);
 }
 void ambientTrafficFleet() {
+    SpeedDisplay dial;
+    const auto km=[&](float speed){ return dial.sample(speed/3.6f,UnitSystem::Metric); };
+    require(km(50.f)==50 && km(50.51f)==50 && km(50.76f)==50 && km(50.81f)==51 &&
+        km(50.49f)==51 && km(50.19f)==50 && km(131.f)==131 && km(.1f)==0,
+        "Speedometer flickered or failed to follow a rapid speed change");
+    require(km(100.f)==100 && dial.sample(100.f/3.6f,UnitSystem::Imperial)==62 &&
+        dial.sample(100.7f/3.6f,UnitSystem::Imperial)==62 && km(100.7f)==101,
+        "Speedometer threshold did not follow display units");
     using trafficSpacing::followingSpeed;
     using trafficSpacing::mergeGapOpen;
     require(followingSpeed(1.70f,5.f,0.f,3.8f,0.f)==0.f && followingSpeed(7.f,15.f,4.f,3.8f,0.f)<5.f,
@@ -2145,12 +2196,12 @@ void ambientTrafficFleet() {
         mergeGapOpen(-44.f,30.f,21.f,3.5f,4.7f,0.f) &&
         !mergeGapOpen(7.f,0.f,21.f,1.f,4.7f,1.f),
         "The merge must yield to a closing or stopped leader and accept cleared gaps");
-    require(AmbientTraffic::targetPopulation(false,0.f,12.f)==14u &&
-        AmbientTraffic::targetPopulation(false,1.f,12.f)==36u &&
-        AmbientTraffic::targetPopulation(false,1.f,8.f)==48u &&
-        AmbientTraffic::targetPopulation(false,1.f,18.f)==48u &&
-        AmbientTraffic::targetPopulation(true,1.f,8.f)==44u &&
-        AmbientTraffic::targetPopulation(true,1.f,22.f)==32u,
+    require(AmbientTraffic::targetPopulation(false,0.f,12.f)==18u &&
+        AmbientTraffic::targetPopulation(false,1.f,12.f)==42u &&
+        AmbientTraffic::targetPopulation(false,1.f,8.f)==56u &&
+        AmbientTraffic::targetPopulation(false,1.f,18.f)==56u &&
+        AmbientTraffic::targetPopulation(true,1.f,8.f)==52u &&
+        AmbientTraffic::targetPopulation(true,1.f,22.f)==38u,
         "Off-peak and rush-hour traffic populations differ from their schedule");
     std::array<unsigned,carModelCount> appearances{};
     constexpr unsigned samples=20000;
@@ -2241,11 +2292,12 @@ void loadingCinema() {
     using namespace std::chrono_literals;
     LoadingClock clock;
     const auto now=std::chrono::steady_clock::now();
-    require(clock.sample(now) && !clock.sample(now+1ms) && !clock.sample(now+2s,false,false) &&
-            clock.sample(now+3300ms,false,false) && clock.sample(now+3301ms,true),"Loading still redraw policy");
-    require(LoadingSlide::at(0.f).first==0 && LoadingSlide::at(3.f).mix==0.f &&
-            std::abs(LoadingSlide::at(3.6f).mix-.5f)<.001f && LoadingSlide::at(4.f).first==1 &&
-            LoadingSlide::at(11.9f).next==0 && LoadingSlide::at(12.f).first==0,"Still sequence or blend timing");
+    require(clock.sample(now) && !clock.sample(now+1ms) && clock.sample(now+34ms) &&
+            clock.sample(now+2s) && !clock.sample(now+2001ms) && clock.sample(now+2002ms,true),
+            "Loading camera refresh and forced capture");
+    require(LoadingShot::at(0.f).index==0 && LoadingShot::at(3.f).phase==.5f &&
+            LoadingShot::at(5.99f).phase>.999f && LoadingShot::at(6.f).index==1 &&
+            LoadingShot::at(12.f).index==2 && LoadingShot::at(18.f).index==0,"Live loading camera timing");
     Race preview(Venue::River,productionCar,{},1,initialGrid(),true);
     auto& car=preview.racers.front().vehicle;
     car.bodyStyle.paint=7;
@@ -6362,7 +6414,7 @@ void checkStadium(const OpenWorld& world) {
     for (const auto& lot:stadium::lots) {
         const auto x=.5f*(lot.x0+lot.x1),z=.5f*(lot.z0+lot.z1);
         require(city.ground(x,z).material.surface==Surface::Asphalt &&
-                std::abs(city.elevation(x,z)-stadium::origin.y)<.2f,"Stadium apron has loose or uneven ground");
+                std::abs(city.elevation(x,z)-lot.level)<.2f,"Stadium apron has loose or uneven ground");
     }
     for (const auto& lane:stadium::drives) {
         const V3 half{.5f*(lane.x1-lane.x0),0,.5f*(lane.z1-lane.z0)};
@@ -6377,6 +6429,22 @@ void checkStadium(const OpenWorld& world) {
                 "A stadium driveway crosses a curb or loose ground");
         }
         require(joined,"Stadium driveway does not meet the street");
+        const auto axis=rf::normalized(span);
+        const auto side=V3{axis.z,0,-axis.x};
+        const auto reach=rf::length(span)-.5f;
+        // Test the driving lines as well as the centre stripe. A curb or
+        // change of nearest street must not introduce a vertical step.
+        for (const float offset:{-3.f,0.f,3.f}) {
+            const auto entrance=middle+side*offset-axis*reach;
+            float lastY=city.elevation(entrance.x,entrance.z);
+            for (float d=.25f;d<reach*2.f;d+=.25f) {
+                const auto p=entrance+axis*d;
+                const auto y=city.elevation(p.x,p.z);
+                require(std::abs(y-lastY)<.045f && city.ground(p.x,p.z).material.surface==Surface::Asphalt,
+                        "Stadium access has a height step or unpaved lane");
+                lastY=y;
+            }
+        }
     }
     unsigned ramps=0;
     for (const auto& ramp:city.highway().sections()) if (ramp.interchange==stadium::interchange) {
@@ -6581,7 +6649,7 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     relay::app::drive::Driver guide(route);
     const auto traffic=std::span<const TrafficCar>(cars);
     for (unsigned i=0;i<6u*240u;++i) guide.tick(actor,traffic);
-    require(!guide.passAttempts && guide.pose().speed<.1f,"Guide forced a pass into an occupied lane");
+    require(!guide.passAttempts && !guide.resets && guide.pose().speed<.1f,"Guide forced a pass into an occupied lane");
     auto rear=cars[1].vehicle.state;
     rear.position=point(-14.f)-left*3.65f;
     rear.velocity=p.heading*22.f;
@@ -6598,6 +6666,24 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     require(guide.done() && guide.blockedOvertakes==1 && guide.blockedPassAttempts==1 &&
             guide.overtakes==1 && std::abs(rf::dot(guide.pose().position-p.position,left))<.2f,
             "Guide failed to pass a stationary blocker and return to the route");
+
+    // Block the preferred lane and both adjacent lanes at the start. Leave a
+    // second vehicle exactly where an unchecked forward teleport would land.
+    route.frames.front().speed=.01f;
+    cars[0].vehicle.place(actor.world(),point(6.6f),p.heading);
+    cars[1].vehicle.place(actor.world(),point(7.f)-left*3.65f,p.heading);
+    cars[2].vehicle.place(actor.world(),point(17.f),p.heading);
+    relay::app::drive::Driver trapped(route);
+    actor.racers.front().vehicle.damage.engine=.15f;
+    for (unsigned i=0;i<1200u;++i) trapped.tick(actor,traffic);
+    require(!trapped.resets && trapped.pose().metres<.2f,"Premature traffic reset");
+    trapped.tick(actor,traffic);
+    require(trapped.resets==1 && trapped.recoveryMetres>25.f && trapped.pose().metres<42.f &&
+        trapped.pose().speed<.1f && rf::dot(trapped.pose().heading,p.heading)>.999f &&
+        actor.racers.front().vehicle.damage.engine==.15f,
+        "Five-second reset failed to find a clear route slot or changed car condition");
+    for (unsigned i=0;i<10u*240u && !trapped.done();++i) trapped.tick(actor,traffic);
+    require(trapped.done() && trapped.resets==1,"Driver did not resume after recovery");
 }
 
 void checkTightBends(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
@@ -7105,38 +7191,6 @@ int main() {
         cityNetwork();
         superchargerShift();
         foundryFactoryInstallation();
-        {
-            std::array<unsigned,graphicsPresets.size()> seen{};
-            for (unsigned i=0;i<benchmarkSuitePasses;++i) {
-                const auto pass=benchmarkPass(i);
-                const auto weather=pass.weather(12.);
-                const unsigned bit=1u<<(unsigned(pass.night)*3u+unsigned(pass.surface));
-                require(!(seen[i/6u]&bit) && pass.preset==graphicsPresets[i/6u] &&
-                    (weather.hours>20.f)==pass.night && (weather.wetness>0.f)==(pass.surface!=BenchmarkSurface::Dry) &&
-                    (weather.rain>0.f)==(pass.surface==BenchmarkSurface::Rain) && weather.secondsUntilChange<0.f,
-                    "The benchmark repeated an environment or selected the wrong conditions");
-                seen[i/6u]|=bit;
-            }
-            require(std::ranges::all_of(seen,[](unsigned mask) { return mask==63u; }),
-                "The benchmark matrix omitted a graphics or weather pass");
-        }
-        {
-            const auto test=[](auto measured,unsigned level,unsigned target) {
-                BenchmarkSearch search;
-                unsigned trials=0;
-                while (!search.finished() && trials<calibrationLevels.size()) {
-                    require(!search.trials()[search.level()],"The benchmark repeated a measured quality level");
-                    search.measured(measured(search.level()));
-                    ++trials;
-                }
-                require(search.finished() && search.level()==level && search.targetHz()==target,
-                    "The benchmark chose a quality level outside its measured frame budget");
-            };
-            test([](auto n) { return BenchmarkFrameTimes{8.+n,12.+1.5*n}; },4,60);
-            test([](auto n) { return BenchmarkFrameTimes{18.+n,20.+3.*n}; },5,30);
-            test([](auto n) { return BenchmarkFrameTimes{42.+n,47.+n}; },0,30);
-            test([](auto) { return BenchmarkFrameTimes{3.,5.}; },7,60);
-        }
         streetDetails();
         motorwayLightingAndFinish();
         relay::verifyFoliage(require);

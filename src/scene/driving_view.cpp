@@ -270,7 +270,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             speedEffects.radialBlur=boostShutter(blurStrength,boost,zoom,onset);
             speedEffects.vignette=boost*(.07f+.055f*zoom);
         }
-        if (radialOnly) speedEffects.radialBlur+=.39f*travelBlur*(1.f-speedEffects.radialBlur);
+        if (radialOnly) speedEffects.radialBlur+=.60f*travelBlur*(1.f-speedEffects.radialBlur);
         else speedEffects.travel=travelBlur;
         if (cockpit) speedEffects.subject={.50f,.045f,.64f,.34f};
         else if (hoodOnly) speedEffects.subject={.50f,.021f,.43f,.27f};

@@ -40,10 +40,6 @@ void Game::goBack() {
 #endif
     case Screen::Controls: case Screen::Settings: show(subReturn_); break;
     case Screen::Graphics: case Screen::Audio: show(Screen::Settings); break;
-    case Screen::GraphicsTest:
-        if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
-        else endBenchmark(true);
-        break;
     case Screen::Garage:
         savePrefs();
         if (menu_.driveInGarage) leaveGarage();
@@ -93,7 +89,6 @@ void Game::act(Choice choice) {
             if (careerSaveReady_) chooseDifficulty(StartMode::Career);
             else chooseCareerCharacter();
         }
-        if (row==TitleBenchmark) startBenchmarkSuite();
         if (row==TitleExit) quit_=true;
         break;
     case Screen::Difficulty:
@@ -329,7 +324,7 @@ void Game::act(Choice choice) {
         break;
     }
     case Screen::Controls: goBack(); break;
-    case Screen::Race: case Screen::Graphics: case Screen::GraphicsTest: break;
+    case Screen::Race: case Screen::Graphics: break;
     case Screen::Pause:
         menu_.status.clear();
         if (row==0) show(Screen::Race);

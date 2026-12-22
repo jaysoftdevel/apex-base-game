@@ -97,14 +97,22 @@ inline constexpr int buildingTextureEdge(float metres,int fullEdge,float screenS
     return std::min(fullEdge,edge);
 }
 
+// Do not prepare invisible detail for the defocused skyline. Predictive
+// distances still promote a wall before the vehicle reaches the boundary.
+inline constexpr int drivingFacadeEdge(float metres,int fullEdge,float screenScale,bool farLens) {
+    const int edge=buildingTextureEdge(metres,fullEdge,screenScale);
+    if (!farLens) return edge;
+    return std::min(edge,metres>520.f?128:metres>330.f?256:edge);
+}
+
 inline constexpr int windowTextureEdge(float metres,int edge,float screenScale) {
     const float distance=metres/screenScale;
-    const int limit=distance<36.f?edge:distance<118.f?512:distance<270.f?256:128;
+    const int limit=distance<56.f?edge:distance<112.f?1024:distance<158.f?512:distance<270.f?256:128;
     return std::min(edge,limit);
 }
 
 inline constexpr int facadeSurfaceEdge(float metres,int colorEdge,float screenScale) {
-    return metres>40.f*screenScale?std::min(colorEdge,std::max(128,colorEdge/2)):colorEdge;
+    return metres>72.f*screenScale?std::min(colorEdge,std::max(128,colorEdge/2)):colorEdge;
 }
 
 static_assert(buildingTextureEdge(20.f,4096,1.f)==4096 && buildingTextureEdge(190.f,4096,1.f)==512);
@@ -156,8 +164,12 @@ inline constexpr int skylineTextureEdge(float metres,int fullEdge,float scale,bo
 // size for colour and light to keep silhouettes aligned through mip changes.
 inline constexpr int interiorTextureEdge(float metres,int fullEdge,float scale) {
     const float d=metres/scale;
-    return std::min(fullEdge,d<48.f?256:d<128.f?128:64);
+    return std::min(fullEdge,d<82.f?256:d<145.f?128:64);
 }
+
+static_assert(windowTextureEdge(52.f,2048,1.f)==2048 && windowTextureEdge(98.f,2048,1.f)==1024);
+static_assert(interiorTextureEdge(71.f,4096,1.f)==256 && facadeSurfaceEdge(65.f,1024,1.f)==1024);
+static_assert(drivingFacadeEdge(551.f,4096,1.42f,true)==128 && drivingFacadeEdge(551.f,4096,1.42f,false)==256);
 
 inline constexpr unsigned scanVisits(unsigned budget,float speed,float dt) {
     const float extra=std::clamp(dt*30.f-1.f,0.f,1.f)*std::clamp(speed/50.f,0.f,1.f);

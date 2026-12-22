@@ -8,21 +8,23 @@ See [START-HERE.md](START-HERE.md) for unpacking the four source archives, build
 
 Take M40 exit 68 on either carriageway in the northeast. Follow the illuminated signs to P1 South, P2 West, P3 North or P4 East. Select Glassport Stadium on the map for directions to Stadium Way. The two return ramps lead back to the ring via Stadium Drive and the underpass.
 
-The stadium sits outside the ring. The field, stepped stands, trussed canopy, light towers, entrance signs and parking areas use the same world coordinates in every graphics preset. To capture the stadium and its access roads in a renderer check, run the game with `--verify-stadium DIRECTORY --size 1600x900`.
+The stadium outside the ring has 70,023 modeled seats across three tiers and 4,282 marked parking spaces. Six overflow lots connect to the surrounding streets, with ten lit access gates including the four main approaches. The field, stepped stands, trussed canopy, light towers, entrance signs and parking areas use the same world coordinates in every graphics preset. To capture the stadium and its access roads in a renderer check, run the game with `--verify-stadium DIRECTORY --size 1600x900`.
 
 Use `--verify-materials DIRECTORY --size 1600x900` to capture the rainy M40 approach, stadium, pit lane, airport, port, vehicle finish, skyline and neon storefront using the game renderer.
 
-## Live drive benchmark in 0.1.32
+## Live drive benchmark in 0.1.34
 
 Run **`benchmark.bat`** on Windows or **`bash benchmark.sh`** on Linux after a desktop Release build. Choose Minimal, Performance, High or Max. The default opens the full-screen desktop game and follows the Foundry GT for 24.63 km from Southhaven Docks through Glassport Sign Overlook and Station Approach, past the stadium on the M40 outer carriageway, then to Glassport International Airport. Keep the game visible at its starting resolution. Escape stops the run. The benchmark uses its own session and leaves your career untouched.
 
 Press **F12** during a visible run to save the displayed frame, including the HUD, in that run’s `screenshots` folder. Each requested capture uses the platform's normal frame readback and asynchronous PNG writer. The benchmark includes this time. Look for `screenshot` and `screenshot_ms` in `drive.csv`. For comparable performance runs, avoid manual screenshots. The optional automatic finish image still runs after measurement.
 
+Start the benchmark from the scripts. The old graphics test and its menu entry have been removed. After more than five seconds blocked at a standstill, the driver checks ahead for an unoccupied section of the same route. If no safe gap exists it waits and checks again. Recovery preserves wear and damage. Compare runs with similar reset counts and recovery distances. The summary and Excel history include both measurements, and `run.txt` stores `traffic_resets` and `recovery_metres`.
+
 The guide checks for an available passing lane every 1/30 second on streets and highways. It requires a clear return path. On tight, clear bends it uses a short handbrake input and countersteers back into line. The trace records handbrake input and the report counts drifts.
 
 The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
 
-The game renders the chase view and HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. Heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe glassport-7 keeps the driver facing the next leg at both surface checkpoints. It reaches the ridge at 18:00 and downtown at 20:00. The chase camera turns toward the stadium around kilometre 19.99 at 21:00. Choose **Inspect stadium pass** in the HTML report to select the measured frame closest to that point. Distance controls the light so traffic delays keep the pass at night. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
+The game renders the chase view and HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. Heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe glassport-8 keeps the driver facing the next leg at both surface checkpoints. It reaches the ridge at 18:00 and downtown at 20:00. The chase camera turns toward the stadium around kilometre 19.99 at 21:00. Choose **Inspect stadium pass** in the HTML report to select the measured frame closest to that point. Distance controls the light so traffic delays keep the pass at night. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
 
 | Launcher option | Effect |
 | --- | --- |
@@ -109,6 +111,8 @@ These are provisional hardware targets for release testing. Native GPU benchmark
 
 Use Ubuntu 24.04 LTS x86-64 with an OpenGL 4.6 Core driver as the Linux validation baseline. Start with the Minimal graphics preset. The packed player requires glibc 2.38 and GLIBCXX_3.4.32 or newer. [Ubuntu 24.04 LTS release notes](https://documentation.ubuntu.com/release-notes/24.04/)
 
+With motion blur enabled, the shutter length grows with road speed, while the car remains protected. Automatic depth of field gradually softens the skyline from 95 to 410 metres and reduces distant facade texture requests. Nearby windows use finer surface and interior maps. Manual focus and the Off setting bypass the distance effect.
+
 The driving lens begins to tighten above 58 km/h and magnifies the road progressively. Mounted cameras retain more peripheral vision. This works even when motion blur is disabled. Hold **Shift** under throttle with a fitted, charged nitrous kit. Injection multiplies the current magnification and temporarily raises the forward speed governor by up to 5%. Torque, gearing and drag still determine the speed you can reach. The camera eases back when the valve closes. There are no colored NOS trails.
 
 A wall hit produces a short impact and a sustained slide produces abrasion. Sliding speed, pressure, contact material and wetness influence the spark shower and scrape. Hot fragments cool as they slow and bounce. The audio follows the side of the impact and changes inside the cabin.
@@ -188,9 +192,7 @@ Desktop play tries the installed OpenGL driver first. Hardware-backed Mesa drive
 |---|---|
 | `./build.sh --configuration Debug` | Build the Debug executable |
 | `./run.sh --debug` | Launch the Debug game |
-| `./run.sh --benchmark /tmp/foundry` | Find the best tested graphics setup and write a report |
 | `./run.sh --benchmark-map /tmp/glassport-route --size 2560x1440` | Save `benchmark-route.png` from the in-game map using the current benchmark itinerary and time of day at each stop |
-| `./run.sh --benchmark-suite /tmp/glassport-suite --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
 | `./run.sh --minimal-profile /tmp/apex-minimal --size 1920x1080 --windowed` | Measure the Minimal preset against a 30 FPS target on the motorway and downtown routes |
 | `./run.sh --max-profile /tmp/apex-max --size 1920x1080 --windowed` | Measure Max at a fixed native resolution and save six comparison frames |
 | `./run.sh --route-profile /tmp/glassport-routes --size 1920x1080` | Profile the same motorway and city routes in dry day, dry night and wet night conditions |
@@ -218,8 +220,6 @@ run.bat
 | `build.bat --dxc "D:\DirectX\bin\x64\dxc.exe"` | Select a DirectX Shader Compiler explicitly |
 | `build.bat --agility-sdk "D:\DirectX\Microsoft.Direct3D.D3D12.1.621.0"` | Build with this extracted Direct3D 12 Agility SDK NuGet package |
 | `run.bat --debug` | Launch the Debug game |
-| `run.bat --benchmark "D:\Benchmarks\Foundry"` | Find the best tested graphics setup and write a report |
-| `run.bat --benchmark-suite "D:\Benchmarks\Glassport" --size 1920x1080` | Measure all 24 benchmark passes and save a summary CSV |
 | `build.bat --build-tests` | Compile the game and tests for Windows x64 |
 | `test.bat --matrix` | Verify both compiled configurations, including the game version and renderer |
 | `build.bat --dx12 --build-tests` | Force the Direct3D 12 build under `build\win` |
@@ -338,7 +338,7 @@ With navigation active, the car follows the current section of the route, includ
 
 ### Loading and HUD
 
-The first loading view uses your last selected car and its saved setup. While the renderer starts, a software camera pass uses the car mesh, ride height, paint, wheels, tint and installed panel finishes. In-game loads use a moving gallery or workshop camera and the incoming car's actual setup and condition. Press **Esc** or **B** during a cancellable load to go back. For reproducible studio and minimap views, run the game with `--capture-loading DIRECTORY --size 1920x1080`.
+The host draws a progress strip during device initialization. Once the renderer and interface are ready, three live camera moves show the selected vehicle in the gallery and performance workshop. The camera moves and zooms at the active aspect ratio and render scale. The car keeps its paint, wheels, tint, body kit, suspension height and current damage. The sequence uses resident room geometry and real lights. Press **Esc** or **B** during a cancellable load to go back. For reproducible studio and minimap views, run the game with `--capture-loading DIRECTORY --size 1920x1080`.
 
 The four minimap letters follow the same directions as the full map. North is cyan. All letters stay upright as the road view turns.
 
@@ -378,18 +378,6 @@ At Max, asphalt texture remains visible under the reflective film. Water collect
 Prior stock Minimal, Performance, High and Max profiles migrate to the corresponding presets. Other saved configurations retain their values and are classified by what they match on the active renderer.
 
 The single Graphics screen covers display mode, V-Sync, render scale, anti-aliasing, textures, shadows, screen-space reflections, draw distance and motion blur. On Linux it also offers display resolution. Windows fullscreen uses the native desktop resolution. Use **Reset to Performance** to restore the preset appropriate to your hardware. The game shows a blank progress bar screen during shader preparation and initial city loading.
-
-Choose **Graphics benchmark** on the main menu for a 24-pass run. Each of Minimal, Performance, High and Max drives the same Foundry Bridge route in daylight and at night, with dry pavement, wet pavement, and active rain. **Esc** ends the run and retains the completed passes. The game restores your saved graphics settings when the benchmark ends.
-
-Each run saves a single `summary.csv` in a timestamped folder under `benchmarks/` in the game directory. Each completed pass records FPS, frame time, render and display resolution, preset, lighting and road condition. Timing stops at GPU completion before the live overlay and presentation.
-
-The summary includes time-weighted CPU and GPU usage and peak sampled RAM and VRAM use. A blank field means the operating system or driver did not provide the reading.
-
-On hardware the benchmark times 48 frames per pass after 12 warm-up frames. Software rendering uses six timed frames per pass after three warm-up frames, sampled along the same route.
-
-The lower-left statistics panel shows FPS, render times, resolution and available resource usage for the current pass.
-
-Run `python3 tools/compare_benchmarks.py` from the game directory, or `py -3 tools\compare_benchmarks.py` on Windows. The script opens an interactive desktop window. Choose a benchmark folder, select runs and metrics, filter presets, lighting and road conditions, and inspect exact values. It reads current and older benchmark reports and requires Python 3.10+ with Tkinter.
 
 Performance draws scenery to 500 or 600 m with a full-resolution HUD. Motion blur follows the movement of the camera and individual objects. The driving cameras retain focus on the car while depth of field softens objects outside the focus plane. Set the focus distance, aperture and blur radius in **Camera & lens**.
 
@@ -589,8 +577,6 @@ The simulation checks cover street connectivity, bridge traversal, race checkpoi
 ./build/headless/apex-relay --capture /tmp/apex-relay-captures
 ./build/headless/apex-relay --capture-career /tmp/apex-relay-career
 ```
-
-Run `./build/headless/apex-relay --benchmark /tmp/foundry-benchmark` for the same calibration used in Settings. The default output is 1920 × 1080. Pass `--size WIDTHxHEIGHT` to measure another resolution or `--windowed` to show the run. The output contains the recommended settings, candidate timings, per-frame CSV and renderer settings.
 
 For four 720p render-profile scenes, run `./build/headless/apex-relay --render-profile /tmp/glassport-profile`. The suite covers bridge sunlight, wet Exchange Avenue at night, lakeside fog, and workshop lighting. Each scene saves a rendered frame and 24 timing samples after warm-up. On a desktop build, add `--windowed` to either command to use the display driver. Frame times include GPU completion and presentation. Pass timings are asynchronous and may refer to an earlier frame.
 

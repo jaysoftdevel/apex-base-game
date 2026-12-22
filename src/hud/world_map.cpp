@@ -200,6 +200,9 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
         for (auto pad:stadium::lots)
             fill({V3{pad.x0,0,pad.z0},V3{pad.x1,0,pad.z0},V3{pad.x1,0,pad.z1},V3{pad.x0,0,pad.z1}},
                  {.21f,.31f,.37f,.94f});
+        for (auto road:stadium::drives)
+            fill({V3{road.x0,0,road.z0},V3{road.x1,0,road.z0},V3{road.x1,0,road.z1},V3{road.x0,0,road.z1}},
+                 {.44f,.56f,.61f,.96f});
         const auto bowl=[&](float x,float z,Color color) {
             boundary.clear();
             for (unsigned i=0;i<48;++i) {
@@ -208,7 +211,7 @@ MapChoice Interface::worldMap(const OpenWorld& world,V3 position,V3 heading,std:
             }
             fillRegion(boundary,color);
         };
-        bowl(113.f,98.f,{.36f,.81f,.82f,.91f});
+        bowl(stadium::roofX,stadium::roofZ,{.36f,.81f,.82f,.91f});
         bowl(76.f,60.f,{.06f,.20f,.24f,1});
         const auto c=stadium::origin;
         fill({c+V3{-53,0,-34},c+V3{53,0,-34},c+V3{53,0,34},c+V3{-53,0,34}},{.21f,.54f,.39f,1});

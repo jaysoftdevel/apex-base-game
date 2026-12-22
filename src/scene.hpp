@@ -153,9 +153,8 @@ private:
     void releaseWorldArt(const WorldArt&);
     std::array<std::unique_ptr<WorldArt>,4> dealerRooms_;
     std::unique_ptr<WorldArt> showcase_;
-    std::array<gfx::TextureId,3> loadingImages_{};
-    std::pair<CarClass,unsigned> loadingModel_{CarClass::Count,0};
-    Color loadingPaint_{};
+    unsigned lastLoadingShot_=~0u;
+    float lastLoadingTime_{};
     WorldArt garage_;
     std::optional<CarClass> garagePreviewModel_;
     const WorldArt* garagePreviewRoom_{};

@@ -202,13 +202,13 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     if (capturesReflectionViews && planarWater) environment.reflectionPlaneHeight=CityLayout::waterLevel;
     // Both backends bound their sun maps even when the horizon extends much farther.
     const float shadowDistance=environment.sunIntensity>(capturesReflectionViews?0.f:.005f)?
-        std::min(environment.shadowDistance,capturesReflectionViews?250.f:220.f):0.f;
+        std::min(environment.shadowDistance,250.f):0.f;
     const float shadowReceiverLead=std::min(26.f,std::abs(roadSpeed)*.30f);
     const OutdoorLight outdoor{weather,light.fixtures,light.streetLamps,environment.sunDirection,
         shadowDistance,shadowReceiverLead,planarWater,race,alpha,std::clamp(dt,0.f,.1f),preloadView};
     environment.deltaSeconds=std::min(.1f,dt);
     environment.speedEffects=speedEffects;
-    const float speedExposure=rf::mix(.16f,1.21f,smooth(5.f,60.f,roadSpeed));
+    const float speedExposure=rf::mix(.16f,1.35f,smooth(4.f,53.f,std::abs(roadSpeed)));
     const float cameraExposure=rf::mix(1.f,.24f,smooth(0.f,.85f,inspect));
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
         speedExposure*cameraExposure*drivingShutterGain(speedEffects.travel,speedEffects.radialBlur):0.f;

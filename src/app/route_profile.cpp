@@ -1,3 +1,4 @@
+#include "render_samples.hpp"
 #include "load_progress.hpp"
 #include "game.hpp"
 #include "verify_junction_lighting.hpp"
@@ -225,22 +226,22 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         verifyAdvanceSigns(city,world);
         const auto shot=[&](std::string name,V3 eye,V3 target,bool night=false,float lens=56.f) {
             const gfx::Camera cam{eye,rf::normalized(target-eye),lens,.10f,{},5500.f};
-            const BenchmarkPass pass{preset,night,night?BenchmarkSurface::Wet:BenchmarkSurface::Dry};
+            const ProfileScene pass{preset,night,night?ProfileSurface::Wet:ProfileSurface::Dry};
             actor.setWeather(pass.weather(122.));
             actor.carLights=night;
             scene_.warmCity(eye,150.f);
             scene_.cameraCut();
-            benchmarkEffects_.clear();
-            benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
+            effects_.clear();
+            effects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
             for (unsigned i=0;i<preloadLimit;++i) {
-                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,0.f,{},&cam,false,nullptr,std::nullopt,true);
+                scene_.race(actor,effects_,CameraView::Chase,1.f,0.f,{},&cam,false,nullptr,std::nullopt,true);
                 renderer_.preloadSceneResources();
                 const auto& s=renderer_.statistics();
                 if (i>=2 && !s.pendingVisibleTextures && !s.meshUploadBytes && !scene_.missingProfiledCityMeshes()) break;
                 if (i>=5 && !s.mipUploadBytes && !s.meshUploadBytes) break;
             }
             for (unsigned i=0;i<settleFrames;++i) {
-                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,1.f/60.f,{},&cam);
+                scene_.race(actor,effects_,CameraView::Chase,1.f,1.f/60.f,{},&cam);
                 renderer_.end();
                 platform_.present();
             }
@@ -516,12 +517,12 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         const gfx::Camera camera{eye,rf::normalized(target-eye),fov,.1f,{},6200.f};
         scene_.warmCity(position,145.f);
         positionPlayer(actor,route,metres,0.f);
-        actor.setWeather(BenchmarkPass{preset,true,BenchmarkSurface::Rain}.weather(122.));
+        actor.setWeather(ProfileScene{preset,true,ProfileSurface::Rain}.weather(122.));
         // Request the window, water and façade resources from this exact view
         // before any of the requested conditions is rendered.
         unsigned still=0u;
         for (unsigned i=0;i<preloadLimit;++i) {
-            scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,0.f,{},&camera,false,nullptr,std::nullopt,true);
+            scene_.race(actor,effects_,CameraView::Chase,1.f,0.f,{},&camera,false,nullptr,std::nullopt,true);
             renderer_.preloadSceneResources();
             const auto& uploads=renderer_.statistics();
             if (!uploads.pendingVisibleTextures && !uploads.meshUploadBytes && !scene_.missingProfiledCityMeshes()) break;
@@ -529,15 +530,15 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
             else if (++still==4u) break;
         }
         renderer_.waitForGpu();
-        constexpr std::array conditions{BenchmarkSurface::Dry,BenchmarkSurface::Dry,BenchmarkSurface::Wet,BenchmarkSurface::Rain};
+        constexpr std::array conditions{ProfileSurface::Dry,ProfileSurface::Dry,ProfileSurface::Wet,ProfileSurface::Rain};
         for (unsigned k=daylight?0u:1u;k<conditions.size();++k) {
-            const BenchmarkPass pass{preset,k!=0u,conditions[k]};
+            const ProfileScene pass{preset,k!=0u,conditions[k]};
             actor.carLights=pass.night;
             const auto condition=pass.fileStem();
             const auto image="downtown-"+std::to_string(sample+1u)+'-'+condition+".ppm";
             scene_.cameraCut();
-            benchmarkEffects_.clear();
-            benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
+            effects_.clear();
+            effects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
             const auto start=Clock::now();
             for (unsigned i=0;i<settleFrames;++i) {
                 constexpr float dt=1.f/60.f;
@@ -545,8 +546,8 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
                 actor.setWeather(weather);
                 positionPlayer(actor,route,metres,0.f);
                 actor.racers.front().vehicle.bodyWetness=weather.wetness*.68f;
-                benchmarkEffects_.update(actor,{},dt,{});
-                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,dt,{},&camera);
+                effects_.update(actor,{},dt,{});
+                scene_.race(actor,effects_,CameraView::Chase,1.f,dt,{},&camera);
                 renderer_.end();
                 platform_.present();
             }
@@ -591,7 +592,7 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         "waiting_building_tiles,corner_structures_retained,route_structures_retained,camera_heading_deg,image\n";
     scene_.warmCity(route.at(actions.front().station),145.f);
     scene_.cameraCut();
-    benchmarkEffects_.clear();
+    effects_.clear();
     ui_.setCompactDrivingHud(true);
     actor.carLights=true;
     constexpr float step=1.f/12.f;
@@ -599,12 +600,12 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         const auto [station,speed]=actions[std::size_t(std::max(i,0))];
         const float delta=i<0?1.f/60.f:step;
         const auto started=Clock::now();
-        const auto weather=BenchmarkPass{preset,true,BenchmarkSurface::Wet}.weather(122.+double(i)*step);
+        const auto weather=ProfileScene{preset,true,ProfileSurface::Wet}.weather(122.+double(i)*step);
         actor.setWeather(weather);
         positionPlayer(actor,route,station,speed);
         actor.racers.front().vehicle.bodyWetness=weather.wetness*.68f;
-        benchmarkEffects_.update(actor,{},delta,{});
-        const auto chase=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,delta);
+        effects_.update(actor,{},delta,{});
+        const auto chase=scene_.race(actor,effects_,CameraView::Chase,1.f,delta);
         ui_.driving(actor,layout_,scene_.vehicleArt(actor.racers.front().vehicle.model).fitment(),CameraView::Chase,false,false,1u,{}, {},nullptr,
             scene_.cityArt().mapBuildings,nullptr,delta);
         renderer_.end();
@@ -669,9 +670,9 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     // Keep the first six conditions in their original order with their
     // original warm-up history. Only adaptive Max adds the stress run.
     if (adaptive) routes.push_back(wetBeltwayRoute(city));
-    const std::array passes{BenchmarkPass{preset,false,BenchmarkSurface::Dry},
-        BenchmarkPass{preset,true,BenchmarkSurface::Dry},BenchmarkPass{preset,true,BenchmarkSurface::Wet},
-        BenchmarkPass{preset,false,BenchmarkSurface::Wet}};
+    const std::array passes{ProfileScene{preset,false,ProfileSurface::Dry},
+        ProfileScene{preset,true,ProfileSurface::Dry},ProfileScene{preset,true,ProfileSurface::Wet},
+        ProfileScene{preset,false,ProfileSurface::Wet}};
     LoadingProgress pump;
     if ((minimal || maximum) && platform_.window) pump=[this](std::string_view,float) {
         if (pollLoadEvents(platform_,true)) throw jsd::shell::StartupCancelled{};
@@ -813,7 +814,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
         const float speed=route.length()/(float(measuredFrames)*frameSeconds);
         details<<route.name<<" | "<<route.roads<<" | "<<route.length()<<" m | "<<speed*3.6f<<" km/h\n";
         scene_.warmCity(route.at(0.f),145.f,pump);
-        const auto all=std::span<const BenchmarkPass>(passes);
+        const auto all=std::span<const ProfileScene>(passes);
         for (const auto& conditions:route.name=="beltway"?all.last(1):all.first(3)) {
             if (minimal) {
                 options.renderer.renderScale=budget.reset(platform_.height);
@@ -836,8 +837,8 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
             scene_.prepareDrivingVehicles(actor,pump);
             actor.carLights=conditions.night;
             scene_.cameraCut();
-            benchmarkEffects_.clear();
-            benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
+            effects_.clear();
+            effects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
             // A short rendering tail lets timestamp queries from the last measured frames retire.
             for (unsigned i=0;i<warmupFrames+measuredFrames+6u;++i) {
                 if (pump) pump({},0.f);
@@ -855,9 +856,9 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
                 positionPlayer(actor,route,metres,moving?speed:0.f);
                 actor.racers.front().vehicle.bodyWetness=weather.wetness*.68f;
                 for (unsigned tick=0;tick<physicsSteps;++tick) actor.tick(stepSeconds,{});
-                benchmarkEffects_.update(actor,actor.takeImpacts(),frameSeconds,actor.takeRoadsideImpacts());
+                effects_.update(actor,actor.takeImpacts(),frameSeconds,actor.takeRoadsideImpacts());
                 const auto beforeScene=Clock::now();
-                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,frameSeconds);
+                scene_.race(actor,effects_,CameraView::Chase,1.f,frameSeconds);
                 const auto beforeRender=Clock::now();
                 renderer_.end();
                 const auto beforeStream=Clock::now();

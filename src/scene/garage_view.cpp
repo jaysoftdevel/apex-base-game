@@ -1,5 +1,5 @@
 #include "scene.hpp"
-#include "app/startup_film.hpp"
+#include "loading_cinema.hpp"
 #include "vehicle_contacts.hpp"
 #include "draw_helpers.hpp"
 #include "view_bounds.hpp"
@@ -97,6 +97,11 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
     lens.shutterSeconds=std::max(1.f/8000.f,effective.motionBlurStrength/60.f);
     const float closeFocus=std::max(camera.nearPlane*2.f,lens.focalLengthMetres+.01f);
     if (effective.autoFocus) {
+        if (shot!=Shot::Garage && shot!=Shot::Orbit) {
+            // Reserve the near field for the car, traffic and signs. Only
+            // an automatic driving lens gets the distant atmospheric floor.
+            lens.distanceBlurPixels=std::array{0.f,1.55f,1.9f,2.25f,2.65f}[unsigned(effective.depthOfField)];
+        }
         const float target=std::max(closeFocus,subjectDistance>.20f?subjectDistance:subject);
         if (focusDistance_<=0.f) focusDistance_=target;
         const float currentPower=1.f/std::max(closeFocus,focusDistance_),targetPower=1.f/target;
@@ -127,7 +132,7 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
         garagePreviewRoom_=&room;
         garagePreviewDetail_=detail;
     }
-    drawWorld(room,camera,ViewBounds(camera,aspect_),environment.atmosphere.time,pivot,nullptr,cinema?.13f:1.f);
+    drawWorld(room,camera,ViewBounds(camera,aspect_),environment.atmosphere.time,pivot,nullptr,cinema?.64f:1.f);
     if (!sceneSprites_.empty()) renderer_.particles(sceneSprites_);
     if (cinema) {
         const auto& spec=carSpec(model);
@@ -150,13 +155,23 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
         // Lighting is anchored to the room so reflections move with the lens.
         for (const float side:{-1.f,1.f}) {
             gfx::Light softbox{{side*2.9f,side<0.f?2.45f:1.55f,-.35f},5.7f,
-                side<0.f?Color{.55f,.81f,1.f,1.f}:Color{1.f,.69f,.42f,1.f},2.1f};
+                side<0.f?Color{.55f,.81f,1.f,1.f}:Color{1.f,.69f,.42f,1.f},3.4f};
             softbox.sourceRadiusMetres=.26f;
             softbox.sourceSpan={0,0,1.8f};
             softbox.sourceCrossSpan={0,.18f,0};
             softbox.stableDirectLighting=true;
             renderer_.light(softbox);
         }
+        // Broad overhead key and a smaller kicker on the far bumper.
+        gfx::Light key{{-1.42f,4.14f,-.21f},6.6f,{.88f,.95f,1.f,1.f},3.05f};
+        key.sourceSpan={1.8f,0,0};
+        key.sourceCrossSpan={0,0,.62f};
+        key.stableDirectLighting=true;
+        renderer_.light(key);
+        gfx::Light rim{{.52f,1.9f,camera.position.z>0.f?-3.52f:3.52f},5.f,{1.f,.76f,.48f,1.f},3.45f};
+        rim.sourceSpan={1.24f,0,0};
+        rim.stableDirectLighting=true;
+        renderer_.light(rim);
     }
     art.park(distance,look,rideOffset,detail,&vehicleStructures);
 }
@@ -256,29 +271,54 @@ void Scene::preparePreviewRoom(WorkshopRoom role) {
 }
 
 void Scene::loadingShot(const LoadingCar& car,float seconds) {
-    const auto slide=LoadingSlide::at(seconds);
-    const auto key=std::pair{car.model,unsigned(car.style.paint)};
-    if (loadingModel_!=key || loadingPaint_.r!=car.paint.r || loadingPaint_.g!=car.paint.g || loadingPaint_.b!=car.paint.b) {
-        for (auto& texture:loadingImages_) {
-            if (texture.value) renderer_.destroyTexture(texture);
-            texture={};
-        }
-        loadingModel_=key;
-        loadingPaint_=car.paint;
-    }
-    const auto photo=[&](unsigned index) {
-        auto& handle=loadingImages_[index];
-        if (!handle.value) {
-            const auto still=app::loadingStill(car,index);
-            handle=renderer_.createTexture(still.width,still.height,still.rgba,false);
-        }
-        return handle;
+    // All shots use the active viewport, the selected vehicle mesh and the
+    // normal HDR scene path. The bay meshes and GPU materials stay resident.
+    struct Path { V3 from,to; float wide,tight; bool gallery; };
+    static constexpr std::array paths{
+        Path{{-5.62f,1.58f,5.73f},{-6.25f,1.15f,3.64f},34.2f,26.8f,true},
+        Path{{-5.12f,2.38f,-6.12f},{-4.01f,1.24f,-5.7f},33.4f,25.8f,false},
+        Path{{7.32f,1.03f,1.84f},{5.84f,1.57f,3.35f},33.2f,28.2f,true}
     };
-    const auto current=photo(slide.first);
-    const auto next=slide.mix>0.f?photo(slide.next):gfx::TextureId{};
-    renderer_.beginUi({.01f,.018f,.024f,1.f});
-    renderer_.image(current,0,0,1280,720);
-    if (next.value) renderer_.image(next,0,0,1280,720,{1,1,1,slide.mix});
+    const auto shot=LoadingShot::at(seconds);
+    const auto& path=paths[shot.index];
+    const bool cut=lastLoadingShot_!=shot.index || seconds<lastLoadingTime_;
+    const float dt=cut?1.f/30.f:std::clamp(seconds-lastLoadingTime_,.001f,.1f);
+    if (cut) {
+        renderer_.resetHistory(false);
+        focusDistance_=0.f;
+    }
+    lastLoadingShot_=shot.index;
+    lastLoadingTime_=seconds;
+    const auto& spec=carSpec(car.model);
+    V3 pivot{0,spec.height*.475f+car.setup.rideOffset,0};
+    V3 eye=rf::mix(path.from,path.to,shot.phase);
+    float reach=1.f;
+    WorldArt* room=&garage_;
+    if (path.gallery) {
+        if (!showcase_) showcase_=std::make_unique<WorldArt>(buildShowcase(renderer_));
+        room=showcase_.get();
+    } else {
+        reach=keepWorkshopCameraClear(eye,pivot,workshopCameraBounds(WorkshopRoom::Performance),
+                                      WorkshopRoom::Performance,nullptr);
+    }
+    // Fit the widest silhouette into narrow viewports without stretching it.
+    const float scale=std::max({.91f,spec.length/4.64f,spec.width/2.05f,spec.height/1.76f});
+    const float fit=std::max(1.f,(16.f/9.f)/std::max(aspect_,.4f))*scale/std::max(reach,.35f);
+    const float focal=rf::mix(path.wide,path.tight,shot.phase);
+    const float fov=std::min(108.f,std::atan(std::tan(focal*rf::pi/360.f)*fit)*360.f/rf::pi);
+    gfx::Camera camera{eye,rf::normalized(pivot-eye),fov,.055f,std::nullopt};
+    applyLens(camera,Shot::Garage,dt,rf::distance(eye,pivot));
+    auto env=room->environment;
+    env.atmosphere.time=seconds;
+    // Keep detail on metallic panels and near-white wheels under the strip lights.
+    env.exposureBiasEV-=path.gallery?.62f:.78f;
+    env.bloomScale=path.gallery?.68f:.57f;
+    env.deltaSeconds=dt;
+    env.motionBlurScale=0.f;
+    VehicleLook look{car.paint,car.style,&car.damage,.83f,.32f,car.wetness,car.dirt};
+    look.stableShadow=true;
+    look.spoilerDeployment=car.spoiler;
+    drawGarageVehicle(*room,camera,env,pivot,car.model,look,car.setup.rideOffset,true);
 }
 
 void Scene::previewGarage(const gfx::Camera& shot,V3 target,float time,float dt,CarClass model,

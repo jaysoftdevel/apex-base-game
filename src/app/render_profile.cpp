@@ -1,3 +1,4 @@
+#include "render_samples.hpp"
 #include "game.hpp"
 #include "geometry.hpp"
 
@@ -23,7 +24,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
         " output / fixed sampling / VSync off / 24 warm-up and 24 measured frames per scene");
     const bool software=platform_.graphicsDriver().isSoftware();
     if (software) write("Minimal graphics on the software renderer");
-    BenchmarkSamples::profileCsvHeader(frames);
+    RenderSamples::profileCsvHeader(frames);
 
     struct Shot {
         const char* name;
@@ -58,8 +59,8 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
         renderer_.setSettings(options.renderer);
         renderer_.resetHistory();
         scene_.cameraCut();
-        benchmarkEffects_.clear();
-        benchmarkEffects_.configure(options.particles,options.decals,software);
+        effects_.clear();
+        effects_.configure(options.particles,options.decals,software);
 
         const auto* road=shot.from==shot.to?nullptr:&cityLayout().streetBetween(shot.from,shot.to);
         if (road) {
@@ -89,11 +90,11 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
                 auto weather=shot.weather;
                 weather.seconds+=time;
                 actor.setWeather(weather);
-                benchmarkEffects_.update(actor,{},dt);
+                effects_.update(actor,{},dt);
                 const auto eye=base+right*shot.cameraOffset.x+up*shot.cameraOffset.y+forward*shot.cameraOffset.z;
                 const auto aim=base+forward*(shot.rayGeometry?13.f:10.f)+up*.52f;
                 const gfx::Camera camera{eye,rf::normalized(aim-eye),50.f,.06f,std::nullopt};
-                scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,dt,{},&camera);
+                scene_.race(actor,effects_,CameraView::Chase,1.f,dt,{},&camera);
             }
             renderer_.end();
         };
@@ -101,7 +102,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
             draw(0.f,float(i)*dt);
             renderer_.waitForGpu();
         }
-        BenchmarkSamples values;
+        RenderSamples values;
         for (unsigned i=0;i<samples;++i) {
             const auto start=Clock::now();
             draw(float(i)/float(samples-1),float(samples+i)*dt);
@@ -115,7 +116,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
             platform_.present();
             const double wall=std::chrono::duration<double>(renderTime+(Clock::now()-beforePresent)).count();
             values.add(wall,renderer_.statistics());
-            BenchmarkSamples::profileCsvFrame(frames,shot.name,i,wall,renderer_.statistics());
+            RenderSamples::profileCsvFrame(frames,shot.name,i,wall,renderer_.statistics());
         }
         if (shot.rayGeometry && renderer_.settings().effective.worldRayReflections &&
             !renderer_.statistics().worldReflectionTracing)

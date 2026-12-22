@@ -2,6 +2,7 @@
 #include "drive_passing.hpp"
 #include "drive_clearance.hpp"
 #include "race.hpp"
+#include "vehicle_clearance.hpp"
 
 namespace relay::app::drive {
 
@@ -31,6 +32,58 @@ class Driver {
     unsigned meeting_{};
     bool backing_{};
     float furthest_{};
+    unsigned haltedTicks_{};
+    // Count physics ticks, not submitted frames. A legitimate reverse or
+    // an overtake in motion starts a new interval. Never use wall time.
+    void recoverIfBlocked(Race& race,std::span<const TrafficCar> vehicles) {
+        constexpr unsigned limit=5u*240u;
+        if (done() || std::abs(speed_)>.25f || (target_>.5f && room_>1.55f && !emergency_)) {
+            haltedTicks_=0;
+            return;
+        }
+        if (++haltedTicks_<=limit || (haltedTicks_-limit-1u)%60u) return;
+        auto& car=race.racers.front().vehicle;
+        RecoveryProbe probe(race.world(),car);
+        // Keep the original route and weather schedule. Probe the first
+        // clear gap after the queue, including rear and crossing traffic.
+        const float base=std::max(furthest_,distance_);
+        const float end=std::min(base+96.f,route_.ends.back()-.25f);
+        for (float s=std::min(base+9.f,end);s<=end && s>base+.01f;s+=2.f) {
+            const auto p=route_.at(s);
+            const auto ahead=route_.at(std::min(s+6.f,route_.ends.back()));
+            if (rf::dot(p.heading,ahead.heading)<.87f) continue;
+            const auto side=left(p.heading);
+            const auto tooClose=[&](const TrafficCar& npc) {
+                const auto& v=npc.vehicle;
+                const auto box=drive_clearance::envelope(v,rf::transformVector(v.pose(1.f),{0,0,1}));
+                const auto delta=box.center-p.position+p.heading*car.spec().massCenter();
+                const auto overlaps=[&](V3 axis,float span) {
+                    const float start=rf::dot(delta,axis),finish=start+rf::dot(box.velocity,axis)*2.1f;
+                    return std::min(start,finish)<span && std::max(start,finish)>-span;
+                };
+                return overlaps({0,1,0},2.6f) &&
+                    overlaps(side,.5f*car.spec().width+box.radius(side)+.60f) &&
+                    overlaps(p.heading,.5f*car.spec().length+box.radius(p.heading)+5.f);
+            };
+            if (std::ranges::any_of(vehicles,tooClose) ||
+                !probe.clear(p.position,p.heading,true)) continue;
+            ++resets;
+            recoveryMetres+=s-distance_;
+            progress_=distance_=furthest_=s;
+            speed_=accel_=lateral_=offset_=desiredOffset_=target_=lastSteer_=wait_=0.f;
+            passing_=meeting_=haltedTicks_=substep_=0u;
+            active_={};
+            room_=500.f;
+            returnBy_=slipYaw_=slipGoal_=yawRate_=entryBrake_=rearm_=0.f;
+            passed_=backing_=blockedPass_=emergency_=sliding_=driftCounted_=false;
+            input={};
+            car.place(race.world(),p.position,p.heading);
+            align(race,p);
+            car.settleWheelContacts(race.terrain());
+            return;
+        }
+        // The entire stretch is occupied. Remain stopped and retry at 4 Hz.
+    }
     // Check an escape in our own lane before making room to steer. A
     // stopped queue or a fast rear approach must prevent reversing.
     bool reverseClear(const Race& race,const Pose& path) const {
@@ -104,7 +157,10 @@ class Driver {
         for (const auto& n:traffic_) {
             if (n.s<=0.f || n.s-n.length>=gap.metres) continue;
             const float horizon=std::clamp((n.s-n.length)/std::max(3.f,speed_-n.v),0.f,1.8f);
-            const float projected=n.x+n.drift*horizon;
+            // Include time alongside the vehicle. A car can clear our nose
+            // and still clip the rear quarter before the pass finishes.
+            const float alongside=std::clamp((n.s+n.length)/std::max(3.f,speed_-n.v),0.f,1.8f);
+            const float projected=n.x+n.drift*(n.aligned?alongside:horizon);
             if (x<std::min(n.x,projected)-n.width || x>std::max(n.x,projected)+n.width) continue;
             gap={n.s-n.length,n.v,n.length,n.id,n.aligned};
         }
@@ -199,6 +255,18 @@ class Driver {
                 const auto box=drive_clearance::envelope(npc,nose);
                 brakeEarly=drive_clearance::closing(swept,box,.8f+.38f*wet);
             }
+            // Anticipate a signalled cut-in before a ramp starts bending.
+            // Yield while the merge is ahead, without holding up a pass on
+            // a vehicle indicating away from the driving line.
+            const float separation=lat-offset_;
+            if (lon>0.f && lon<110.f && std::abs(separation)<4.9f &&
+                separation*traffic.turnSignal>1.8f && rf::dot(nose,axis)>.91f && speed_>rate+2.f) {
+                const float closing=speed_-rate;
+                if (lon<9.f+closing*(.65f+.25f*wet)+closing*closing/13.f) {
+                    brakeEarly=true;
+                    target_=std::min(target_,std::max(0.f,rate+std::max(0.f,lon-11.f)*.20f));
+                }
+            }
             const float parallel=std::abs(rf::dot(nose,axis)),cross=std::abs(rf::dot(nose,across));
             const float length=.5f*(car.spec().length+npc.spec().length*parallel+npc.spec().width*cross)+.55f;
             const float width=.5f*(car.spec().width+npc.spec().width*parallel+npc.spec().length*cross)+.37f;
@@ -217,7 +285,6 @@ class Driver {
         const bool approach=home.metres<std::max(38.f,speed_*3.45f) &&
             home.metres>std::max(blocked?4.25f:6.f,closing*1.24f);
         const auto lanes=passRoad(path);
-        if (wait_>95.f) throw std::runtime_error("Benchmark blocked by traffic at "+std::to_string(distance_)+" m");
         if (!passing_ && !meeting_ && wait_>.65f && home.id && !home.aligned &&
             home.metres>-.6f && home.metres<6.5f && std::abs(offset_)<.08f) {
             for (const auto& n:traffic_) {
@@ -392,6 +459,8 @@ class Driver {
         car.bodyWetness=.95f;
     }
 public:
+    unsigned resets{};
+    float recoveryMetres{};
     unsigned drifts{},overtakes{},passAttempts{},blockedOvertakes{},blockedPassAttempts{},contacts{},brakingTicks{};
     unsigned multiLaneOvertakes{},opposingOvertakes{},turnLaneOvertakes{};
     Control input{};
@@ -416,6 +485,7 @@ public:
     }
     void tick(Race& race) { tick(race,race.traffic()); }
     void tick(Race& race,std::span<const TrafficCar> vehicles) {
+        recoverIfBlocked(race,vehicles);
         if (substep_++%8==0) {
             choose(race,vehicles);
             align(race,pose());

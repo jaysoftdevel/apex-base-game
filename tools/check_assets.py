@@ -271,9 +271,6 @@ def check_engine_bank(directory):
 def check_vehicles(assets):
     require_files(assets, ("audio/engines/gritline-16/profile.txt",))
     check_vehicle_fleet(assets / "vehicles")
-    require_files(assets, tuple(f"loading/{model}-{angle}-{light}.jpg"
-                                for model in ("daybreak-20", "gritline-16", *IMPORTED_VEHICLES)
-                                for angle in range(3) for light in range(2)))
     for model in IMPORTED_VEHICLES:
         check_engine_bank(assets/"audio"/"engines"/model)
 

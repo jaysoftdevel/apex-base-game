@@ -280,7 +280,7 @@ void Game::updateMusic(const Input& input) {
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
         (!race_ && (screen_==Screen::Settings || screen_==Screen::Graphics ||
                     screen_==Screen::Audio || screen_==Screen::Controls));
-    const auto program=benchmarkSuite_ || benchmark_?MusicProgram::Off:
+    const auto program=
         (screen_==Screen::Race || workshopRadio()) && menu_.radioOn && menu_.radioAvailable && radioAvailable?
             MusicProgram::Radio:
         frontEnd?MusicProgram::Menu:MusicProgram::Off;
@@ -290,7 +290,6 @@ void Game::updateMusic(const Input& input) {
 bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
     checkCareerAutosave();
     if (input.quit || quit_) {
-        if (benchmarkSuite_) finishBenchmarkSuite("Cancelled",false);
         saveSession(false);
         if (menu_.careerMode) { recordCareerCar(); saveCareer(); }
         savePrefs();
@@ -305,7 +304,7 @@ bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
     if (measure) measurement.emplace(timing);
     const float dt=frameDelta(seconds);
     const bool focusPause=input.lostFocus && screen_==Screen::Race;
-    const bool back=input.ui.back || focusPause || (input.lostFocus && screen_==Screen::GraphicsTest);
+    const bool back=input.ui.back || focusPause;
     // Resolve against the icons the driver actually saw, before the next
     // physics tick moves the map. Opening the card never teleports on click.
     const auto clickedPin=!back && !input.map && drivingView() && race_ && input.ui.click?
@@ -341,34 +340,28 @@ bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
     platform_.dimensions();
     if (platform_.width>0 && platform_.height>0) {
         const bool screenshot=input.screenshot && !input.lostFocus;
-        if (benchmarkSuite_) renderBenchmarkPass(screenshot);
-        else if (screen_==Screen::GraphicsTest) renderBenchmark(nullptr,screenshot);
-        else {
-            if (menu_.showFps) frameRate_.sample(seconds);
-            const bool canStream=drivingView();
-            const float speed=measure && canStream?race_->racers.front().vehicle.speed:0.f;
-            const auto renderBegan=measure?Clock::now():Clock::time_point{};
-            if (back || toggleMap || beforeTick!=screen_) {
-                Input transition;
-                transition.screenshot=screenshot;
-                render(dt,transition,true,measure?&timing:nullptr,canStream);
-            } else render(dt,input,true,measure?&timing:nullptr,canStream,frames);
-            preloadMenuCity();
-            if (canStream && drivingView()) {
-                if (measure) {
-                    const auto end=Clock::now();
-                    measurement->finish();
-                    timing.frameMs=Milliseconds(end-began).count();
-                    timing.simulationMs=Milliseconds(renderBegan-began).count();
-                    timing.renderMs=std::max(0.,Milliseconds(end-renderBegan).count()-timing.cityMs);
-                    performanceTrace_->record(timing,renderer_.statistics(),speed,menu_.vsync);
-                }
-                updateDrivingScale(seconds*1000.);
+        if (menu_.showFps) frameRate_.sample(seconds);
+        const bool canStream=drivingView();
+        const float speed=measure && canStream?race_->racers.front().vehicle.speed:0.f;
+        const auto renderBegan=measure?Clock::now():Clock::time_point{};
+        if (back || toggleMap || beforeTick!=screen_) {
+            Input transition;
+            transition.screenshot=screenshot;
+            render(dt,transition,true,measure?&timing:nullptr,canStream);
+        } else render(dt,input,true,measure?&timing:nullptr,canStream,frames);
+        preloadMenuCity();
+        if (canStream && drivingView()) {
+            if (measure) {
+                const auto end=Clock::now();
+                measurement->finish();
+                timing.frameMs=Milliseconds(end-began).count();
+                timing.simulationMs=Milliseconds(renderBegan-began).count();
+                timing.renderMs=std::max(0.,Milliseconds(end-renderBegan).count()-timing.cityMs);
+                performanceTrace_->record(timing,renderer_.statistics(),speed,menu_.vsync);
             }
+            updateDrivingScale(seconds*1000.);
         }
     } else {
-        if (benchmarkSuite_) finishBenchmarkSuite("Display unavailable",false);
-        else if (screen_==Screen::GraphicsTest) endBenchmark(true);
         frameRate_.reset();
     }
     if (quit_) {

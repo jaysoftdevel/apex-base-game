@@ -248,7 +248,6 @@ def stage(game, sdl, engine, packs, out, platform="", runtimes=()):
         else:
             shutil.copytree(GAME / "desktop/icons", root / "desktop/icons")
             shutil.copy2(GAME / "desktop/install-desktop.sh", root / "desktop/install-desktop.sh")
-        shutil.copy2(GAME / "tools/compare_benchmarks.py", root / "compare_benchmarks.py")
         shutil.copy2(GAME / "tools/compare_route_profiles.py", root / "compare_route_profiles.py")
         # Music is distributed as a separate collection of freely licensed recordings.
         shutil.copytree(GAME_ASSETS / "audio/music", root / "music")
@@ -334,7 +333,6 @@ def stage(game, sdl, engine, packs, out, platform="", runtimes=()):
             "Press T to toggle the radio while driving and + to skip a track.\n"
             "Music credits and licenses are in the music folder.\n"
             "Select an Open World event on the map, then use Fast Travel, F, or controller X.\n"
-            "Run compare_benchmarks.py with Python 3.10+ to compare saved benchmark runs.\n"
             "Run compare_route_profiles.py with two route-profile directories to compare motorway and city captures.\n"
             "Press Enter at the race results to continue.\n" + requirements,
             encoding="utf-8",

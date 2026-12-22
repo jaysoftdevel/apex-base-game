@@ -38,6 +38,7 @@ struct Sample {
     Control control{};
     Kind kind=Kind::Timed;
     unsigned physicsTicks{};
+    bool reset{};
     float delta{};
     Race::DriveTimes times;
     std::uint64_t id{};
@@ -79,6 +80,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     settings.gpuTargetHz=0;
     renderer_.setSettings(settings);
     scene_.setViewport(platform_.width,platform_.height);
+    if (loading) {
+        loading->select(scene_,ui_,renderer_,LoadingCar::selected(model,{},{}));
+        loading->update("Preparing benchmark",.94f,true);
+    }
     const auto progress=[&](std::string_view phase,float amount) {
         if (loading) loading->update(phase,.94f+.055f*amount);
     };
@@ -136,7 +141,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-7\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-8\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -170,13 +175,12 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     scene_.prepareDrivingVehicles(actor,progress);
     if (loading) {
         loading->update("Starting benchmark",1.f,true);
-        loading->finishStartup();
         if (loading->skipRequested()) throw jsd::shell::StartupCancelled{};
     }
     if (platform_.window) controls.emplace(platform_);
     scene_.cameraCut();
-    benchmarkEffects_.clear();
-    benchmarkEffects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
+    effects_.clear();
+    effects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
     audio_.beginRace(audioGain(menu_.audio.game));
     ui_.setCompactDrivingHud(menu_.compactDrivingHud);
     ui_.setUnits(menu_.units);
@@ -238,13 +242,22 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         roadside.clear();
         for (unsigned j=0;j<row.physicsTicks;++j) {
             const auto physicsStarted=Clock::now();
+            const auto before=pilot->resets;
             pilot->tick(actor);
+            if (before!=pilot->resets) {
+                row.reset=true;
+                const auto placed=pilot->pose();
+                nav.select(cityLayout(),placed.position,route.stops[placed.leg]);
+                selectedLeg=placed.leg;
+                row.rerouted=true;
+                std::cout<<"Traffic recovery at "<<placed.metres<<" m"<<std::endl;
+            }
             actor.tick(float(drivingStep),pilot->input,false,nav.path(),&row.times,pilot->reserveAhead());
             worldTime+=Clock::now()-physicsStarted;
             const auto hits=actor.takeRoadsideImpacts();
             audio_.updateVehicleAudio(float(drivingStep),actor,audioGain(menu_.audio.game),false,hits);
             roadside.insert(roadside.end(),hits.begin(),hits.end());
-            benchmarkEffects_.sampleTires(actor,&scene_.cityArt().pavingGrid);
+            effects_.sampleTires(actor,&scene_.cityArt().pavingGrid);
         }
         if (row.times.npcContactStarts)
             std::cerr<<"Player-traffic contact near "<<int(pose.metres)<<" m ("<<pose.sector<<")"<<std::endl;
@@ -270,12 +283,17 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         row.traffic=unsigned(actor.traffic().size());
     };
     const auto finishStep=[&] {
-        benchmarkEffects_.update(actor,actor.takeImpacts(),dt,roadside);
+        // Reset history on the render thread after the simulation has joined.
+        if (samples.back().reset) {
+            scene_.cameraCut();
+            effects_.clear();
+        }
+        effects_.update(actor,actor.takeImpacts(),dt,roadside);
     };
     const auto draw=[&] {
         OrbitInput view{};
         view.chaseYaw=route.stadiumYaw(samples.back().pose);
-        const auto camera=scene_.race(actor,benchmarkEffects_,CameraView::Chase,1.f,dt,view,nullptr,false,&nav);
+        const auto camera=scene_.race(actor,effects_,CameraView::Chase,1.f,dt,view,nullptr,false,&nav);
         const auto beforeHud=Clock::now();
         const auto& car=actor.racers.front().vehicle;
         audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,false,false,dt);
@@ -494,6 +512,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     csv.close();
     metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks
             <<"\ndistance_m="<<samples.back().pose.metres<<"\nroute_complete="<<pilot->done()
+            <<"\ntraffic_resets="<<pilot->resets<<"\nrecovery_metres="<<pilot->recoveryMetres
             <<"\nnpc_contact_starts="<<pilot->contacts<<"\nbraking_ticks="<<pilot->brakingTicks
             <<"\nscreenshot_requests="<<requested<<"\nscreenshots="<<saved<<"\ndrifts="<<pilot->drifts
             <<"\npass_attempts="<<pilot->passAttempts<<"\novertakes="<<pilot->overtakes

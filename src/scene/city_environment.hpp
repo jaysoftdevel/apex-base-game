@@ -48,9 +48,9 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     environment.sunIntensity=2.64f*solarVisibility*cloudTransmission*mistTransmission;
     environment.sunAngularRadius=rf::mix(.00465f,.064f,std::max({overcast,.74f*seaMist,.53f*rain}));
     environment.explicitSunDisc=true;
-    const float shadowReach=std::array{0.f,78.f,122.f,150.f,195.f}[unsigned(graphics.shadows)];
+    const float shadowReach=std::array{0.f,94.f,144.f,184.f,235.f}[unsigned(graphics.shadows)];
     const float clearShadowReach=shadowReach*(1.f+.30f*(1.f-smooth(.10f,.48f,altitude)));
-    environment.shadowDistance=clearShadowReach*(1.f-.23f*std::max(overcast,.77f*poorVisibility));
+    environment.shadowDistance=std::min(250.f,clearShadowReach*(1.f-.23f*std::max(overcast,.77f*poorVisibility)));
 
     // Diffuse sky light survives cloud cover. Wet ground absorbs more diffuse light
     // while the existing material pipeline handles the stronger grazing reflections.
@@ -160,7 +160,7 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
         moonlight*=gfx::cloudTransmission(environment,environment.moon.direction,eye);
     environment.stars.intensity*=1.f-.14f*moonlight;
 
-    environment.diffuseIrradiance.skyMaskEnabled=refinedLighting && graphics.shadows!=gfx::Quality::Off;
+    environment.diffuseIrradiance.skyMaskEnabled=graphics.shadows!=gfx::Quality::Off;
     if (refinedLighting) {
         // A brighter direct component over cooler skylight separates sunlit faces
         // from the shadows. Keep the diffuse cover when the sun is obscured.

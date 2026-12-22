@@ -51,7 +51,8 @@ inline void facadePalette() {
     static_assert(skylineTextureEdge(1480.f,2048,1.f,true)==128 &&
         skylineTextureEdge(650.f,2048,1.f,true)==256 && skylineTextureEdge(470.f,2048,1.f,true)==512 &&
         skylineTextureEdge(490.f,128,1.f,true)==128);
-    static_assert(interiorTextureEdge(170.f,512,1.f)==64 && interiorTextureEdge(75.f,512,1.f)==128 &&
+    static_assert(interiorTextureEdge(170.f,512,1.f)==64 && interiorTextureEdge(120.f,512,1.f)==128 &&
+        interiorTextureEdge(75.f,512,1.f)==256 &&
         interiorTextureEdge(28.f,512,1.f)==256 && interiorTextureEdge(10.f,64,1.f)==64);
     const std::array straight{ForecastSegment{{0,0,0},{0,0,1},0.f,660.f}};
     const rf::VisibilityBounds side{{364,15,62},{20,15,11}};

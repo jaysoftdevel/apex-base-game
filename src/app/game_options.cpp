@@ -26,7 +26,6 @@ void Game::toggleFullscreen() {
         return;
     }
     menu_.fullscreen=fullscreen(platform_);
-    menu_.benchmark.clear();
     frameRate_.reset();
     scene_.cameraCut();
 }
@@ -57,7 +56,6 @@ void Game::applyResolution() {
         return;
     }
     menu_.resolution=menu_.selectedResolution;
-    menu_.benchmark.clear();
     frameRate_.reset();
     scene_.cameraCut();
 }
@@ -75,7 +73,6 @@ void Game::actGraphics(Choice choice) {
         if (choice.row!=0) menu_.preset=GraphicsPreset::Performance;
         else menu_.preset=nextPreset(menu_.preset,choice.direction);
         menu_.graphics=graphics(menu_.preset,menu_.graphicsTier);
-        menu_.benchmark.clear();
         setGraphics();
         savePrefs();
         return;
@@ -92,7 +89,6 @@ void Game::actGraphics(Choice choice) {
 #endif
     default:
         if (!changeGraphics(field,menu_.graphics,choice.direction)) return;
-        menu_.benchmark.clear();
         setGraphics();
         break;
     }

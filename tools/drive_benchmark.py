@@ -66,7 +66,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7"}:
+    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7", "glassport-8"}:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -437,6 +437,9 @@ def summarize(folder, workbook=None):
     if "npc_contact_starts" in run:
         notes.append(f"Guided driving completed {run['overtakes']} of {run['pass_attempts']} attempted passes "
                      f"and recorded {run['npc_contact_starts']} player–traffic contact starts.")
+        if "traffic_resets" in run:
+            notes.append(f"Traffic recovery ran {run['traffic_resets']} times and advanced the car "
+                         f"{float(run['recovery_metres']):.1f} m along the route.")
         if "drifts" in run:
             noun = "drift" if run["drifts"] == "1" else "drifts"
             notes.append(f"The driver recorded {run['drifts']} controlled {noun} on clear, tight bends.")

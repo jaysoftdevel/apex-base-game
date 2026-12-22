@@ -8,6 +8,7 @@
 #include "scene.hpp"
 #include "race_records.hpp"
 #include "units.hpp"
+#include "hud/speed_display.hpp"
 #include "hud/map_district.hpp"
 #include "hud/vehicle_diagram.hpp"
 #include <algorithm>
@@ -15,7 +16,6 @@
 #include <map>
 
 namespace relay {
-struct BenchmarkReadout;
 struct DriveReadout {
     std::string_view preset,sector;
     float progress{};
@@ -23,7 +23,7 @@ struct DriveReadout {
     BenchmarkUsage usage;
 };
 enum class CareerCharacter : unsigned char;
-enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics, GraphicsTest,
+enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics,
     Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
     CareerRoster, CareerProgress,
 #ifndef NDEBUG
@@ -36,7 +36,7 @@ struct AudioLevels {
     bool operator==(const AudioLevels&) const=default;
 };
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
-    TitleLoad, TitleCareer, TitleBenchmark, TitleExit };
+    TitleLoad, TitleCareer, TitleExit };
 enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
@@ -73,7 +73,6 @@ struct MenuState {
     GraphicsOptions graphics=relay::graphics(preset);
     DisplaySize resolution{}, selectedResolution{};
     std::string status;
-    std::vector<std::string> benchmark;
     bool carModelSelection() const { return developmentGarage && !driveInGarage && !careerMode; }
 };
 struct UiInput {
@@ -153,8 +152,6 @@ public:
                   std::string_view status,const UiInput&,int& focus,const BodyStyle& look={});
     Choice safehouse(CarClass,const Tune&,bool career,bool active,bool disabled,unsigned index,unsigned count,
                      std::string_view status,const UiInput&,int& focus,const BodyStyle& look={});
-    void graphicsTest(std::string_view condition,float progress);
-    void benchmarkStats(const BenchmarkReadout&,unsigned targetSamples);
     void prepareCareerPortraits();
     Choice careerRoster(const UiInput&,int& focus);
     Choice career(const Career&,std::string_view status,const UiInput&,int& focus);
@@ -252,6 +249,7 @@ private:
     std::array<gfx::TextureId,2> careerPortraitAtlases_{};
     gfx::TextureId careerRosterPhoto_{};
     bool careerPortraitsPrepared_{};
+    SpeedDisplay speedDisplay_;
     UnitSystem units_=UnitSystem::Metric;
     bool compactDrivingHud_{};
     struct MinimapPin { V3 badge; Waypoint place; };

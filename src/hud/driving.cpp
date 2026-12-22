@@ -838,7 +838,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
     radial(needle,80.f,106.f,3.2f,needle>redLine?critical:lime);
     const auto revs=std::to_string(std::max(0L,std::lround(v.rpm)));
     dialLabel(revs+" RPM",469.f,12.f,ice,Mono);
-    const auto indicatedSpeed=std::to_string(std::clamp(int(std::lround(units::speed(v.speed,units_))),0,550));
+    const auto indicatedSpeed=std::to_string(speedDisplay_.sample(v.speed,units_));
     dialLabel(indicatedSpeed,478.f,57.f,white,Display);
     dialLabel(std::string_view(units::speedSuffix(units_)).substr(1),539.f,12.f,ice,Mono);
     const auto gear=gearLabel(v.gear);

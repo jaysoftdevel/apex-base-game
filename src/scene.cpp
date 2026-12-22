@@ -176,7 +176,6 @@ void Scene::releaseWorldArt(const WorldArt& world) {
         if (world.sunset.value) renderer_.destroyEnvironment(world.sunset);
 }
 Scene::~Scene() {
-    for (const auto texture:loadingImages_) if (texture.value) renderer_.destroyTexture(texture);
     if (tyreShade_.value) renderer_.destroyMesh(tyreShade_);
     if (markerMesh_.value) renderer_.destroyMesh(markerMesh_);
     renderer_.destroyMesh(trafficConeMesh_);
@@ -299,6 +298,7 @@ unsigned Scene::missingProfiledCityMeshes() const {
 }
 
 void Scene::cameraCut() {
+    lastLoadingShot_=~0u;
     orbit_={};
     garagePreviewModel_.reset();
     resetCameraTracking();

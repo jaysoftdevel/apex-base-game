@@ -1,3 +1,4 @@
+#include "render_samples.hpp"
 #include "city/port.hpp"
 #include "drive_route.hpp"
 #include <jsd/project.hpp>
@@ -570,6 +571,10 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             const auto lights=std::count_if(worldArt.lights.begin(),worldArt.lights.end(),[](const auto& lamp) {
                 return lamp.shadowId>=(1ull<<44) && lamp.shadowId<(1ull<<45) && lamp.intensity>0.f;
             });
+            std::cout<<"Stadium seats "<<worldArt.stadiumSeats<<", marked stalls "<<worldArt.stadiumParkingSpaces
+                     <<", parking gates "<<worldArt.stadiumParkingGates<<std::endl;
+            require(worldArt.stadiumSeats>=69500 && worldArt.stadiumSeats<=70500,"Stadium seat count outside target");
+            require(worldArt.stadiumParkingSpaces>=4000 && worldArt.stadiumParkingGates==10,"Incomplete parking");
             require(lights>=60,"Incomplete stadium lighting");
             std::cout<<"Stadium light banks and fixture groups: "<<lights<<std::endl;
         }
@@ -641,7 +646,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             renderer_.validateFrame();
             renderer_.screenshot(out/"m40.ppm");
             std::cout<<"Captured M40 stadium approach at "<<route.hourAt(at.metres)<<" h"<<std::endl;
-            shoot({-1986,41.1f,1722},{-2012,56,1827},58.f,21.5f,"stadium.ppm");
+            shoot({-1986,42.4f,1699},{-2021,59,1770},58.f,21.5f,"stadium.ppm");
             shoot({-1746,38,4231},{-1772,42,4196},52.f,21.f,"pit-lane.ppm");
             shoot(airport::toWorld({1731,28,2618}),airport::toWorld({1697,30,2649}),47.f,16.3f,"airport.ppm");
             shoot({3848,34,-3550},{3920,36,-3410},49.f,16.8f,"southhaven.ppm");
@@ -659,8 +664,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             return;
         }
         if (focus==CityCheck::Stadium) {
+            shoot({-2019,83,1951},{-2021,54,1848},69.f,15.f,"stadium-stands.ppm");
             shoot({-1850,162,1650},{-2012,61,1892},48.f,20.8f,"stadium.ppm");
-            shoot({-1986,41.1f,1722},{-2012,56,1827},58.f,21.5f,"stadium-south.ppm");
+            shoot({-1986,42.4f,1699},{-2021,59,1770},58.f,21.5f,"stadium-south.ppm");
             shoot({-1771,336,1495},{-1964,41,1801},53.f,15.f,"stadium-access.ppm");
             return;
         }
@@ -1519,8 +1525,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
                     paintFilm=std::max(paintFilm,draw.material.wetness);
             }
         } submitted;
-        const auto exposed=[&](BenchmarkSurface surface) {
-            auto condition=BenchmarkPass{GraphicsPreset::High,true,surface}.weather(122.);
+        const auto exposed=[&](ProfileSurface surface) {
+            auto condition=ProfileScene{GraphicsPreset::High,true,surface}.weather(122.);
             condition.fog=.036f;
             race_->setWeather(condition);
             car.bodyWetness=.72f*condition.wetness;
@@ -1534,8 +1540,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             return std::pair{renderer_.captureRgba(),submitted};
         };
         renderer_.observe(&submitted);
-        const auto [dry,dryOptics]=exposed(BenchmarkSurface::Dry);
-        const auto [wet,wetOptics]=exposed(BenchmarkSurface::Wet);
+        const auto [dry,dryOptics]=exposed(ProfileSurface::Dry);
+        const auto [wet,wetOptics]=exposed(ProfileSurface::Wet);
         renderer_.observe(nullptr);
         require(dryOptics.lowBeams==2 && wetOptics.lowBeams==2,"The two player low beams did not retain their night range");
         require(wetOptics.roadFilm>dryOptics.roadFilm+.1f && wetOptics.paintFilm>dryOptics.paintFilm+.1f,

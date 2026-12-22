@@ -1,6 +1,7 @@
 #pragma once
 
 #include <frontier/culling.hpp>
+#include <frontier/detail/sun_shadow_grid.hpp>
 #include <frontier/renderer.hpp>
 
 #include <algorithm>
@@ -13,7 +14,7 @@ class CityShadowView {
 public:
     CityShadowView(const rf::gfx::Camera& camera,float aspect,rf::V3 sun,
                    float distance,float lead,float ground)
-        : floor_(ground-24.f),travelLimit_(std::max(80.f,1.15f*distance)),
+        : floor_(ground-std::max(24.f,.22f*distance)),travelLimit_(rf::gfx::detail::sunCasterReach(distance)),
           inverseAltitude_(1.f/std::max(.02f,sun.y)) {
         const float reach=distance*1.14f+lead;
         const float far=camera.farPlane>0.f?std::min(camera.farPlane,reach):reach;

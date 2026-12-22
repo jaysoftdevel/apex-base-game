@@ -105,6 +105,8 @@ def values(run, total, sections, stages, clock, trace):
     if "drifts" in run:
         cells["C51"] = (f"Passes across two lanes {run.get('multilane_overtakes', 0)}   Opposing {run.get('opposing_overtakes', 0)}   "
                         f"Turn or exit {run.get('turn_lane_overtakes', 0)}   Drifts {run['drifts']}   F12 captures {run.get('screenshots', 0)}")
+    if "traffic_resets" in run:
+        cells["C51"] += f"   Resets {run['traffic_resets']} ({float(run['recovery_metres']):.0f} m)"
     cells["C52"] = trace
     return cells
 

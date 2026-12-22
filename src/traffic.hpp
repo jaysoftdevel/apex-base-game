@@ -31,12 +31,12 @@ private:
     unsigned lane{},next{};
     unsigned hornSequence{};
     float station{},wait{},targetSpeed{},hornCooldown{},recovering{},laneError{};
-    float stuckSeconds{},progressMark{},laneChangeSeconds{};
+    float stuckSeconds{},progressMark{},laneChangeSeconds{},queueSeconds{},changeCooldown{};
     float playerWait{},playerHornTime{};
     float indicatorPhase{};
     int laneChangeSignal{};
     bool enterNext{},sawCrossing{},hornPending{},impactHorn{};
-    bool blockedByPlayer{},junctionGrant{},obstruction{},signalStop{};
+    bool blockedByPlayer{},junctionGrant{},obstruction{},signalStop{},queued{},redQueue{};
 };
 
 struct TrafficHorn {
@@ -47,7 +47,7 @@ struct TrafficHorn {
 
 class AmbientTraffic {
 public:
-    static constexpr unsigned maxCars=48;
+    static constexpr unsigned maxCars=56;
     static unsigned targetPopulation(bool motorway,float urbanDensity,float hours);
     static constexpr std::array spawnModels{careerStarterCar,CarClass::GritlineCompact,CarClass::GritlineSedan,
         CarClass::GritlineWagon,CarClass::GritlineRoadster,CarClass::GritlineVan,CarClass::GritlinePickup,
@@ -73,7 +73,7 @@ public:
     TrafficCar* find(jsd::Body);
     std::vector<TrafficHorn> takeHorns();
 private:
-    void plan(jsd::PhysicsWorld&,const Vehicle& player,const WeatherFrame&);
+    void plan(jsd::PhysicsWorld&,const Vehicle& player,const WeatherFrame&,std::span<const V3> reservedLane);
     bool passObstruction(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player,const WeatherFrame&);
     bool recoverLane(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player);
     std::vector<TrafficCar> cars_;

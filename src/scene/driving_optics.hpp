@@ -15,7 +15,7 @@ inline float shutterTravel(float metresPerSecond,float strength,float inspection
 // Keep the low-speed exposure unchanged. The high-speed shutter grows
 // progressively, using the existing motion vectors and protected subject.
 inline float drivingShutterGain(float travel,float radial) {
-    return (1.f+1.40f*travel)*(1.f-.22f*radial);
+    return (1.f+2.35f*travel)*(1.f-.22f*radial);
 }
 
 inline float boostShutter(float strength,float boost,float zoom,float onset) {
