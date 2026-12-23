@@ -116,6 +116,7 @@ RaceRecords RaceRecords::load(const std::filesystem::path& path) {
         if (!validKey(key) || result.boards_.contains(key)) throw std::runtime_error("Invalid or duplicate race event");
         auto& board=result.boards_[key];
         board.bestLap=lap;
+        bool retiredBestLap=false;
         unsigned previousTime{};
         for (unsigned row=0;row<runs;++row) {
             TimeRecord time;
@@ -126,8 +127,13 @@ RaceRecords RaceRecords::load(const std::filesystem::path& path) {
             if (!validTime(time,std::max(carCount,conceptFleetEnd)) || time.lap<lap || time.time<previousTime)
                 throw std::runtime_error("Invalid race time");
             previousTime=time.time;
-            if (!retiredConcept(car)) board.runs.push_back(time);
+            if (retiredConcept(car)) retiredBestLap|=time.lap==lap;
+            else board.runs.push_back(time);
         }
+        // A faster, unranked lap has no car ID. Preserve it unless the retirement
+        // actually removes the recorded lap, then use the fastest surviving entry.
+        if (retiredBestLap && !board.runs.empty())
+            board.bestLap=std::ranges::min_element(board.runs,{},&TimeRecord::lap)->lap;
     }
     std::erase_if(result.boards_,[](const auto& entry) { return entry.second.runs.empty(); });
     if ((in>>std::ws).peek()!=std::char_traits<char>::eof())

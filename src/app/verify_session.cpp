@@ -143,7 +143,10 @@ void Game::verifySession() {
     };
     {
         const auto folder=persistence_/"screenshots";
+        const auto oldFormat=menu_.screenshotFormat;
+        menu_.screenshotFormat=ScreenshotFormat::Png; // Pixel-exact comparison with the title screen.
         LoadingScreen loading(platform_,persistence_);
+        loading.screenshots().setFormat(menu_.screenshotFormat);
         loadingScreen_=&loading;
         const auto inspect=[&](const char* label) {
             require(loading.screenshots().finish(),"F12 background write failed");
@@ -196,6 +199,7 @@ void Game::verifySession() {
         require(!loading.screenshots().finish() && std::filesystem::is_empty(folder),
                 "A cancelled F12 request leaked into a later load");
         loadingScreen_=nullptr;
+        menu_.screenshotFormat=oldFormat;
         std::cout<<"F12 title, loading, repeat suppression and simultaneous cancellation verified\n";
     }
     loadKey(vl::sdl::key::r);
@@ -619,7 +623,7 @@ void Game::verifySession() {
     require(rf::distance(driver.position,seatedEye)<.14f &&
         rf::dot(driver.direction,rf::transformVector(car.pose(1.f),{0,0,1}))>.94f,
         "The Daybreak 20 cockpit camera missed the driver's seat");
-    for (const auto model:{CarClass::FoundryGt,CarClass::ArgentX10,CarClass::QuarryRs,CarClass::GritlineLorry}) {
+    for (const auto model:{CarClass::SolsticeR,CarClass::ArgentX10,CarClass::QuarryRs,CarClass::GritlineLorry}) {
         const auto& cabin=scene_.vehicleArt(model).driverFit();
         require(bool(cabin.rim),"A cockpit is missing its steering rim");
         const auto crown=rf::normalized(rf::transformVector(cabin.rim->chassis,{0,1,0}));

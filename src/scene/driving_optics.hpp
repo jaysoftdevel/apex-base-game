@@ -4,6 +4,8 @@
 
 namespace relay::scene_detail {
 
+inline constexpr float gameDefocusScale=.70f;
+
 // The vector shutter follows the motion blur setting. Lens magnification
 // remains available to drivers who switch blur off.
 inline float shutterTravel(float metresPerSecond,float strength,float inspection,bool driving) {
@@ -15,7 +17,10 @@ inline float shutterTravel(float metresPerSecond,float strength,float inspection
 // Keep the low-speed exposure unchanged. The high-speed shutter grows
 // progressively, using the existing motion vectors and protected subject.
 inline float drivingShutterGain(float travel,float radial) {
-    return (1.f+2.35f*travel)*(1.f-.22f*radial);
+    // Build motion at normal motorway speeds without blowing out the
+    // exposure at maximum speed. NOS adds a short optical tail as well.
+    const float sweep=travel*(2.f-travel);
+    return (1.f+2.70f*sweep)*(1.f+.12f*radial);
 }
 
 inline float boostShutter(float strength,float boost,float zoom,float onset) {

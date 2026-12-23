@@ -183,12 +183,13 @@ Preferences loadPreferences(const std::filesystem::path& path) {
             }
             in>>std::ws;
             // Put units first so older releases can still read them and skip the audio comment.
-            for (unsigned optionIndex=0;optionIndex<5u && in.peek()=='#';++optionIndex) {
+            for (unsigned optionIndex=0;optionIndex<6u && in.peek()=='#';++optionIndex) {
                 std::string option;
                 std::getline(in,option);
                 if (!option.empty() && option.back()=='\r') option.pop_back();
                 if (option=="# apex_relay_units=imperial") m.units=UnitSystem::Imperial;
                 if (option=="# apex_relay_hud=compact") m.compactDrivingHud=true;
+                if (option=="# apex_relay_screenshot=png") m.screenshotFormat=ScreenshotFormat::Png;
                 if (option=="# apex_relay_npc_traffic=off") m.npcTraffic=false;
                 constexpr std::string_view audioTag="# apex_relay_audio=";
                 if (option.starts_with(audioTag)) {
@@ -302,8 +303,16 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     m.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,m.graphics.renderer.viewDistance);
     result.adaptivePerformance=storedPreset==unsigned(GraphicsPreset::Performance) && isPerformancePreset(m.graphics);
     m.preset=result.adaptivePerformance?GraphicsPreset::Performance:matchGraphicsPreset(m.graphics,m.graphicsTier);
-    for (unsigned i=0;i<carCount;++i)
-        if (!retiredConcept(i)) result.workshop[i].includeInstalled(CarClass(i),result.tuning[i]);
+    for (unsigned i=0;i<carCount;++i) {
+        if (retiredConcept(i)) {
+            // Keep the serialized position but clear vehicle-specific customization.
+            result.tuning[i]={};
+            result.workshop[i]={};
+            result.body[i]={};
+            continue;
+        }
+        result.workshop[i].includeInstalled(CarClass(i),result.tuning[i]);
+    }
     for (auto& car:result.body) car.retainPaint();
     m.tune=result.tuning[unsigned(m.model)];
     return result;
@@ -347,6 +356,7 @@ void writePreferences(const std::filesystem::path& file,const MenuState& m,
         out<<'\n';
         if (m.compactDrivingHud) out<<"# apex_relay_hud=compact\n";
         if (!m.npcTraffic) out<<"# apex_relay_npc_traffic=off\n";
+        if (m.screenshotFormat==ScreenshotFormat::Png) out<<"# apex_relay_screenshot=png\n";
     }
     gfx::writeSettings(out,g.renderer);
     if (std::filesystem::exists(file)) {

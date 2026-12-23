@@ -324,6 +324,21 @@ void suburbanYardsAndTrafficLights() {
 void temporalScaleUnderLoad() {
     using scene_detail::shutterTravel;
     using scene_detail::travelFov;
+    const auto gain=[](float speed) {
+        return scene_detail::drivingShutterGain(scene_detail::shutterTravel(speed,.20f,0.f,true),0.f);
+    };
+    require(gain(12.f)==1.f && gain(28.f)>1.65f && gain(28.f)<gain(41.f) &&
+            gain(41.f)<gain(66.f) && gain(66.f)==gain(92.f),
+            "Driving shutter did not progressively strengthen through motorway speeds");
+    {
+        gfx::CameraOptics lens;
+        const double before=lens.blurRadiusPixels(4100.,8.,1080);
+        const double exposure=lens.exposureMultiplier();
+        lens.defocusScale=scene_detail::gameDefocusScale;
+        require(std::abs(lens.blurRadiusPixels(4100.,8.,1080)/before-.70)<.00001 &&
+                lens.exposureMultiplier()==exposure && lens.blurRadiusPixels(8.,8.,1080)==0.,
+                "Reduced defocus changed exposure, focus or the requested 70 percent radius");
+    }
     const float highSpeed=shutterTravel(78.f,.20f,0.f,true);
     require(highSpeed==1.f && shutterTravel(16.f,.20f,0.f,true)==0.f &&
             shutterTravel(41.f,.20f,0.f,true)==.5f && shutterTravel(78.f,0.f,0.f,true)==0.f &&
@@ -1231,7 +1246,7 @@ void paintShopAndLegacyRoster() {
         city.ground(body.stall().x,body.stall().z).material.surface==Surface::Concrete,
         "the body shop must stop the route inside its own paved bay");
     constexpr std::array fictionalNames{
-        std::string_view{"Foundry Rook"},
+        std::string_view{"Rook Classic"},
         std::string_view{"Nightshift Coil"},
         std::string_view{"Ironwake 62"},
         std::string_view{"Rivet H6"},
@@ -1259,13 +1274,16 @@ void paintShopAndLegacyRoster() {
         std::string_view{"Cipher GT"},
         std::string_view{"Argent X10"},
         std::string_view{"Vesper R"},
-        std::string_view{"Emberline S"},
         std::string_view{"Caldera R"},
-        std::string_view{"Foundry GT Endurance"},
         std::string_view{"Aster GTS"},
+        std::string_view{"Lumen S4"},
+        std::string_view{"Camaro V8"},
+        std::string_view{"Solstice GT"},
+        std::string_view{"Solstice R"},
     };
     require(factoryCarCount==fictionalNames.size() && unsigned(CarClass::AsterGts)==51u &&
-        retiredConcept(31u) && retiredConcept(50u),"The fleet reused a retired save slot");
+        retiredConcept(28u) && !playableCar(CarClass(28u)) && !retiredConcept(29u) &&
+        retiredConcept(31u) && retiredConcept(50u) && playableCars.size()==15u,"The fleet reused a retired save slot");
     for (unsigned slot=0;slot<fictionalNames.size();++slot)
         require(carSpec(factoryCarAt(slot)).name==fictionalNames[slot],"The fictional lineup changed its saved slot order");
     for (unsigned index=0;index<factoryCarCount;++index) {
@@ -1888,6 +1906,39 @@ void weatherAndSignals() {
         require(warm>60 && cool>60 && unlit>360 && groups>100,
             "Skyline lost its lit suites, warm or cool rooms, or dark bays");
         using scene_detail::windowLightFalloff;
+        // A 44 cm lamp is considerably thinner than a pixel here. Across
+        // changes of scale, the row must conserve its area and its anchors.
+        const auto band=RoofLightStrip::make({12,130,0},{-12,130,0},{0,.44f,0});
+        const auto rear=RoofLightStrip::make({-12,130,0},{12,130,0},{0,.44f,0});
+        const std::array strips{band,rear};
+        require(band.count>1 && std::abs(band.sampleArea*float(band.count)-24.f*.44f)<.001f,
+                "The distant roof lighting must integrate the full strip");
+        for (float distance:{2000.f,2400.f,3000.f,3999.5f,4000.f,4200.f}) {
+            gfx::Camera eye{{0,130.22f,-distance},{0,0,1},48.f,.08f};
+            const scene_detail::ViewBounds view(eye,16.f/9.f);
+            require(scene_detail::filteredRoofWeight(distance)==1.f &&
+                    scene_detail::mastRadiance(distance)==scene_detail::mastRadiance(2000.f),
+                    "A distant light changed representation or mast intensity");
+            for (float h:{540.f,720.f,1080.f,2160.f}) {
+                std::vector<gfx::ParticleSprite> row;
+                scene_detail::appendRoofLighting(row,strips,view,2.f*view.vertical/h,
+                    6400.f,{.1f,1.f,.8f,1.f},1.f);
+                require(row.size()==band.count,"A distant lamp vanished or the back wall lit through the tower");
+                float energy=0.f;
+                for (unsigned j=0;j<row.size();++j) {
+                    const auto& spot=row[j];
+                    require(rf::length(spot.position-band.first-band.step*float(j))<.001f &&
+                        spot.style==gfx::ParticleStyle::Light && spot.color.a==1.f &&
+                        std::abs(spot.color.b-.8f*spot.color.g)<.00001f,
+                        "The skyline moved an emitter or changed its colour");
+                    energy+=.436f*spot.color.g*spot.size*spot.size;
+                }
+                require(std::abs(energy-24.f*.44f)<.002f,"Resolution changes altered the projected light energy");
+            }
+        }
+        require(scene_detail::filteredRoofWeight(300.f)==0.f &&
+                std::abs(scene_detail::filteredRoofWeight(770.f)-.5f)<.0001f,
+                "Near and distant trim must exchange intensity smoothly");
         gfx::Material pane;
         pane.emissive={1.6f,1.f,.8f,1};
         pane.emissiveTexture={7};
@@ -2305,7 +2356,7 @@ void ambientTrafficFleet() {
 }
 
 void cabinOccupancyAndParking() {
-    for (const auto model:{CarClass::FoundryGt,CarClass::GritlineRoadster,CarClass::GritlinePickup,
+    for (const auto model:{CarClass::SolsticeR,CarClass::GritlineRoadster,CarClass::GritlinePickup,
                            CarClass::GritlineVan,CarClass::GritlineSedan,CarClass::GritlineWagon,careerStarterCar}) {
         const unsigned capacity=vehicleSeatCount(model);
         unsigned populations=0;
@@ -2827,6 +2878,17 @@ void raceRecordsAndProgress() {
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".txt");
     records.save(file);
     const auto saved=RaceRecords::load(file);
+    {
+        std::ofstream old(file,std::ios::trunc);
+        old<<"AR_RECORDS_2 2\n"<<unsigned(trial.venue)<<" 0 0 0 42000 2\n"
+           <<"92000 42000 28 1 1\n96000 45100 29 1 1\n"
+           <<unsigned(Venue::Orchard)<<" 0 0 0 38500 1\n82000 38500 28 1 1\n";
+    }
+    const auto cleaned=RaceRecords::load(file);
+    const auto* board=cleaned.find(trial);
+    require(board && board->runs.size()==1 && board->runs.front().car==CarClass::CalderaR &&
+        board->bestLap==45100 && !cleaned.find(raceEventKey(Venue::Orchard,RaceFormat::TimeTrial)),
+        "An obsolete slot left an orphan lap or replaced an adjacent car record");
     std::filesystem::remove(file);
     const auto* trialBoard=saved.find(trial);
     const auto* careerBoard=saved.find(career);
@@ -2956,14 +3018,11 @@ void tuningAndImpact() {
         }
         const auto before=v.state;
         const auto impact=v.collide(before,before.position+V3{.5f,0,spec.length*.44f},{0,0,-1},24);
-        const auto frontEngineDamage=v.damage.engine;
-        const float maximumPower=model==CarClass::FoundryGt?.85f:.55f;
+        const float maximumPower=.55f;
         require(impact.shedHood && v.healthPower()<maximumPower && v.damage.tires[1]>0 &&
             v.condition()<1.f-v.damage.engine*.5f,"impact damage did not reach the condition display");
         const auto rearImpact=v.collide(before,before.position+V3{0,0,-spec.length*.44f},{0,0,1},24);
         require(rearImpact.shedWing==(spec.aero.surfaces[AeroRearWing].area>0.f),"rear impact detached the wrong part");
-        if (model==CarClass::FoundryGt)
-            require(v.damage.engine-frontEngineDamage>frontEngineDamage,"The Foundry did not localize damage to its rear powertrain");
         v.damage={};
         v.damage.engine=.98f;
         require(v.disabled() && v.condition()==0.f,"a destroyed engine still shows remaining condition");
@@ -3017,7 +3076,7 @@ void aerodynamicGrip() {
             const float wing=geometry.surfaces[AeroRearWing].span;
             require(geometry.sides[0].area>.65f && geometry.sides[1].area>.65f &&
                 geometry.sides[0].center.z>geometry.sides[1].center.z &&
-                ((wing>0.f)==(model==CarClass::FoundryGt || model==CarClass::VeloraGt)),
+                ((wing>0.f)==(model==CarClass::SolsticeR || model==CarClass::VeloraGt)),
                 "An active vehicle lacks measured side geometry or has a wing inconsistent with its mesh");
         }
         std::cout<<spec.name<<" at 200 km/h / front "<<straight.front<<" N, rear "<<straight.rear<<" N\n";
@@ -3872,23 +3931,67 @@ void superchargerShift() {
     vehicle.applyTune({});
     require(vehicle.superchargerPressureBar==0.f,"Factory fitment retained aftermarket pressure");
 }
-void foundryFactoryInstallation() {
-    constexpr auto model=CarClass::FoundryGt;
+void circuitFactoryInstallation() {
+    constexpr auto model=CarClass::SolsticeR;
     constexpr auto previousModel=CarClass::CalderaR;
-    static_assert(unsigned(previousModel)==29u && unsigned(model)==30u);
+    static_assert(unsigned(previousModel)==29u && unsigned(model)==55u && retiredConcept(30u));
     constexpr auto charger=UpgradePart::Supercharger;
     const auto& spec=carSpec(model);
     const auto stock=setupFor(spec,{});
-    require(vehicleAssetStem(model)=="foundry-gt" && performanceClass(model)==PerformanceClass::Elite &&
-        spec.gearCount==7 && stock.superchargerBoostBar==.62f && std::abs(tunedPowerKw(spec,stock)-820.f)<.001f,
-        "The Foundry did not retain its rated stock supercharged powertrain");
+    require(vehicleAssetStem(model)=="solstice-r" && performanceClass(model)==PerformanceClass::Elite &&
+        spec.gearCount==7 && stock.superchargerBoostBar==.52f && std::abs(tunedPowerKw(spec,stock)-590.f)<.001f,
+        "The circuit car did not retain its rated stock supercharged powertrain");
     const WorkshopProgress workshop;
     require(workshop.shows(model,charger,UpgradeTier::Factory) &&
         !workshop.shows(model,charger,UpgradeTier::Performance) &&
         !workshop.canApply(model,charger,UpgradeTier::Performance),
-        "The Foundry offered a duplicate aftermarket supercharger");
+        "The circuit car offered a duplicate aftermarket supercharger");
 
-    // Load the prior release's highest assigned model ID before buying the appended car.
+    for (const auto car:playableCars) {
+        const auto rank=careerCarRating(car).raceClass;
+        require(performanceClass(car)==(rank<=4u?PerformanceClass::Street:rank<=9u?PerformanceClass::Sport:
+            rank<=13u?PerformanceClass::Pro:PerformanceClass::Elite),"HUD and career divisions disagree");
+    }
+    require(carSpec(CarClass::SolsticeGt).mass>spec.mass && spec.aero.surfaces[AeroRearWing].span>1.6f &&
+        carSpec(CarClass::SolsticeGt).aero.surfaces[AeroRearWing].span==0.f,"Invalid prototype variants");
+
+    // A withdrawn slot cannot transfer wear or tuning to the replacement.
+    const auto writeStored=[](std::ostream& out,unsigned id,unsigned fuel) {
+        out<<id<<" 300 "<<fuel<<" 0 ";
+        writeWear(out,{},9);
+        out<<' ';
+        writeTune(out,{});
+        for (unsigned part=0;part<upgradePartCount;++part) out<<" 1";
+        for (unsigned part=0;part<bodyPartCount;++part) out<<" 0 1";
+        out<<" 0";
+        writePartFinishes(out,{})<<'\n';
+    };
+    for (const auto slot:{28u,30u}) {
+        std::stringstream retired;
+        retired<<"APEX_CAREER 9\n12000 0 "<<slot<<" 1 0 0\n";
+        for (unsigned division=0;division<performanceClassCount;++division) retired<<"0 0 ";
+        writeStored(retired,slot,slot==28u?60u:78u);
+        const auto migrated=Career::read(retired);
+        const unsigned expected=slot==28u?93900u:480000u;
+        require(migrated.funds()==expected && migrated.active()==careerStarterCar &&
+            !migrated.owns(CarClass(slot)) && migrated.car().kilometres==0u,
+            "An obsolete garage failed to refund the withdrawn car");
+        std::stringstream refreshed;
+        migrated.write(refreshed);
+        require(Career::read(refreshed).funds()==expected,"A second load repeated the retirement credit");
+    }
+    std::stringstream mixed;
+    mixed<<"APEX_CAREER 9\n12000 0 28 3 0 0\n";
+    for (unsigned division=0;division<performanceClassCount;++division) mixed<<"0 0 ";
+    writeStored(mixed,28,60);
+    writeStored(mixed,29,39);
+    writeStored(mixed,30,78);
+    const auto retained=Career::read(mixed);
+    require(retained.active()==previousModel && retained.funds()==561900u &&
+        retained.garage().size()==1u && retained.car().fuel==39.f && retained.car().kilometres==300u,
+        "Migration shifted the active car between retired slots");
+
+    // Load an earlier model ID before buying the appended car.
     std::stringstream previous;
     previous<<"APEX_CAREER 8\n900000 0 29 1\n";
     for (unsigned division=0;division<performanceClassCount;++division) previous<<"0 0 ";
@@ -3903,17 +4006,17 @@ void foundryFactoryInstallation() {
     auto career=Career::read(previous);
     require(career.active()==previousModel && career.car().kilometres==6200u &&
         career.car().body.installed.paint==3u && !career.owns(model),
-        "Appending the Foundry changed a previously saved model");
+        "Expanding the fleet changed a previously saved model");
     const auto offered=dealerStock(DealerTier::Exotic);
     require(std::ranges::find(offered,model)!=offered.end() && career.purchase(model) &&
         career.active()==model && career.funds()==900000u-carPrice(model),
-        "The Foundry is unavailable through the Exotic dealer");
+        "The circuit car is unavailable through the Exotic dealer");
     std::stringstream updated;
     career.write(updated);
     const auto reload=Career::read(updated);
     require(reload.active()==model && reload.owns(previousModel) &&
         setupFor(spec,reload.car().tune).superchargerBoostBar==stock.superchargerBoostBar,
-        "A Foundry garage save did not retain the existing fleet or its factory boost");
+        "A circuit car garage save did not retain the existing fleet or its factory boost");
 
     constexpr float step=1.f/120.f;
     Track track(Venue::Westbank);
@@ -5519,6 +5622,16 @@ void expandedCity() {
                 "A ramp does not continue its own junction arm");
             require(approach.length>junction.radius+junction.sidewalk,
                 "A ramp side wall begins within its feeder street intersection");
+            // Cover the former sidewalk ring and the edges of every deck.
+            for (float d=.125f;d<6.f;d+=.25f) {
+                const auto station=ramp.at(d);
+                for (float w=-4.f;w<=4.f;w+=.25f) {
+                    const auto point=station.at(w);
+                    const auto ground=city.paving(point.x,point.z);
+                    require(ground.road<=0.f && ground.elevation<=point.y+.005f,
+                        "A raised sidewalk or shoulder intrudes into a motorway ramp");
+                }
+            }
             for (float distance:{.32f,1.3f,3.8f,7.2f,9.3f}) {
                 const auto at=ramp.at(distance);
                 for (const float side:{-.9f,0.f,.9f}) {
@@ -6541,7 +6654,7 @@ void checkBorrowedLanes(const OpenWorld& world,relay::app::drive::Itinerary rout
         route.ends.fill(160.f);
         const auto p=route.frames.front();
         const auto side=rf::normalized(rf::cross(up,p.heading));
-        Race actor(world,CarClass::FoundryGt,{},p.position,p.heading);
+        Race actor(world,CarClass::SolsticeR,{},p.position,p.heading);
         std::array<TrafficCar,3> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},701u),
             TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},702u),
             TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},703u)};
@@ -6610,7 +6723,7 @@ void checkNarrowMeeting(const OpenWorld& world,const relay::app::drive::Itinerar
     slice.ends.fill(60.f);
     const auto start=slice.frames.front();
     const auto side=rf::normalized(rf::cross(V3{0,1,0},start.heading));
-    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    Race actor(world,CarClass::SolsticeR,{},start.position,start.heading);
     std::array<TrafficCar,2> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},772u),
         TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},773u)};
     cars[0].vehicle.place(actor.world(),start.position+start.heading*6.8f+side*1.9f,start.heading*-1.f);
@@ -6643,7 +6756,7 @@ void checkFoxgloveMeeting(const OpenWorld& world,const relay::app::drive::Itiner
     }
     section.ends.fill(58.f);
     const auto start=section.frames.front();
-    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    Race actor(world,CarClass::SolsticeR,{},start.position,start.heading);
     std::array<TrafficCar,2> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},772u),
         TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},773u)};
     relay::app::drive::Driver guide(section);
@@ -6686,7 +6799,7 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     }
     route.frames.front().speed=8.f;
     route.ends.fill(route.frames.back().metres);
-    Race actor(world,CarClass::FoundryGt,{},p.position,p.heading);
+    Race actor(world,CarClass::SolsticeR,{},p.position,p.heading);
     std::array<TrafficCar,3> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},501u),
                                  TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},503u),
                                  TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},502u)};
@@ -6720,6 +6833,14 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     cars[0].vehicle.place(actor.world(),point(6.6f),p.heading);
     cars[1].vehicle.place(actor.world(),point(7.f)-left*3.65f,p.heading);
     cars[2].vehicle.place(actor.world(),point(17.f),p.heading);
+    // An NPC disappears precisely on the old teleport tick. The guide
+    // must not use a stale target while waiting for the next planning step.
+    relay::app::drive::Driver released(route);
+    for (unsigned i=0;i<1200u;++i) released.tick(actor,traffic);
+    cars[0].vehicle.place(actor.world(),point(6.6f)+V3{0,6.f,0},p.heading);
+    released.tick(actor,traffic);
+    require(!released.resets,"A car on a separate deck or in another lane caused a reset");
+    cars[0].vehicle.place(actor.world(),point(6.6f),p.heading);
     relay::app::drive::Driver trapped(route);
     actor.racers.front().vehicle.damage.engine=.15f;
     for (unsigned i=0;i<1200u;++i) trapped.tick(actor,traffic);
@@ -6733,10 +6854,59 @@ void checkBlockedPass(const OpenWorld& world,relay::app::drive::Itinerary route)
     require(trapped.done() && trapped.resets==1,"Driver did not resume after recovery");
 }
 
+void checkSignalHold(const OpenWorld& world,relay::app::drive::Itinerary route) {
+    // Replay the city-centre queue. Keep a car stopped at the line through
+    // a red phase, then leave it stranded after the signal turns green.
+    using namespace relay::app::drive;
+    constexpr float start=15209.f;
+    const auto past=route;
+    route.frames.clear();
+    for (unsigned i=0;i<=200u;++i) {
+        auto frame=past.at(start+float(i)*.5f);
+        frame.metres=float(i)*.5f;
+        frame.speed=i?12.f:.01f;
+        route.frames.push_back(frame);
+    }
+    route.ends.fill(100.f);
+    const auto p=route.frames.front();
+    const auto& city=cityLayout();
+    const auto at=city.nearestRoad(p.position,true);
+    const auto& road=city.streets()[at.street];
+    const bool forward=rf::dot(road.heading(at.along,true),p.heading)>0.f;
+    const auto& mark=approachMarkings(city,at.street,!forward);
+    require(mark.signalled,"Missing city centre signal fixture");
+    Race actor(world,CarClass::SolsticeR,{},p.position,p.heading);
+    TrafficCar lead(actor.world(),careerStarterCar,{},501u);
+    lead.vehicle.place(actor.world(),p.position+p.heading*6.6f,p.heading);
+    const auto traffic=std::span<const TrafficCar>(&lead,1);
+    const auto phase=[&](SignalAspect aspect) {
+        WeatherFrame w{};
+        for (unsigned i=0;i<180;++i) {
+            w.seconds=double(i);
+            if (signalAspect(w,road.junctions[forward],mark.stage,mark.stageCount,mark.overnightFlash)==aspect) {
+                actor.setWeather(w);
+                return;
+            }
+        }
+        throw std::runtime_error("Signal phase missing");
+    };
+    relay::app::drive::Driver guide(route);
+    phase(SignalAspect::Green);
+    for (int i=0;i<950;++i) guide.tick(actor,traffic);
+    phase(SignalAspect::Red);
+    for (int i=0;i<8*240;++i) guide.tick(actor,traffic);
+    require(!guide.resets && guide.pose().metres<.2f,"Reset while waiting at a red signal");
+    phase(SignalAspect::Green);
+    for (int i=0;i<1200;++i) guide.tick(actor,traffic);
+    require(!guide.resets,"Signal wait counted toward the blockage timeout");
+    guide.tick(actor,traffic);
+    require(guide.resets==1,"A stranded vehicle on green did not trigger recovery");
+}
+
 void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
     using Driver=relay::app::drive::Driver;
     const auto& start=route.frames.front();
-    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    Race actor(world,CarClass::SolsticeR,{},start.position,start.heading);
     actor.setTrafficEnabled(true);
     actor.setWeather({Weather::HeavyRain,120.,16.f,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
     Navigation nav;
@@ -6745,7 +6915,8 @@ void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinera
         guide.tick(actor);
         Race::DriveTimes times{};
         actor.tick(1.f/240.f,guide.input,false,nav.path(),&times,guide.reserveAhead());
-        actor.takeImpacts();
+        for (const auto& hit:actor.takeImpacts())
+            require(hit.racer!=0u || hit.wallMetal<0.f,"Guide touched a wall on the South motorway");
         actor.takeRoadsideImpacts();
         require(!times.npcContactStarts,"Guide made contact with Southhaven traffic");
     };
@@ -6777,6 +6948,19 @@ void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinera
     }
     require(samples>30 && !guide.resets && guide.pose().metres>110.f,
         "Southhaven freight turn was absent or blocked the guide");
+    // Run the same traffic history into the motorway split. Starting the
+    // test at the median would omit the two-lane pass that led up to it.
+    const float beyond=.205f*route.ends.back();
+    for (unsigned i=2400u;i<330u*240u && guide.pose().metres<beyond;++i) {
+        if (i%8u==0u) {
+            const auto pose=guide.pose();
+            nav.update(cityLayout(),pose.position);
+            actor.setWeather({Weather::HeavyRain,120.+i/240.,route.hourAt(pose.metres),.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+        }
+        run(guide);
+    }
+    require(!guide.resets && guide.pose().metres>=beyond && actor.racers[0].vehicle.integrity()>99.99f,
+        "Motorway split caused a collision, reset or stall");
 }
 
 void checkOrchardQueue(const OpenWorld& world,relay::app::drive::Itinerary route) {
@@ -6801,7 +6985,7 @@ void checkOrchardQueue(const OpenWorld& world,relay::app::drive::Itinerary route
         require(r.road && r.road==road.road && r.supports({Highway::laneWidth,PassKind::Regular}),
             "Orchard collector lost its left lane at a branch or taper");
     }
-    Race actor(world,CarClass::FoundryGt,{},first.position,first.heading);
+    Race actor(world,CarClass::SolsticeR,{},first.position,first.heading);
     actor.setWeather({Weather::HeavyRain,120.,17.f,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
     std::array<TrafficCar,3> queue{TrafficCar(actor.world(),CarClass::GritlineRoadster,{},701u),
         TrafficCar(actor.world(),CarClass::GritlineSedan,{},702u),
@@ -6836,7 +7020,7 @@ void checkOrchardQueue(const OpenWorld& world,relay::app::drive::Itinerary route
 
 void checkTightBends(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
     const auto& start=route.frames.front();
-    Race actor(world,CarClass::FoundryGt,{},start.position,start.heading);
+    Race actor(world,CarClass::SolsticeR,{},start.position,start.heading);
     relay::app::drive::Driver guide(route);
     const auto& car=actor.racers.front().vehicle;
     bool entry=false,slip=false,recovered=false;
@@ -6888,6 +7072,7 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     checkNarrowMeeting(world,route);
     checkFoxgloveMeeting(world,route);
     checkBlockedPass(world,route);
+    checkSignalHold(world,route);
     checkSouthhavenTurn(world,route);
     checkOrchardQueue(world,route);
     checkTightBends(world,route);
@@ -7340,7 +7525,7 @@ int main() {
         destinationRouting();
         cityNetwork();
         superchargerShift();
-        foundryFactoryInstallation();
+        circuitFactoryInstallation();
         streetDetails();
         motorwayLightingAndFinish();
         relay::verifyFoliage(require);

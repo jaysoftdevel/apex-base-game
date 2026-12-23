@@ -252,6 +252,7 @@ add_custom_target(relay-assets
     COMMAND "${CMAKE_COMMAND}" -E rm -f ${retired_assets}
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/cinematics"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/cars"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/loading"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/vehicles"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/audio/engines"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/game-assets/assets" "$<TARGET_FILE_DIR:apex-relay>/assets"

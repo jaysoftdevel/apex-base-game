@@ -8,6 +8,7 @@
 #include "scene.hpp"
 #include "race_records.hpp"
 #include "units.hpp"
+#include "screenshot_format.hpp"
 #include "hud/speed_display.hpp"
 #include "hud/map_district.hpp"
 #include "hud/vehicle_diagram.hpp"
@@ -37,7 +38,7 @@ struct AudioLevels {
 };
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
     TitleLoad, TitleCareer, TitleExit };
-enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsBack };
+enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsScreenshot, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
@@ -51,6 +52,7 @@ constexpr int PauseWorldConditions=PauseTraffic+1;
 enum DebugWeatherRow { DebugTime, DebugWeatherCondition, DebugWeatherBack };
 #endif
 struct MenuState {
+    ScreenshotFormat screenshotFormat=ScreenshotFormat::Jpeg;
     CarClass model=productionCar;
     Tune tune{};
     Venue venue=Venue::River;

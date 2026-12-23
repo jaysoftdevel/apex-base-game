@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "driving_optics.hpp"
 #include "loading_cinema.hpp"
 #include "vehicle_contacts.hpp"
 #include "draw_helpers.hpp"
@@ -90,6 +91,7 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
     const auto index=unsigned(shot);
     const float subject=std::array{8.2f,6.85f,5.55f,34.f,6.15f,32.f}[index];
     gfx::CameraOptics lens;
+    lens.defocusScale=scene_detail::gameDefocusScale;
     lens.sensorHeightMetres=shot==Shot::Garage?.042f:.036f;
     lens.focalLengthMetres=lens.sensorHeightMetres/(2.f*std::tan(camera.fovDegrees*rf::pi/360.f));
     const float fNumber=std::array{3.8f,11.0f,10.5f,16.0f,5.2f,18.0f}[index];

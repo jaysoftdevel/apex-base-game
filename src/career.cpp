@@ -96,14 +96,19 @@ const VenueChallenge& venueChallenge(Venue venue,DriverSkill skill) {
     return challenges[unsigned(venue)%std::size(challenges)][unsigned(skill)];
 }
 PerformanceClass performanceClass(CarClass model,const Tune& tune) {
+    // Career events and the HUD use the same installed-hardware rating.
+    // Leave historical, non-playable checkpoint calibrations on their original scale.
+    if (playableCar(model)) {
+        const auto band=careerCarRating(model,tune).raceClass;
+        return band<=4u?PerformanceClass::Street:band<=9u?PerformanceClass::Sport:
+            band<=13u?PerformanceClass::Pro:PerformanceClass::Elite;
+    }
     const auto& spec=carSpec(model);
     Tune installed;
     installed.parts=tune.parts;
     const auto setup=setupFor(spec,installed);
     const auto tier=[&](UpgradePart part) { return float(installed.parts[unsigned(part)]); };
-    // Retain the Daybreak 20's established record and payout divisions.
-    const float classOffset=model==productionCar?63.f:0.f;
-    const float score=classOffset+tunedPowerKw(spec,setup)*1000.f/spec.mass+2.2f*tier(UpgradePart::Tires)+
+    const float score=tunedPowerKw(spec,setup)*1000.f/spec.mass+2.2f*tier(UpgradePart::Tires)+
         1.4f*tier(UpgradePart::Brakes)+1.2f*tier(UpgradePart::Transmission)+
         1.1f*tier(UpgradePart::Suspension)+1.3f*tier(UpgradePart::Aero)+(setup.nitrousCapacity>0.f?8.f:0.f);
     return score<151.f?PerformanceClass::Street:score<163.f?PerformanceClass::Sport:
@@ -423,12 +428,20 @@ Career Career::read(std::istream& in) {
         // chassis starts with its own mechanical condition and fitments.
         if (removed) {
             game.convertedConceptFleet_=true;
-            game.funds_=std::min(moneyLimit,game.funds_+conceptFleet[id-conceptFleetFirst].price);
+            game.funds_=std::min(moneyLimit,game.funds_+retiredVehicle(id).price);
         } else if (format>=5 && playableCar(model)) game.cars_[unsigned(model)]=std::move(car);
     }
     if (!seen[active])
         throw std::runtime_error("Invalid career save contents");
     game.active_=format>=5 && game.owns(CarClass(active))?CarClass(active):productionCar;
+    if (format>=5 && retiredConcept(active)) {
+        // Keep the paid inventory. Prefer the starter when present, otherwise the first owned car.
+        for (auto model:carsByPerformance()) if (game.owns(model)) { game.active_=model; break; }
+        if (!game.owns(game.active_)) {
+            game.active_=careerStarterCar;
+            game.cars_[unsigned(game.active_)].emplace().fuel=carSpec(game.active_).tank*.48f;
+        }
+    }
     if (!game.owns(game.active_)) {
         if (format>=9) throw std::runtime_error("Invalid saved career vehicle");
         auto& fallback=game.cars_[unsigned(productionCar)].emplace();

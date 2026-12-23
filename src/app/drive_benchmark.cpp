@@ -21,7 +21,7 @@ using Kind=drive::Itinerary::Kind;
 constexpr unsigned rate=drive::Itinerary::hz, ticks=drivingHz/rate, warmup=12, drain=8;
 static_assert(drivingHz%rate==0);
 constexpr float framePeriod=1.f/rate;
-constexpr auto model=CarClass::FoundryGt; // Largest source triangle count in the 0.1.25 playable fleet.
+constexpr auto model=CarClass::CalderaR; // Largest LOD0 mesh remaining in the playable fleet.
 
 double ms(Clock::duration d) { return std::chrono::duration<double,std::milli>(d).count(); }
 std::optional<double> cpuDelta(std::optional<double> a,std::optional<double> b) {
@@ -47,6 +47,7 @@ struct Sample {
     float hour{};
     double advance{},hud{},submit{},wall{},guideTime{},navTime{},worldTime{},audioTime{};
     double simStart{},submitStart{},captureMs{};
+    double planningMs{},lightingMs{},visibilitySubmitMs{},finishingMs{};
     bool captured{};
     bool rerouted{};
     std::optional<double> cpu,simCpu;
@@ -117,7 +118,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     float transfer=0.f;
     std::optional<drive::Driver> pilot;
     PerformanceTrace trace(platform_,out,true);
-    ScreenshotWriter shots(trace.directory());
+    ScreenshotWriter shots(trace.directory(),menu_.screenshotFormat);
     unsigned saved=0,requested=0;
     float toast=0.f;
     const auto savedShot=[&] {
@@ -125,7 +126,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         toast=2.4f;
     };
     // Read the back buffer exactly once on demand, before swapping. Use the
-    // normal PNG worker and keep the real readback cost in presentation time.
+    // normal screenshot worker and keep the real readback cost in presentation time.
     const auto capture=[&](Sample* sample=nullptr) {
         if (!requestShot) return;
         const auto start=Clock::now();
@@ -157,7 +158,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     metadata.flush();
     std::cout<<"Driving "<<route.ends.back()<<" m with "<<vehicleAssetStem(model)<<", "<<presetName(preset)
              <<(live?", real-time frontend clock":sampled?", sampled test":", fixed-step test")<<"\n"
-             <<(platform_.window?"F12 saves a PNG in the run's screenshots folder.\n":"")
+             <<(platform_.window?std::string("F12 saves a ")+screenshotLabel(menu_.screenshotFormat)+
+                  " in the run's screenshots folder.\n":"")
              <<"Reports in "<<jsd::path_utf8(trace.directory())<<std::endl;
     std::string error;
     if (!gfx::saveSettings(trace.directory()/"requested.ini",renderer_.settings().requested,error) ||
@@ -414,6 +416,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         sample.pendingStructures=city.visibleStructuresPending;
         sample.buildingsWaiting=city.buildingTilesWaiting;
         sample.textureRam=stats.texturePreparedRamBytes;
+        sample.planningMs=city.planningMs;
+        sample.lightingMs=city.lightingMs;
+        sample.visibilitySubmitMs=city.visibilitySubmitMs;
+        sample.finishingMs=city.finishingMs;
         phases.frameMs=ms(now-started);
         phases.simulationMs=ms(sceneStart-started);
         phases.sceneMs=ms(beforeHud-sceneStart);
@@ -455,14 +461,12 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         renderer_.end();
         capture();
         // Take an optional reference from the last untimed output. Keep buffer
-        // readback, file I/O and PNG encoding out of every measured interval.
+        // readback, file I/O and image encoding out of every measured interval.
         if (config.snapshot && j+1==drain) {
             try {
-                auto pixels=renderer_.captureRgba();
-                for (std::size_t k=3;k<pixels.rgba.size();k+=4) pixels.rgba[k]=255;
-                jsd::project::writePng({pixels.width,pixels.height,4,std::move(pixels.rgba)},
-                                       trace.directory()/"finish.png");
-                metadata<<"snapshot=finish.png\n";
+                const auto file=std::string("finish")+screenshotExtension(menu_.screenshotFormat);
+                writeScreenshot(renderer_.captureRgba(),trace.directory()/file,menu_.screenshotFormat);
+                metadata<<"snapshot="<<file<<'\n';
             } catch (const std::exception& e) {
                 std::cerr<<"Benchmark snapshot unavailable. "<<e.what()<<'\n';
             }
@@ -479,7 +483,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
          "submit_join_ms,pending_clusters,pending_textures,visible_mips,pending_structures,waiting_buildings,texture_prepared_bytes,"
          "sim_start_ms,guide_ms,navigation_ms,route_changed,world_ticks_ms,audio_impacts_tires_ms,submit_start_ms,"
          "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
-         "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts,handbrake,screenshot,screenshot_ms\n";
+         "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts,handbrake,screenshot,screenshot_ms,"
+         "city_planning_ms,city_lighting_ms,city_visibility_submit_ms,city_finishing_ms\n";
     // Include skipped draws in the clock. In a short run that stops before
     // the M40 marker no crossing is reported.
     std::uint64_t driveTicks=0;
@@ -507,7 +512,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         if (kind(i)!=Kind::Skip) csv<<','<<s.compiled<<','<<s.compileTime<<','<<s.loaded<<','<<s.loadTime;
         else csv<<",,,,";
         csv<<','<<s.physicsTicks<<','<<s.delta<<','<<s.control.throttle<<','<<s.control.brake<<','<<s.control.steer<<','<<s.times.npcContactStarts
-           <<','<<s.control.handbrake<<','<<s.captured<<','<<s.captureMs<<'\n';
+           <<','<<s.control.handbrake<<','<<s.captured<<','<<s.captureMs;
+        if (kind(i)!=Kind::Skip) csv<<','<<s.planningMs<<','<<s.lightingMs<<','<<s.visibilitySubmitMs<<','<<s.finishingMs;
+        else csv<<",,,,";
+        csv<<'\n';
     }
     csv.close();
     metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks

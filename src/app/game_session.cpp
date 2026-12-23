@@ -123,7 +123,7 @@ void Game::loadSession(bool manual) {
         const auto savedCar=version>=unsigned(RaceCheckpoint::Mustang)?CarClass(model):CarClass::Boss302;
         if (version<unsigned(RaceCheckpoint::Mustang)) tune={};
         const auto savedTune=tune;
-        const auto car=playableCar(savedCar)?savedCar:productionCar;
+        auto car=playableCar(savedCar)?savedCar:productionCar;
         const auto course=Venue(venue);
         const auto skill=DriverSkill(difficulty);
         if ((openWorld && kind!=SessionKind::City) || (kind==SessionKind::Career && !careerMode) ||
@@ -142,6 +142,7 @@ void Game::loadSession(bool manual) {
         std::optional<Career> profile;
         if (careerMode) {
             profile=Career::read(in);
+            if (retiredConcept(unsigned(savedCar))) car=profile->active();
         }
         if (savedCar!=car) {
             tune=profile?profile->car().tune:garageTuning_[unsigned(car)];

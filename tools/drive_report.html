@@ -54,7 +54,7 @@ const svg=(parent,tag,attributes,txt='')=>{
  Object.entries(attributes).forEach(([k,v])=>n.setAttribute(k,v));n.textContent=txt;parent.appendChild(n);return n;
 };
 put('version',m.game+'  /  '+m.preset+'  /  '+m.mode+(m.presentation?'  /  '+m.presentation:'')+(m.route_complete==='0'?'  /  Short run':''));
-put('info',km(+m.distance_m)+'  ·  Foundry GT  ·  Heavy rain  ·  16:00–22:00  ·  '+m.width+' × '+m.height+' internal  ·  '+m.output_width+' × '+m.output_height+' output');
+put('info',km(+m.distance_m)+'  ·  '+(m.car||'unknown vehicle')+'  ·  Heavy rain  ·  16:00–22:00  ·  '+m.width+' × '+m.height+' internal  ·  '+m.output_width+' × '+m.output_height+' output');
 put('device',m.adapter+'   /   '+m.backend+(soft?'  ·  Software rendering. Hardware GPU counters unavailable.':''));
 if(m.vsync_disabled==='0') el('device').append('  ·  The display refresh rate may cap FPS. VSync control was unavailable.');
 if(soft || m.vsync_disabled==='0')el('device').className="warn";

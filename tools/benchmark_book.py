@@ -59,7 +59,7 @@ def values(run, total, sections, stages, clock, trace):
     coverage = "Partial route" if run.get("route_complete") == "0" else "Full route"
     device = "Software" if run["software"] == "1" else "Hardware"
     cells["C7"] = f"{run['adapter']}   /   {run['backend']}   /   {device}"
-    cells["C8"] = f"{coverage}   /   {run.get('car', 'Foundry GT')}   /   {run['weather']}"
+    cells["C8"] = f"{coverage}   /   {run.get('car', 'unknown vehicle')}   /   {run['weather']}"
     if "stadium_sim_s" in run:
         seconds = round(number("stadium_sim_s"))
         cells["C8"] += f"   /   M40 stadium 21:00 after {seconds // 60}m {seconds % 60:02d}s"

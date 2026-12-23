@@ -16,15 +16,39 @@ Use `--verify-materials DIRECTORY --size 1600x900` to capture the rainy M40 appr
 
 Brake glow follows each model’s rear lenses, including separate center strips where fitted. On wet roads the viewing angle and road slope determine where reflected light is visible. Turning traffic accounts for front and rear overhang. The benchmark checks parallel lanes through entrance and exit sections and looks beyond a queue for room to merge.
 
-## Live drive benchmark in 0.1.35
+## Vehicles in 0.1.40
 
-Run **`benchmark.bat`** on Windows or **`bash benchmark.sh`** on Linux after a desktop Release build. Choose Minimal, Performance, High or Max. The default opens the full-screen desktop game and follows the Foundry GT for 24.63 km from Southhaven Docks through Glassport Sign Overlook and Station Approach, past the stadium on the M40 outer carriageway, then to Glassport International Airport. Keep the game visible at its starting resolution. Escape stops the run. The benchmark uses its own session and leaves your career untouched.
+The roster contains 15 playable cars and eight traffic models. Owners of the retired fastback receive 81,900 credits once, subject to the wallet cap. The other cars retain their IDs and upgrades. The benchmark now uses the Caldera R, which has the most triangles at the highest detail level. Compare runs using the same vehicle.
 
-Press **F12** during a visible run to save the displayed frame, including the HUD, in that run’s `screenshots` folder. Each requested capture uses the platform's normal frame readback and asynchronous PNG writer. The benchmark includes this time. Look for `screenshot` and `screenshot_ms` in `drive.csv`. For comparable performance runs, avoid manual screenshots. The optional automatic finish image still runs after measurement.
+## Vehicles in 0.1.39
 
-Start the benchmark from the scripts. The old graphics test and its menu entry have been removed. After more than five seconds blocked at a standstill, the driver checks ahead for an unoccupied section of the same route. If no safe gap exists it waits and checks again. Recovery preserves wear and damage. Compare runs with similar reset counts and recovery distances. The summary and Excel history include both measurements, and `run.txt` stores `traffic_resets` and `recovery_metres`.
+The garage and race grids use the same hardware score. Classes 1–4 enter Street, 5–9 Sport, 10–13 Pro and 14–20 Elite. Installed equipment can change the class within each chassis limit. Paint and cosmetic options affect the displayed build score only. Career profiles receive the withdrawn vehicle's original price once, retain their other cars and keep the original model slots.
 
-The guide checks for an available passing lane every 1/30 second on streets and highways. It requires a clear return path. On tight, clear bends it uses a short handbrake input and countersteers back into line. The trace records handbrake input and the report counts drifts.
+## Frame pacing and screenshots in 0.1.38
+
+Static street paving shares draw batches by material and location. The Direct3D 12 mesh cache now tracks reusable resources in order of last use and protects each frame’s visible and predicted requests. Near-camera spray, steam and smoke have a soft size limit. On Direct3D 12, overlapping clouds also share a shading budget. These changes leave the view distance, skyline and driving route intact.
+
+Select **Settings → Screenshot format** for JPEG or PNG. The choice carries into the benchmark. The four new city timings at the end of `drive.csv` break down the world portion of scene setup. They overlap the parent metric and should be read separately.
+
+## Long-distance night driving in 0.1.37
+
+At long range the skyline uses fixed lights along the actual tower outlines. Near the city, the detailed cornices and ribs return gradually. The distant mast lights use the same positions as the close view. The camera reduces both physical defocus and distant blur to 70% of the previous radius while preserving the original focus, exposure and motion blur.
+
+## Driving view and motorway ramps in 0.1.36
+
+With motion blur enabled, nearby lane markings and roadside objects streak more strongly at motorway speeds. The driving camera protects the player car and keeps the distant road clearer. Nitrous adds a short zoom trail. OpenGL and Direct3D 12 follow scene motion and depth. Direct3D 11 uses a lighter radial filter. Minimal retains its lens zoom without requiring a motion buffer.
+
+The sidewalk tapers before each local ramp. The road surface continues under the deck across both shoulders. This treatment applies to entrances and exits in every graphics preset.
+
+## Live drive benchmark in 0.1.36
+
+Run **`benchmark.bat`** on Windows or **`bash benchmark.sh`** on Linux after a desktop Release build. Choose Minimal, Performance, High or Max. The default opens the full-screen desktop game and follows the Caldera R for 24.63 km from Southhaven Docks through Glassport Sign Overlook and Station Approach, past the stadium on the M40 outer carriageway, then to Glassport International Airport. Keep the game visible at its starting resolution. Escape stops the run. The benchmark uses its own session and leaves your career untouched.
+
+Press **F12** during a visible run to save the displayed frame, including the HUD, in that run’s `screenshots` folder. Each requested capture uses the platform's normal frame readback and asynchronous screenshot writer with the saved game format. The benchmark includes this time. Look for `screenshot` and `screenshot_ms` in `drive.csv`. For comparable performance runs, avoid manual screenshots. The optional automatic finish image still runs after measurement.
+
+Start the benchmark from the scripts. The old graphics test and its menu entry have been removed. Only a collision or blockage by another traffic vehicle can trigger recovery after more than five seconds at a standstill. A red light or a queue waiting for one clears the timer. If the obstruction persists after green, the full five seconds must elapse again. The driver then checks ahead for an unoccupied section of the same route. If no safe gap exists it waits and checks again. Recovery preserves wear and damage. Compare runs with similar reset counts and recovery distances. The summary and Excel history include both measurements, and `run.txt` stores `traffic_resets` and `recovery_metres`.
+
+The guide checks for an available passing lane every 1/30 second on streets and highways. It requires a clear return path. If traffic fills the predicted opening during a pass, the driver slows down in time to merge before the borrowed lane splits from the route. On tight, clear bends it uses a short handbrake input and countersteers back into line. The trace records handbrake input and the report counts drifts.
 
 The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
 
@@ -37,7 +61,7 @@ The game renders the chase view and HUD, streams scenery, updates traffic, proce
 | `--windowed` | Use a visible 1280 × 720 window. |
 | `--size 1920x1080` | Choose a window size. Accepted range is 960 × 540 to 3840 × 2160. |
 | `--seconds 30` | Time a short opening section after warmup. The report marks it as partial. |
-| `--snapshot` | Save `finish.png` with the HUD after the timed drive. The game reads the final frame on the untimed pass. |
+| `--snapshot` | Save `finish.jpg` (default) or `finish.png` with the HUD after the timed drive. The game reads the final frame on the untimed pass. |
 | `--native` | Render the 3D scene at the full output size for comparison. |
 | `--preset-scale` | Take the raw renderer scale from the preset before applying a gameplay budget. |
 | `--offscreen` | Explicitly run without a game window. Defaults to 1280 × 720 output. |
@@ -387,7 +411,7 @@ Performance draws scenery to 500 or 600 m with a full-resolution HUD. Motion blu
 
 Temporal AA reconstructs the image across 16 subpixel sample positions with separate handling for motion, depth, and transparent surfaces. High starts with temporal reconstruction at 90%. Max starts with native temporal AA and rejects history that belongs to a different surface at moving edges. A display-resolution edge filter keeps diagonal edges smooth when the camera settles.
 
-Press **F12** to save a lossless PNG at the current output resolution. Regular driving captures omit the HUD. A confirmation appears after saving. The drive benchmark includes the HUD and writes to the run folder. The startup splash, menus, map, graphics benchmark and loading screens include their visible interface. Press F12 once per image. The game reads back the frame on the render thread, then hands encoding and saving to one worker. A second capture waits for the previous write if necessary. Outside the drive benchmark, the game saves captures to the `screenshots` folder next to its preferences. The console prints the full path.
+Press **F12** to save a screenshot at the current output resolution. Choose **Settings → Screenshot format** to switch between JPEG (`.jpg`, default, quality 94 with full colour resolution) and lossless PNG (`.png`). The game remembers the selection for future sessions and benchmark captures. Regular driving captures omit the HUD. A confirmation appears after saving. The drive benchmark includes the HUD and writes to the run folder. The startup splash, menus, map, graphics benchmark and loading screens include their visible interface. Press F12 once per image. The game reads back the frame on the render thread, then hands encoding and saving to one worker. A second capture waits for the previous write if necessary. Outside the drive benchmark, the game saves captures to the `screenshots` folder next to its preferences. The console prints the full path.
 
 Dry asphalt retains its aggregate, repairs, and rough direct-light highlights. A damp road darkens as it retains water, and a heavier film gradually reflects its surroundings. Puddles keep sharper reflections. **Street reflections** controls that wet response. Basic uses the sky and nearby light pools. Screen Space adds traced reflections, and Hybrid blends two local captures for offscreen detail. The engine's indirect specular material weight preserves direct lighting at every setting. Car paint, architectural glass, and metals keep their own material response.
 

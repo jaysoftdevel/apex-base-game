@@ -14,7 +14,7 @@ inline constexpr std::array<float,retiredCarCount> priorCheckpointRide{
     0.5100f, 0.5720f, 0.5000f, 0.4090f, 0.6110f, 0.5740f, 0.5070f, 0.5270f, 0.5030f, 0.5510f, 0.5510f, 0.5500f, 0.5270f, 0.5450f, 0.5770f, 0.4860f, 0.5190f, 0.4560f, 0.5440f, 0.5340f, 0.5140f, 0.5090f, 0.5010f, 0.5940f
 };
 
-// The 0.0.26 concept fleet appears only in saved model slots 31 through 50.
+// Slot 30 predates the 0.0.26 fleet in slots 31-50. Never reuse these save IDs.
 // Keep its serialized limits for migration without making those cars playable.
 inline constexpr unsigned conceptFleetFirst=retiredConceptFirst;
 struct RetiredVehicle {
@@ -22,7 +22,8 @@ struct RetiredVehicle {
     float ride, tank, idle, redline;
     int gears;
 };
-inline constexpr std::array<RetiredVehicle,20> conceptFleet{{
+inline constexpr std::array<RetiredVehicle,21> conceptFleet{{
+    {468000u,.474f,78.f,900.f,8250.f,7},
     {4800u,0.33900f,36.00000f,770.00000f,6800.00000f,5},
     {6500u,0.36100f,36.00000f,770.00000f,6800.00000f,5},
     {8200u,0.37900f,36.00000f,770.00000f,6800.00000f,5},
@@ -47,10 +48,16 @@ inline constexpr std::array<RetiredVehicle,20> conceptFleet{{
 inline constexpr unsigned conceptFleetEnd=conceptFleetFirst+conceptFleet.size();
 static_assert(conceptFleetEnd==retiredConceptEnd);
 
+// This slot is separated from the contiguous retirement block by a live car at 29.
+inline constexpr RetiredVehicle retiredVehicle(unsigned slot) {
+    if (slot==retiredFastbackSlot) return {81900u,.505f,60.f,760.f,7600.f,6};
+    return conceptFleet.at(slot-conceptFleetFirst);
+}
+
 inline CarSpec checkpointVehicleSpec(CarClass model) {
     const auto index=unsigned(model);
     if (!retiredConcept(index)) return carSpec(model);
-    const auto& removed=conceptFleet[index-conceptFleetFirst];
+    const auto removed=retiredVehicle(index);
     auto spec=carSpec(productionCar);
     spec.ride=removed.ride;
     spec.tank=removed.tank;

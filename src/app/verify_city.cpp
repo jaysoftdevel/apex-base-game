@@ -481,6 +481,14 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             "Master, game and radio levels did not save independently");
         goBack();
         require(screen_==Screen::Settings,"The Audio menu did not return to Settings");
+        const auto previousFormat=menu_.screenshotFormat;
+        act({SettingsScreenshot,1});
+        require(menu_.screenshotFormat!=previousFormat &&
+            loadPreferences(persistence_).menu.screenshotFormat==menu_.screenshotFormat,
+            "Screenshot format did not change or persist");
+        act({SettingsScreenshot,-1});
+        require(loadPreferences(persistence_).menu.screenshotFormat==previousFormat,
+            "Screenshot format did not switch back");
         const bool previousHud=menu_.compactDrivingHud;
         act({SettingsHud});
         require(menu_.compactDrivingHud!=previousHud && loadPreferences(persistence_).menu.compactDrivingHud==menu_.compactDrivingHud,
@@ -624,7 +632,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             // as gameplay. Only the viewpoint, weather and light clock are fixed.
             const drive::Itinerary route(layout_);
             auto at=route.at(route.stadiumPass-160.f);
-            race_=std::make_unique<Race>(layout_,CarClass::FoundryGt,Tune{},at.position,at.heading);
+            race_=std::make_unique<Race>(layout_,CarClass::SolsticeR,Tune{},at.position,at.heading);
             race_->carLights=true;
             auto& vehicle=race_->racers.front().vehicle;
             vehicle.bodyStyle.paint=7u;
@@ -919,7 +927,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             // Switch the actual vehicle and race state. Exercise the cached
             // silhouette, full NOS sweep and standings while moving.
             menu_.careerMode=false;
-            activeModel_=menu_.model=CarClass::FoundryGt;
+            activeModel_=menu_.model=CarClass::SolsticeR;
             race_=std::make_unique<Race>(Venue::NorthstarOval,activeModel_,activeTune_,3,initialGrid());
             race_->setWeather(wet);
             race_->addCityScenery(worldArt);
@@ -1787,6 +1795,8 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
     const auto mapF=key(sdl::keyF,true,true);
     require(mapF.ui.fastTravel && !mapF.horn,"F honked with the map open");
 
+    const auto captureFormat=menu_.screenshotFormat;
+    menu_.screenshotFormat=ScreenshotFormat::Png;
     const auto screenshotInput=key(vl::sdl::key::f12,true);
     require(screenshotInput.screenshot && !key(vl::sdl::key::f12,true,false,true).screenshot,
         "F12 did not trigger exactly once");
@@ -1812,6 +1822,17 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
     require(int(withHud.rgba[toast+1])-int(withHud.rgba[toast+2])>75 && toastChange>55,
         "Screenshot confirmation was missing or included in the saved frame");
     std::filesystem::copy_file(png,out/"f12-clean.png",std::filesystem::copy_options::overwrite_existing);
+    menu_.screenshotFormat=captureFormat;
+    if (captureFormat==ScreenshotFormat::Jpeg) {
+        saveScreenshot();
+        bool found=false;
+        for (const auto& entry:std::filesystem::directory_iterator(folder)) {
+            if (entry.path().extension()!=".jpg") continue;
+            const auto jpeg=jsd::loadImage(entry.path());
+            found=jpeg.width==withHud.width && jpeg.height==withHud.height;
+        }
+        require(found,"Default capture did not produce an output-size JPEG");
+    }
 
     const auto toggleRadio=key(sdl::keyT,true);
     const auto addSong=key(sdl::keypadPlus,true);

@@ -119,6 +119,24 @@ class DriveReportTest(unittest.TestCase):
         self.assertIn("38.5 m along the route", report)
         self.assertIn("Saved 2 of 2 requested screenshots", report)
 
+    def test_saved_format_and_scene_timers(self):
+        for step in self.steps:
+            step.update(city_planning_ms=.45,city_lighting_ms=.18,city_visibility_submit_ms=1.36,city_finishing_ms=.21)
+        for frame in self.frames:
+            frame.update(gpu_particles_ms=.17,mesh_stream_cpu_ms=.13)
+        for name in ("finish.jpg", "finish.png"):
+            with self.subTest(snapshot=name):
+                self.metadata.update(snapshot=name)
+                (self.directory / name).touch()
+                self.write()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    bench.summarize(self.directory)
+                report=(self.directory / "report.md").read_text(encoding="utf-8")
+                self.assertIn(f"[Final view after timing stopped]({name})",report)
+                self.assertIn("City visibility and draw submission",report)
+                self.assertIn("Particles within transparency",report)
+                self.assertIn("Mesh streaming within resource streaming",report)
+
     def test_contact_location(self):
         self.metadata.update(recipe="glassport-2", overtakes=1, pass_attempts=1, braking_ticks=18, npc_contact_starts=1)
         for i, step in enumerate(self.steps):

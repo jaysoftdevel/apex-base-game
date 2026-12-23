@@ -27,17 +27,82 @@ class Driver {
     }
     PassLane active_{};
     std::vector<PassTraffic> traffic_;
-    float returnBy_{};
+    float returnBy_{},pavementEnd_{};
+    // A dense moving queue may outlast our first predicted return slot.
+    // Only buy more time in a same-direction through lane, and only while
+    // it remains on the original road. Stop at the first gap in support,
+    // even if the same lane count reappears beyond a split.
+    float passingPavement(PassLane lane,const PassRoad& start) const {
+        if (lane.kind==PassKind::Opposing || lane.kind==PassKind::Turn) return returnBy_;
+        float end=returnBy_;
+        while (end+4.f<route_.ends.back()) {
+            const auto next=passRoad(route_.at(end+4.f));
+            if (next.road!=start.road || !next.supports(lane)) break;
+            end+=4.f;
+        }
+        return end;
+    }
     bool passed_{};
     unsigned meeting_{};
     bool backing_{};
     float furthest_{};
     unsigned haltedTicks_{};
+
+    static bool atStopLine(const Pose& p,const WeatherFrame& weather,float overhang) {
+        const auto& city=cityLayout();
+        const auto at=city.nearestRoad(p.position,true);
+        const auto& street=city.streets()[at.street];
+        const auto [along,offset]=street.project(p.position);
+        if (std::abs(offset)>street.halfWidth ||
+            std::abs(p.position.y-city.streetElevation(street,along,offset))>1.3f) return false;
+        const float cosine=rf::dot(street.heading(at.along,true),p.heading);
+        const bool forward=cosine>0.f;
+        if (std::abs(cosine)<.80f || (!street.travelDirection() && (forward?offset:-offset)<-.25f)) return false;
+        const auto& marks=approachMarkings(city,at.street,!forward);
+        const float gap=(forward?street.length-along:along)-marks.stop-overhang;
+        if (!marks.signalled || gap< -1.5f || gap>8.f || signalFlashes(weather,marks.overnightFlash)) return false;
+        return signalAspect(weather,street.junctions[forward],marks.stage,marks.stageCount,
+                            marks.overnightFlash)!=SignalAspect::Green;
+    }
+    // A low target speed alone is not evidence of a traffic jam. Intersect
+    // both oriented bodies with the short strip of road we need to restart.
+    bool trafficBlocked(const Race& race,std::span<const TrafficCar> vehicles) const {
+        if (vehicles.empty()) return false;
+        const auto p=shifted(distance_,offset_);
+        const auto& car=race.racers.front().vehicle;
+        auto body=drive_clearance::envelope(car,p.heading);
+        if (atStopLine(p,race.weather(),.5f*body.length-car.spec().massCenter())) return false;
+        // Match the largest standing headway in choose(), plus the bumper margin.
+        constexpr float room=6.4f+.55f+.40f;
+        bool blocked=false;
+        for (const auto& other:vehicles) {
+            const auto delta=other.vehicle.state.position-body.center;
+            if (std::abs(delta.y)>2.55f || rf::dot(delta,delta)>24.f*24.f) continue;
+            const auto npc=drive_clearance::envelope(other.vehicle,
+                rf::transformVector(other.vehicle.pose(1.f),{0,0,1}));
+            const auto separation=npc.center-body.center;
+            const auto intersects=[&](float reach,float margin) {
+                for (auto axis:{body.forward,body.right(),npc.forward,npc.right()}) {
+                    const float travel=rf::dot(p.heading,axis)*reach;
+                    if (std::abs(rf::dot(separation,axis)-.5f*travel)>
+                        body.radius(axis)+npc.radius(axis)+.5f*std::abs(travel)+margin) return false;
+                }
+                return true;
+            };
+            const bool contact=intersects(0.f,.06f);
+            if (!contact && (rf::dot(separation,p.heading)<=0.f || !intersects(room,.38f))) continue;
+            if (other.waitingAtSignal() && rf::dot(npc.forward,p.heading)>.65f) return false;
+            blocked=true;
+        }
+        return blocked;
+    }
+
     // Count physics ticks, not submitted frames. A legitimate reverse or
     // an overtake in motion starts a new interval. Never use wall time.
     void recoverIfBlocked(Race& race,std::span<const TrafficCar> vehicles) {
         constexpr unsigned limit=5u*240u;
-        if (done() || std::abs(speed_)>.25f || (target_>.5f && room_>1.55f && !emergency_)) {
+        if (done() || std::abs(speed_)>.25f || (target_>.5f && room_>1.55f && !emergency_) ||
+            !trafficBlocked(race,vehicles)) {
             haltedTicks_=0;
             return;
         }
@@ -74,7 +139,7 @@ class Driver {
             passing_=meeting_=haltedTicks_=substep_=0u;
             active_={};
             room_=500.f;
-            returnBy_=slipYaw_=slipGoal_=yawRate_=entryBrake_=rearm_=0.f;
+            returnBy_=pavementEnd_=slipYaw_=slipGoal_=yawRate_=entryBrake_=rearm_=0.f;
             passed_=backing_=blockedPass_=emergency_=sliding_=driftCounted_=false;
             input={};
             car.place(race.world(),p.position,p.heading);
@@ -384,6 +449,7 @@ class Driver {
                 if (!plan(lane,lanes,home,cruise,forward)) continue;
                 desiredOffset_=lane.shift;
                 active_=lane;
+                pavementEnd_=passingPavement(lane,lanes);
                 passing_=home.id;
                 seen=true;
                 blockedPass_=blocked;
@@ -413,6 +479,16 @@ class Driver {
                 // From alongside, hold separation until there is room to merge.
                 if (displacement<.4f || clearTo(offset_,0.f,crossing(offset_))) desiredOffset_=0.f;
                 else if (danger || (ending && !passed_)) yielding=true;
+                else {
+                    // A fresh queue may fill the planned return gap after we
+                    // clear the leader. Leave room both to brake and to cross
+                    // back. Holding a fixed offset into a fork hits the median.
+                    constexpr float decel=5.4f;
+                    const float margin=decel*(duration+.50f);
+                    const float remaining=std::max(0.f,pavementEnd_-distance_-16.f);
+                    const float safe=std::sqrt(2.f*decel*remaining+margin*margin)-margin;
+                    target_=std::min(target_,std::max(0.f,safe));
+                }
             }
         }
         if (passing_ && desiredOffset_==0.f && displacement<.12f) {

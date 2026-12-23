@@ -264,7 +264,7 @@ def summarize(folder, workbook=None):
     title = f"Apex Relay {run['game']} | {run['preset']} | {run['mode']}"
     lines = ["# " + title.replace("|", "·"),
              ("Short run on the opening part of " if partial else "") + run["route"].replace(" / ", " → ") + ".",
-             f"{float(run['distance_m']) / 1000:.2f} km · Foundry GT · {run['weather']}. "
+             f"{float(run['distance_m']) / 1000:.2f} km · {run.get('car', 'unknown vehicle')} · {run['weather']}. "
              "Traffic, HUD, navigation and headlights are active. " +
              ("The guided driver checks moving traffic, brakes and passes when space allows. "
               f"The run recorded {run['overtakes']} completed passes, {run['braking_ticks']} braking ticks "
@@ -283,8 +283,9 @@ def summarize(folder, workbook=None):
         lines.append(f"The process has access to {run['logical_cpus']} logical CPUs. "
                      f"The renderer has {run['worker_threads']} worker threads. "
                      "The game selects how many to use for each batch.")
-    if run.get("snapshot") == "finish.png" and (folder / "finish.png").is_file():
-        lines.append("[Final view after timing stopped](finish.png)")
+    snapshot = run.get("snapshot")
+    if snapshot in ("finish.png", "finish.jpg") and (folder / snapshot).is_file():
+        lines.append(f"[Final view after timing stopped]({snapshot})")
     if "presentation" in run:
         lines.append(f"Presentation mode **{run['presentation']}**. "
                      + ("The audio device was active." if run["audio_device"] == "1" else "No audio output device was available."))
@@ -323,9 +324,15 @@ def summarize(folder, workbook=None):
         ("JSD program or pipeline creation", "program_compile_ms"),
         ("JSD program or pipeline cache load", "program_load_ms"),
         ("Concurrent with submission", "simulation_overlap_ms"), ("Wait for simulation", "simulation_join_ms"),
-        ("Scene setup", "game_scene_setup_ms"), ("HUD and listener", "hud_ms"),
+        ("Scene setup", "game_scene_setup_ms"),
+        ("City planning and read-ahead within scene setup", "city_planning_ms"),
+        ("City light selection within scene setup", "city_lighting_ms"),
+        ("City visibility and draw submission within scene setup", "city_visibility_submit_ms"),
+        ("City texture requests and effects within scene setup", "city_finishing_ms"),
+        ("HUD and listener", "hud_ms"),
         ("Render submission with join", "submit_join_ms"), ("Renderer preparation", "renderer_preparation_ms"),
         ("City streaming", "city_build_ms"), ("Resource streaming", "resource_stream_cpu_ms"),
+        ("Mesh streaming within resource streaming", "mesh_stream_cpu_ms"),
         ("Main-thread asset reads", "asset_read_ms"), ("Queue wait", "queue_wait_ms"),
         ("Upload fence wait", "upload_fence_wait_ms"), ("Present", "present_wait_ms"),
         ("Software driver timeline" if software else "GPU timeline", "gpu_ms"),
@@ -334,7 +341,9 @@ def summarize(folder, workbook=None):
         ("GL elapsed time outside named timers", "gl_timer_gap_ms"),
         ("Geometry timer", "gpu_geometry_ms"), ("Upload timer", "gpu_upload_ms"),
         ("Shadow timer", "gpu_shadow_ms"), ("Reflection timer", "gpu_reflection_ms"),
-        ("Transparency timer", "gpu_transparency_ms"), ("Post-processing timer", "gpu_post_ms")]
+        ("Transparency timer", "gpu_transparency_ms"),
+        ("Particles within transparency", "gpu_particles_ms"),
+        ("Post-processing timer", "gpu_post_ms")]
     def distribution(label, field, records):
         xs = values(records, field)
         return [label, len(xs), fmt(statistics.fmean(xs) if xs else None),
@@ -533,7 +542,7 @@ def main():
     display.add_argument("--windowed", action="store_true", help="Use a visible window at 1280x720 or --size.")
     display.add_argument("--offscreen", action="store_true", help="Explicit diagnostic run without a game window.")
     parser.add_argument("--size", help="Output WIDTHxHEIGHT, implies windowed unless offscreen.")
-    parser.add_argument("--snapshot", action="store_true", help="Save a PNG of the final view after timing stops.")
+    parser.add_argument("--snapshot", action="store_true", help="Save the final view after timing stops in the selected screenshot format.")
     scales = parser.add_mutually_exclusive_group()
     scales.add_argument("--native", action="store_true", help="Render 3D at full output resolution for a native pixel comparison.")
     scales.add_argument("--preset-scale", action="store_true", help="Retain the preset's initial internal resolution scale.")

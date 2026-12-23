@@ -21,10 +21,11 @@ float frameDelta(double seconds) {
 void Game::saveScreenshot() {
     const auto capture=[this]{return renderer_.captureRgba();};
     if (loadingScreen_) {
+        loadingScreen_->screenshots().setFormat(menu_.screenshotFormat);
         loadingScreen_->screenshots().submit(capture);
     } else {
-        // Headless verification reads the PNG immediately after this call.
-        ScreenshotWriter writer(persistence_);
+        // Headless verification reads the saved image immediately after this call.
+        ScreenshotWriter writer(persistence_,menu_.screenshotFormat);
         writer.submit(capture);
         if (writer.finish()) screenshotToastTime_=2.4f;
     }

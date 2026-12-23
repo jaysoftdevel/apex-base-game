@@ -10,6 +10,7 @@
 #include "window_light.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <bit>
 #include <frontier/detail/light_bounds.hpp>
 #include <frontier/detail/reflection_extent.hpp>
@@ -636,6 +637,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                       float time,V3 reflectionAnchor,const OutdoorLight* outdoor,float fixtureGain) {
     sceneSprites_.clear();
     const auto& settings=renderer_.settings().effective;
+    using Timer=std::chrono::steady_clock;
+    const bool profiling=outdoor && settings.gpuProfiling;
+    auto checkpoint=profiling?Timer::now():Timer::time_point{};
+    const auto stageTime=[&] {
+        const auto now=Timer::now();
+        const auto elapsed=std::chrono::duration<double,std::milli>(now-checkpoint).count();
+        checkpoint=now;
+        return elapsed;
+    };
     auto& pool=renderer_.preparationJobs();
     auto& prep=cityPreparation_;
     const auto& caps=renderer_.capabilities();
@@ -658,8 +668,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         std::max(1u,unsigned(float(viewportHeight_)*settings.renderScale+.5f));
     const float screenScale=textureDetailScale(camera.fovDegrees,int(renderHeight));
     const bool farLens=outdoor && camera.optics && camera.optics->distanceBlurPixels>0.f &&
-        settings.depthOfField!=gfx::Quality::Off && settings.maximumBlur>.58f && !settings.wireframe &&
-        camera.optics->distanceBlurPixels*float(renderHeight)>.58f*1080.f;
+        settings.depthOfField!=gfx::Quality::Off && settings.maximumBlur*camera.optics->defocusScale>.58f &&
+        !settings.wireframe && camera.optics->distanceBlurPixels*camera.optics->defocusScale*float(renderHeight)>.58f*1080.f;
     const auto facadeEdge=[&](float metres) {
         return drivingFacadeEdge(metres,fullEdge,screenScale,farLens);
     };
@@ -1066,6 +1076,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             }
         }
     }
+    if (profiling) cityStreamingStats_.planningMs=stageTime();
     const auto* race=outdoor?outdoor->race:nullptr;
     const auto broken=[&](unsigned appearance) {
         const auto* prop=race && appearance!=~0u?race->roadsideProp(appearance):nullptr;
@@ -1084,6 +1095,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         *where=candidate;
         size=next;
     };
+    // DX11 billboards take a diameter. Match the integrated coverage of
+    // their squared smoothstep with the other backends' two Gaussian lobes.
+    const float roofSpriteScale=caps.nativeDirect3D11?1.756f:1.f;
+    const float roofPixelSlope=2.f*view.vertical/float(renderHeight);
     const auto addGlow=[&](V3 p,Color color,float radius,float strength,float distance,float reach=lightVisibility) {
         color.a=strength*(1.f-smooth(reach*(554.f/640.f),reach,distance));
         if (color.a<.004f) return;
@@ -1409,7 +1424,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (batch.layer==SceneryLayer::Advertising) range=std::min(range,245.f);
             // Keep navigation signs and distant light sprites. The tiny meshes
             // that support them need not travel as far as the lights themselves.
-            if (!batch.highwayPanel && !batch.ledDisplay && !batch.motorwayPaint &&
+            if (!batch.highwayPanel && !batch.ledDisplay && !batch.motorwayPaint && batch.roofLighting==~0u &&
                 (batch.fixture || batch.roadsideSign!=~0u)) range=std::min(range,285.f);
         }
         if (range<=0.f) return;
@@ -1622,6 +1637,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             material.emissive=colored(e,(batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures)*
                 rf::mix(1.f,gain,signPower));
         }
+        if (outdoor && batch.roofLighting!=~0u) {
+            const float filtered=filteredRoofWeight(distance);
+            if (inView && filtered>0.f) {
+                appendRoofLighting(sceneSprites_,world.roofLighting[batch.roofLighting],view,
+                    roofPixelSlope,buildingLimit,material.emissive,filtered,roofSpriteScale);
+            }
+            if (filtered>=1.f) return;
+            material.emissive=colored(material.emissive,1.f-filtered);
+        }
         // The ridge landmark reads as pale enamel at distance. Raise the
         // floodlit channel faces gradually as the player reaches the viewpoint.
         if (batch.layer==SceneryLayer::Ridge && batch.lampDiffuser && outdoor && !displaced)
@@ -1699,6 +1723,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         for (const auto& candidate:selected.candidates) submitBatch(candidate,relocation,displaced);
     };
+    if (profiling) cityStreamingStats_.lightingMs=stageTime();
     constexpr int allPlanes=rf::CullingFrustum::allPlanes;
     if (!world.visibility.empty()) {
         prep.work.clear();
@@ -1744,6 +1769,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         },emit);
         if (outdoor) cityStreamingStats_.visibilityWorkers=workers;
     }
+    if (profiling) cityStreamingStats_.visibilitySubmitMs=stageTime();
     // Keep resources just beyond the viewport warm without submitting a
     // distance-sorted request for every hidden batch along the full horizon.
     for (const auto& candidate:std::span(offscreenMeshes).first(offscreenCount))
@@ -1917,9 +1943,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (signPower>0.f) for (const V3 tip:world.obstructionLights) {
             if (!view.sees(tip,{1,1,1},buildingLimit)) continue;
             const float metres=rf::length(tip-eye);
-            const float radius=std::max(.28f,.00148f*metres);
-            addGlow(tip,{7.4f,.12f,.034f,1},radius,signPower*windowLightFalloff(metres*metres),
-                metres,buildingLimit);
+            const float footprint=2.45f*roofPixelSlope*rf::dot(tip-eye,view.forward);
+            const float radius=std::max(std::clamp(.00148f*metres,.28f,1.10f),footprint);
+            const float red=mastRadiance(metres);
+            addGlow(tip,{red,.0162f*red,.0046f*red,1},radius*roofSpriteScale,signPower,metres,buildingLimit);
         }
         const float signRange=std::min(limit,228.f);
         if (signPower>0.f) for (std::size_t i=0;i<world.highwaySignLights.size();++i) {
@@ -2103,6 +2130,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         light.contactShadowReach=0.f;
         renderer_.light(light);
     }
+    if (profiling) cityStreamingStats_.finishingMs=stageTime();
 }
 
 } // namespace relay

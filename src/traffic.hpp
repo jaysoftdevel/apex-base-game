@@ -22,6 +22,8 @@ struct TrafficCar {
     unsigned litIndicators() const;
     float lightFadeSeconds{};
     float impactCooldown{},scrapeCooldown{};
+    // Includes stopped followers, propagated from the head of the queue.
+    bool waitingAtSignal() const { return redQueue; }
     void respondToImpact(float severity);
     void requestHorn(bool impact=true);
 private:

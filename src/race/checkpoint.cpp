@@ -105,14 +105,14 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         const auto sourceSlots=earliest?earlyCheckpointRide.size():priorCheckpointRide.size();
         if (!(in>>model)) invalid();
         const bool rival=&racer!=&racers.front();
-        // The last roster used the slots immediately after Foundry for traffic.
-        // They are only valid as race rivals in that release's checkpoint.
-        constexpr unsigned formerTrafficFirst=retiredConceptFirst+1u;
-        constexpr auto formerTrafficCheckpoint=RaceCheckpoint(37);
+        // In old checkpoints traffic IDs followed the saved catalog sentinel.
+        // Decode before testing playable IDs. Slots 53-55 are now production cars.
+        const unsigned trafficFirst=format==RaceCheckpoint(37)?32u:format==RaceCheckpoint(58)?53u:
+            format==currentRaceCheckpoint?unsigned(CarClass::GritlineCompact):0u;
         const auto trafficModels=unsigned(CarClass::Portliner)-unsigned(CarClass::GritlineCompact);
-        if (rival && format==formerTrafficCheckpoint && model>=formerTrafficFirst && model<formerTrafficFirst+trafficModels)
-            model=unsigned(CarClass::GritlineCompact)+(model-formerTrafficFirst);
-        const bool trafficModel=rival && (format==currentRaceCheckpoint || format==formerTrafficCheckpoint) &&
+        if (rival && trafficFirst && model>=trafficFirst && model<trafficFirst+trafficModels)
+            model=unsigned(CarClass::GritlineCompact)+(model-trafficFirst);
+        const bool trafficModel=rival && trafficFirst &&
             model<unsigned(CarClass::Portliner) && trafficVariant(CarClass(model));
         if (!trafficModel && model>=(previousRoster?sourceSlots:checkpointCarSlots(format))) invalid();
         const bool changedModel=!previousRoster && model!=unsigned(v.model);

@@ -46,7 +46,8 @@ STREET_MATERIALS = {
     "storefront-ceramic": 512, "civic-paving": 1024, "drainage-grating": 256,
 }
 IMPORTED_VEHICLES = ("quarry-rs", "ironwood-57", "meridian-r6", "velora-gt", "cipher-gt",
-                     "argent-x10", "vesper-r", "emberline-s", "caldera-r", "foundry-gt", "aster-gts")
+                     "argent-x10", "vesper-r", "caldera-r", "aster-gts",
+                     "lumen-s4", "camaro-v8", "solstice-gt", "solstice-r")
 TRAFFIC_VARIANTS = ("gritline-compact", "gritline-sedan", "gritline-wagon", "gritline-roadster",
                     "gritline-van", "gritline-pickup", "gritline-lorry", "gritline-portliner")
 GRITLINE_VEHICLES = ("gritline-16", *TRAFFIC_VARIANTS)
@@ -105,7 +106,10 @@ def check_music(folder):
 def check_vehicle_maps(stream, path, document, binary_start, binary_size):
     allowed = GENERATED_VEHICLE_MAPS
     if path.stem in GRITLINE_VEHICLES:
-        allowed = GRITLINE_VEHICLE_MAPS
+        allowed = GRITLINE_VEHICLE_MAPS | GENERATED_VEHICLE_MAPS
+    required = {"Clear lacquer roughness", "Tire sidewall finish", "Tire grain"}
+    if document["asset"].get("extras", {}).get("apexFinishRevision") != 2:
+        raise ValueError(f"{path} requires a current material bake")
     for image in document.get("images", ()):
         if (image.get("name") not in allowed or "uri" in image or
                 image.get("mimeType") != "image/png"):
@@ -119,6 +123,10 @@ def check_vehicle_maps(stream, path, document, binary_start, binary_size):
         if (header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or
                 header[24:26] != bytes((8, 2))):
             raise ValueError(f"{path} contains a vehicle map that is not opaque 8-bit RGB")
+        if image["name"] in required:
+            if struct.unpack(">2I", header[16:24]) != (256, 256):
+                raise ValueError(f"{path} contains an undersized fleet finish")
+            required.discard(image["name"])
         remaining = length - len(header)
         # RGB PNGs also support a tRNS color key. Disallow it before the pixel data.
         while remaining >= 12:
@@ -133,6 +141,8 @@ def check_vehicle_maps(stream, path, document, binary_start, binary_size):
             chunk_type = b""
         if chunk_type != b"IDAT" or chunk_size + 12 > remaining:
             raise ValueError(f"{path} contains a transparent or invalid vehicle map")
+    if required:
+        raise ValueError(f"{path} has incomplete exterior finishes: {sorted(required)}")
 
 
 def check_vehicle_opacity(path, document):
@@ -194,9 +204,8 @@ def check_vehicle_fleet(folder):
                 core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
                     "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
                     "signal_rear_neg", "signal_rear_pos"))
-            if path.stem == "foundry-gt":
-                core.update(prefix + part for part in ("engine_bay", "window_rear",
-                    "hood_trim", "rear_deck", *(f"brake{i}" for i in range(4))))
+            if path.stem == "solstice-r":
+                core.add(prefix+"wing")
             if not core.issubset(nodes):
                 missing = ", ".join(sorted(core - nodes.keys()))
                 raise ValueError(f"{path} has incomplete LOD{lod} geometry ({missing})")

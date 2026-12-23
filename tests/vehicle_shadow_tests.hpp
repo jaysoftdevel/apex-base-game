@@ -31,7 +31,7 @@ void verifyVehicleShadowContacts(Check check) {
               wetPaint.roughness>=dryPaint.roughness && dirtyPaint.clearcoat<wetPaint.clearcoat,
               "Wet lacquer lost its filtered top highlight or dirt response");
     }
-    for (const auto model:{CarClass::FoundryGt,CarClass::GritlinePickup}) {
+    for (const auto model:{CarClass::SolsticeR,CarClass::GritlinePickup}) {
         const auto& car=carSpec(model);
         const auto pose=rf::compose({0.f,car.ride,0.f});
         std::array<Wheel,4> wheels{};

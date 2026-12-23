@@ -72,7 +72,7 @@ inline void testTireSmoke() {
         GroundSample tirePatch(V3,V3,float,float) const override { return ground(0.f,0.f,false); }
     } pad;
     jsd::PhysicsWorld world(V3{0,-9.80665f,0},1);
-    constexpr auto model=CarClass::FoundryGt;
+    constexpr auto model=CarClass::SolsticeR;
     Vehicle car(world,model,{},carSpec(model).color,15.f);
     const auto tick=[&](Control c) {
         world.clearForces(car.body);

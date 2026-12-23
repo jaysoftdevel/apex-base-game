@@ -263,12 +263,13 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  BACK");
     } else if (screen==Screen::Settings) {
         header("PREFERENCES", "Settings");
-        panel({43,122,472,369},ink,lime);
+        panel({43,122,472,417},ink,lime);
         rows={{"Graphics",""},{"Audio",""},
               {"Units",units::imperial(m.units)?"IMPERIAL":"METRIC",true},
               {"Transmission",m.automaticTransmission?"AUTOMATIC":"MANUAL",true},
               {"Driving HUD",m.compactDrivingHud?"COMPACT":"TELEMETRY",true},
-              {"FPS counter",m.showFps?"ON":"OFF"},{"Back",""}};
+              {"FPS counter",m.showFps?"ON":"OFF"},
+              {"Screenshot format",screenshotLabel(m.screenshotFormat),true},{"Back",""}};
         list={59,148,440,40}; step=48;
         footer("UP / DOWN  SELECT    LEFT / RIGHT  ADJUST    ENTER  CONFIRM    ESC  BACK");
     } else if (screen==Screen::Audio) {

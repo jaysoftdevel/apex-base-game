@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "loading_screen.hpp"
 #include "paint_finishes.hpp"
 #include <algorithm>
 #include <iostream>
@@ -311,6 +312,12 @@ void Game::act(Choice choice) {
             savePrefs();
         }
         if (row==SettingsFps) toggleFps();
+        if (row==SettingsScreenshot) {
+            menu_.screenshotFormat=menu_.screenshotFormat==ScreenshotFormat::Jpeg?
+                ScreenshotFormat::Png:ScreenshotFormat::Jpeg;
+            if (loadingScreen_) loadingScreen_->screenshots().setFormat(menu_.screenshotFormat);
+            savePrefs();
+        }
         if (row==SettingsBack) goBack();
         break;
     case Screen::Audio: {

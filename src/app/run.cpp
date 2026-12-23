@@ -247,6 +247,9 @@ int runApexRelay(int argc,char** argv) {
         const auto install=rf::executableDirectory();
         const auto data=verifySession || verifyCityUpdate?scratch.directory:diagnostic?std::filesystem::path{}:userData();
         auto prefs=loadPreferences(data);
+        // Keep benchmark graphics, progress and tuning isolated from the
+        // player's profile. Only the requested file format carries across.
+        if (drive) prefs.menu.screenshotFormat=loadPreferences(userData()).menu.screenshotFormat;
         const std::vector<std::filesystem::path> packages{
             install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
         const auto assetRoot=install/"assets";
@@ -313,7 +316,8 @@ int runApexRelay(int argc,char** argv) {
             prefs.menu.resolution=prefs.menu.selectedResolution={};
         std::optional<LoadingScreen> loadingScreen;
         if (interactive || driveScreen) {
-            loadingScreen.emplace(platform,data);
+            loadingScreen.emplace(platform,driveScreen?jsd::utf8_path(argv[2]):data);
+            loadingScreen->screenshots().setFormat(prefs.menu.screenshotFormat);
             loadingScreen->begin("Starting Apex Relay",true);
         }
         const auto shaderProgress=[&](const rf::gfx::ShaderBuildProgress& step,float start,float progressSpan) {
