@@ -253,6 +253,19 @@ Preferences loadPreferences(const std::filesystem::path& path) {
             if (m.graphics==original) m.graphics=updated;
         }
         constexpr std::array tiers{PerformanceTier::Software,PerformanceTier::Compatible,PerformanceTier::Accelerated};
+        // Migrate only unmodified stock profiles. Older saves can have
+        // half the current scenery range, including the accelerated tier.
+        if (current==GraphicsPreset::Performance) for (auto tier:tiers) {
+            auto old=graphics(current,tier);
+            old.renderer.renderScale=tier==PerformanceTier::Accelerated?.90f:tier==PerformanceTier::Software?.60f:.75f;
+            if (tier==PerformanceTier::Accelerated) old.renderer.viewDistance=1200.f;
+            const bool exact=m.graphics==old;
+            old.renderer.viewDistance*=.5f;
+            if (exact || m.graphics==old) {
+                m.graphics=graphics(current,tier);
+                break;
+            }
+        }
         const bool doubledRange=std::ranges::any_of(tiers,[&](PerformanceTier tier) {
             auto old=current==GraphicsPreset::Max?lastStock:graphics(current,tier);
             old.renderer.viewDistance*=.5f;

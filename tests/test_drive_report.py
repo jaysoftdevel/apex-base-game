@@ -185,7 +185,8 @@ class DriveReportTest(unittest.TestCase):
 
     def test_frontend_and_explicit_modes(self):
         for flags, surface in (([], "fullscreen"), (["--size", "1920x1080", "--snapshot"], "windowed"),
-                               (["--offscreen", "--sampled"], "offscreen")):
+                               (["--offscreen", "--sampled", "--car", "Camaro V8", "--night",
+                                 "--weather", "Sea Fog"], "offscreen")):
             root = self.directory / surface
             observed = []
 
@@ -207,6 +208,37 @@ class DriveReportTest(unittest.TestCase):
             self.assertEqual("--sampled" in observed, surface == "offscreen")
             self.assertEqual("--snapshot" in observed, "--snapshot" in flags)
             self.assertNotIn("--fixed-step", observed)
+            for option, value in (("--car","camaro-v8"), ("--time","night"), ("--weather","sea-fog")):
+                if "--car" in flags:
+                    self.assertEqual(observed[observed.index(option)+1], value)
+                else:
+                    self.assertNotIn(option, observed)
+
+    def test_selected_clock_and_weather(self):
+        target = self.directory / history.DEFAULT_NAME
+        self.metadata.update(recipe="glassport-9", mode="live", time_of_day="night", stadium_hour="0.0000",
+                             weather_id="clear", weather="Clear, dry roads, 00:00 fixed", car="camaro-v8",
+                             stadium_m=850, stadium_sim_s=60)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory, target)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("camaro-v8", report)
+        self.assertIn("00:00", report)
+        self.assertNotIn("21:00", report)
+        with ZipFile(target) as book:
+            tab = ET.fromstring(book.read(history.FIRST))
+            cells = {c.get("r"): history._text(c, []) for c in tab.iter(f"{{{history.MAIN}}}c")}
+            self.assertIn("M40 stadium 00:00", cells["C8"])
+            self.assertIn("camaro-v8", cells["C8"])
+            self.assertIn("Clear", cells["C8"])
+        first = self.directory
+        self.directory = first / "rain"
+        self.directory.mkdir()
+        self.metadata.update(weather_id="heavy-rain", weather="Heavy rain")
+        self.write()
+        with self.assertRaises(ValueError):
+            bench.compare([first, self.directory], first)
 
     def test_live_runs_match_by_distance(self):
         self.metadata.update(mode="live", presentation="fullscreen", audio_device=1,

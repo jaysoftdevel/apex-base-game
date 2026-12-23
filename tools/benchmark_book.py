@@ -25,6 +25,12 @@ FIRST = "xl/worksheets/sheet1.xml"
 ET.register_namespace("x", MAIN)
 
 
+def stadium_clock(run):
+    """Traces before the scenario controls crossed the stadium at 21:00."""
+    minute = round(float(run.get("stadium_hour", 21)) * 60) % 1440
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
 def record(folder, run, total, sections, stages):
     """Use the game trace's start time even when importing a report days later."""
     match = re.fullmatch(r"ApexRelay-FPS-(\d{13})(?:-\d+)?", folder.name)
@@ -62,7 +68,7 @@ def values(run, total, sections, stages, clock, trace):
     cells["C8"] = f"{coverage}   /   {run.get('car', 'unknown vehicle')}   /   {run['weather']}"
     if "stadium_sim_s" in run:
         seconds = round(number("stadium_sim_s"))
-        cells["C8"] += f"   /   M40 stadium 21:00 after {seconds // 60}m {seconds % 60:02d}s"
+        cells["C8"] += f"   /   M40 stadium {stadium_clock(run)} after {seconds // 60}m {seconds % 60:02d}s"
     cells["C9"] = (f"{clock}   /   Apex {run['game']}   /   JSD {run.get('engine', 'n.a.')}   /   "
                    f"{run['recipe']}   /   {run['physics_hz']} Hz physics")
     cells["C10"] = (f"{mode}   /   {surface}   /   Output {run['output_width']} × {run['output_height']}"

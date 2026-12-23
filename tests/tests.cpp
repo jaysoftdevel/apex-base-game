@@ -6694,6 +6694,120 @@ void checkBorrowedLanes(const OpenWorld& world,relay::app::drive::Itinerary rout
 }
 
 
+void checkPassingOptions(const OpenWorld& world,relay::app::drive::Itinerary route) {
+    namespace sim=relay::app::drive;
+    const sim::Scenario defaults{};
+    const auto wet=defaults.prepareWeather();
+    require(defaults.model==CarClass::CalderaR && defaults.time==sim::Time::Route &&
+            wet.wetness==1.f && wet.kind==Weather::HeavyRain && route.hourAt(0.f)==16.f &&
+            route.hourAt(route.ends.back())==22.f,"Default benchmark changed");
+    for (auto model:playableCars)
+        require(sim::selectCar(vehicleAssetStem(model))==model && sim::selectCar(carSpec(model).name)==model,
+                "Benchmark can't select a showroom vehicle");
+    require(!sim::selectCar("unknown-model") && !sim::selectWeather("unknown-weather") &&
+            sim::selectCar("Camaro V8")==sim::selectCar("camaro-v8") &&
+            sim::selectWeather("SEA-FOG")==Weather::SeaFog,"Invalid benchmark selector handling");
+    auto dry=defaults;
+    dry.weather=Weather::Clear;
+    require(dry.prepareWeather().wetness==0.f,"Clear override retained the rain film");
+    for (const auto time:{sim::Time::Day,sim::Time::Night}) {
+        route.time=time;
+        for (auto station:{0.f,route.stadiumPass,route.ends.back()})
+            require(route.hourAt(station)==(time==sim::Time::Day?12.f:0.f),"Fixed lighting changed en route");
+    }
+
+    // From the outside lane, every intervening lane has to be checked
+    // both out and back, including multiple lanes over the centre line.
+    const auto& city=cityLayout();
+    for (unsigned index:{524u,473u}) {
+        const auto& road=city.streets().at(index);
+        const unsigned n=road.lanesPerDirection();
+        const float x=road.laneCenter(true,n-1u);
+        route.frames.clear();
+        for (int i=0;i<=2000;++i) {
+            const float s=float(i)*.1f;
+            auto p=road.at(45.f+s,x);
+            p.y=city.streetElevation(road,45.f+s,x);
+            route.frames.push_back({p,road.heading(45.f+s,true),s,14.f,0,"Test"});
+        }
+        route.ends.fill(200.f);
+        const auto p=route.frames.front();
+        const auto lanes=sim::passRoad(p);
+        require(lanes.count==2u*n-1u,"Avenue lanes omitted");
+        for (unsigned i=0;i<n;++i)
+            require(lanes.supports({float(n+i)*road.laneWidth(),sim::PassKind::Opposing}),
+                    "Opposing option missing from the outer lane");
+        if (n!=2u) continue;
+        const auto side=rf::normalized(rf::cross(V3{0,1,0},p.heading));
+        Race actor(world,CarClass::SolsticeR,{},p.position,p.heading);
+        std::array<TrafficCar,3> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},801u),
+            TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},802u),
+            TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},803u)};
+        for (int i=0;i<2;++i)
+            cars[i].vehicle.place(actor.world(),route.at(52.f).position+side*(float(i)*road.laneWidth()),p.heading);
+        cars[2].vehicle.place(actor.world(),route.at(61.f).position+side*(2.f*road.laneWidth()),p.heading*-1.f);
+        sim::Driver wait(route);
+        for (int i=0;i<80;++i) wait.tick(actor,cars);
+        require(!wait.passAttempts,"Cut across a stationary opposing vehicle to reach the far lane");
+        sim::Driver pass(route);
+        float excursion=0.f;
+        for (int i=0;i<6000 && !pass.done();++i) {
+            pass.tick(actor,std::span<const TrafficCar>(cars).first(2));
+            const auto pose=pass.pose();
+            const auto lateral=rf::dot(pose.position-route.at(pose.metres).position,side);
+            excursion=std::max(excursion,lateral);
+            if (std::abs(pose.metres-52.f)<5.f)
+                require(lateral>road.laneWidth()+2.25f,"Avenue pass clipped the queue");
+        }
+        require(pass.done() && pass.opposingOvertakes==1 && excursion>6.8f &&
+                rf::flatDistance(pass.pose().position,route.frames.back().position)<.25f,
+                "Did not pass two blocked lanes and rejoin the original route");
+    }
+}
+
+void checkStagedReturn(const OpenWorld& world,relay::app::drive::Itinerary route) {
+    namespace sim=relay::app::drive;
+    const auto& city=cityLayout();
+    // A car fills the return gap after our move into the far lane.
+    // Accept the open middle lane while the original lane is occupied.
+    const auto& ring=city.highway().sections().front();
+    const auto path=[&](float s) { return ring.at(1100.f+s).at(-Highway::laneCenter(2)); };
+    route.frames.clear();
+    for (int i=0;i<=1800;++i) {
+        const float s=float(i)*.1f;
+        route.frames.push_back({path(s),rf::normalized(path(s+.1f)-path(s-.1f)),s,14.f,0,"Test"});
+    }
+    route.ends.fill(180.f);
+    const auto p=route.frames.front();
+    const auto side=rf::normalized(rf::cross(V3{0,1,0},p.heading));
+    Race actor(world,CarClass::SolsticeR,{},p.position,p.heading);
+    std::array<TrafficCar,3> cars{TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},811u),
+        TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},812u),
+        TrafficCar(actor.world(),careerStarterCar,{1,1,1,1},813u)};
+    cars[0].vehicle.place(actor.world(),path(50.f),p.heading);
+    cars[1].vehicle.place(actor.world(),path(47.f)+side*4.f,p.heading);
+    sim::Driver driver(route);
+    bool staged=false,added=false;
+    for (int i=0;i<6000 && !driver.done();++i) {
+        const float s=driver.pose().metres;
+        const bool closed=s>=46.f && s<115.f;
+        if (closed && (i%8==0 || !added)) {
+            added=true;
+            cars[2].vehicle.place(actor.world(),path(s-1.f),p.heading);
+            auto state=cars[2].vehicle.state;
+            state.velocity=p.heading*driver.pose().speed;
+            cars[2].vehicle.restoreMotion(actor.world(),state);
+        }
+        driver.tick(actor,std::span<const TrafficCar>(cars).first(closed?3:2));
+        const auto pose=driver.pose();
+        const float x=rf::dot(pose.position-path(pose.metres),side);
+        if (closed) require(x>2.65f,"Merge into occupied home lane");
+        if (s>90.f && closed && std::abs(x-4.f)<.35f && pose.speed>8.f) staged=true;
+    }
+    require(staged && driver.done() && driver.multiLaneOvertakes==1 && !driver.resets &&
+            rf::flatDistance(driver.pose().position,path(180.f))<.25f,"A blocked return lane stalled the pass");
+}
+
 float benchmarkStation(const relay::app::drive::Itinerary& route,V3 pin,V3 direction) {
     float station=-1.f,best=2.5f;
     for (const auto& p:route.frames) {
@@ -6903,10 +7017,12 @@ void checkSignalHold(const OpenWorld& world,relay::app::drive::Itinerary route) 
     require(guide.resets==1,"A stranded vehicle on green did not trigger recovery");
 }
 
-void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
+void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinerary& route,CarClass model) {
     using Driver=relay::app::drive::Driver;
     const auto& start=route.frames.front();
-    Race actor(world,CarClass::SolsticeR,{},start.position,start.heading);
+    Race actor(world,model,{},start.position,start.heading);
+    actor.carLights=true;
+    actor.setAirTrafficClock(-1.,31u);
     actor.setTrafficEnabled(true);
     actor.setWeather({Weather::HeavyRain,120.,16.f,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
     Navigation nav;
@@ -6958,9 +7074,37 @@ void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinera
             actor.setWeather({Weather::HeavyRain,120.+i/240.,route.hourAt(pose.metres),.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
         }
         run(guide);
+        // Check the physical vehicle between alignment steps. A glancing
+        // contact can be too weak to change the integrity percentage.
+        const auto d=guide.pose().metres;
+        if (d>=3500.f && d<=4100.f) {
+            const auto& car=actor.racers.front().vehicle;
+            const auto box=drive_clearance::envelope(car,rf::transformVector(car.pose(1.f),{0,0,1}));
+            const auto& highway=cityLayout().highway();
+            const auto deck=highway.contact(box.center);
+            if (deck && highway.sections()[deck->section].mainline() && std::abs(deck->height-box.center.y)<1.6f)
+                require(std::abs(deck->offset)>Highway::medianHalfWidth+box.radius(deck->right)+.40f,
+                    "Car corner entered the median clearance at the South motorway fork");
+        }
     }
     require(!guide.resets && guide.pose().metres>=beyond && actor.racers[0].vehicle.integrity()>99.99f,
         "Motorway split caused a collision, reset or stall");
+}
+
+void checkSouthhavenTurn(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
+    // At 16% the navigation line moves a lane left. Holding the same
+    // two-lane offset would put the car inside the central reservation.
+    for (const auto model:playableCars) {
+        const auto& spec=carSpec(model);
+        const float reach=76.f/float(relay::app::drive::Itinerary::hz);
+        const auto straight=relay::app::drive::medianLimit(route.at(3550.f),spec,reach);
+        const auto fork=relay::app::drive::medianLimit(route.at(3893.f),spec,reach);
+        require(straight>=2.f*Highway::laneWidth && fork>=Highway::laneWidth && fork<2.f*Highway::laneWidth,
+            "Median guard must preserve safe passes and exclude the obsolete inner lane");
+    }
+    // The default car and the Solstice arrive in different traffic gaps.
+    checkSouthhavenTurn(world,route,relay::app::drive::Scenario{}.model);
+    checkSouthhavenTurn(world,route,CarClass::SolsticeR);
 }
 
 void checkOrchardQueue(const OpenWorld& world,relay::app::drive::Itinerary route) {
@@ -7069,6 +7213,8 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     }
     checkStadium(world);
     checkBorrowedLanes(world,route);
+    checkPassingOptions(world,route);
+    checkStagedReturn(world,route);
     checkNarrowMeeting(world,route);
     checkFoxgloveMeeting(world,route);
     checkBlockedPass(world,route);

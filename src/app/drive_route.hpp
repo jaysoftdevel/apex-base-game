@@ -1,6 +1,7 @@
 #pragma once
 
 #include "open_world.hpp"
+#include "drive_scenario.hpp"
 #include "city/stadium.hpp"
 #include <algorithm>
 #include <array>
@@ -24,6 +25,7 @@ struct Itinerary {
     std::array<Waypoint,4> stops;
     std::array<float,4> ends{};
     float stadiumPass{};
+    Time time;
 
     unsigned legAt(float metres) const {
         return unsigned(std::upper_bound(ends.begin(),ends.end()-1,metres)-ends.begin());
@@ -32,6 +34,8 @@ struct Itinerary {
     // Distance anchors keep the light identical for a slow traffic queue,
     // a fast pass, and a sampled run. There is no clock jump at a waypoint.
     float hourAt(float metres) const {
+        if (time==Time::Day) return 12.f;
+        if (time==Time::Night) return 0.f;
         if (metres<ends[0]) return 16.f+2.f*rf::clamp(metres/ends[0]);
         if (metres<ends[1]) return 18.f+2.f*(metres-ends[0])/(ends[1]-ends[0]);
         if (metres<stadiumPass) return 20.f+(metres-ends[1])/(stadiumPass-ends[1]);
@@ -51,7 +55,7 @@ struct Itinerary {
         return std::clamp(azimuth*.82f,-1.13f,1.13f)*ease((d+690.f)/330.f)*ease((185.f-d)/230.f);
     }
 
-    explicit Itinerary(const OpenWorld& world) {
+    explicit Itinerary(const OpenWorld& world,Time clock=Time::Route):time(clock) {
         const auto& city=cityLayout();
         const auto pin=[&](DestinationKind kind) {
             for (const auto& dest:world.waypoints()) if (dest.destination==kind) return dest;
@@ -122,7 +126,7 @@ struct Itinerary {
             if (d<ends[1]-1200.f) return "East approach";
             if (d<ends[1]+1200.f) return "City centre";
             if (d<stadiumPass-690.f) return "M40 approach";
-            if (d<stadiumPass+270.f) return "Stadium at night";
+            if (d<stadiumPass+270.f) return time==Time::Day?"Stadium by day":"Stadium at night";
             if (d<ends.back()-1100.f) return "Airport approach";
             return "Airport";
         };
@@ -130,7 +134,7 @@ struct Itinerary {
         // both directions. All four legs use one continuous simulation clock.
         for (auto& p:line) {
             const auto s=sector(p.metres);
-            const float top=s=="City centre" || s=="Southhaven" || s=="Airport"?37.f:s=="Hills" || s=="Stadium at night"?50.f:76.f;
+            const float top=s=="City centre" || s=="Southhaven" || s=="Airport"?37.f:s=="Hills" || s.starts_with("Stadium ")?50.f:76.f;
             const auto bend=rf::length(pointAt(p.metres-10.f)+pointAt(p.metres+10.f)-p.position*2.f);
             p.limit=std::clamp(std::sqrt(1000.f/std::max(bend,.01f)),6.f,top);
         }

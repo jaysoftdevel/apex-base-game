@@ -284,9 +284,10 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
         const bool software=tier==PerformanceTier::Software;
         s=gfx::GraphicsSettings::legacy();
         s.antiAliasing=fast?A::SMAA:A::FXAA;
-        s.renderScale=fast?.90f:software?.60f:.75f;
+        // Trim the 3D framebuffer while leaving UI, anti-aliasing and near detail intact.
+        s.renderScale=fast?.85f:software?.57f:.70f;
         s.upscaler=gfx::Upscaler::Spatial;
-        s.viewDistance=fast?1200.f:cityMinimumViewDistance;
+        s.viewDistance=fast?1120.f:cityMinimumViewDistance;
         s.textureQuality=fast?gfx::TextureQuality::Medium:gfx::TextureQuality::Low;
         s.anisotropy=fast?8:software?2:4;
         s.shadows=software?Q::Off:Q::Low;

@@ -54,7 +54,7 @@ const svg=(parent,tag,attributes,txt='')=>{
  Object.entries(attributes).forEach(([k,v])=>n.setAttribute(k,v));n.textContent=txt;parent.appendChild(n);return n;
 };
 put('version',m.game+'  /  '+m.preset+'  /  '+m.mode+(m.presentation?'  /  '+m.presentation:'')+(m.route_complete==='0'?'  /  Short run':''));
-put('info',km(+m.distance_m)+'  ·  '+(m.car||'unknown vehicle')+'  ·  Heavy rain  ·  16:00–22:00  ·  '+m.width+' × '+m.height+' internal  ·  '+m.output_width+' × '+m.output_height+' output');
+put('info',km(+m.distance_m)+'  ·  '+(m.car||'unknown vehicle')+'  ·  '+m.weather+'  ·  '+m.width+' × '+m.height+' internal  ·  '+m.output_width+' × '+m.output_height+' output');
 put('device',m.adapter+'   /   '+m.backend+(soft?'  ·  Software rendering. Hardware GPU counters unavailable.':''));
 if(m.vsync_disabled==='0') el('device').append('  ·  The display refresh rate may cap FPS. VSync control was unavailable.');
 if(soft || m.vsync_disabled==='0')el('device').className="warn";
@@ -82,7 +82,9 @@ const pins=[['Docks',3782,-3380,8,2],['Overlook',-3080,-2784,-32,23],['Centre',0
 if(m.stadium_m) pins.push(['Stadium',-2012,1900,6,-5]);
 if(m.stadium_sim_s){
  const t=Math.round(+m.stadium_sim_s);
- el('info').append('  ·  M40 stadium at 21:00, '+Math.floor(t/60)+':'+String(t%60).padStart(2,'0')+' into the simulation');
+ const minute=Math.round(60*Number(m.stadium_hour??21))%1440;
+ const clock=String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');
+ el('info').append('  ·  M40 stadium at '+clock+', '+Math.floor(t/60)+':'+String(t%60).padStart(2,'0')+' into the simulation');
 }
 for (const [name,x,z,dx,dz] of pins){
  const [a,b]=xy(x,z);
@@ -178,11 +180,12 @@ function selectGroup(){
  for(const tr of el('sections').children)tr.classList.toggle('active',tr.dataset.section===selector.value);
 }
 selector.onchange=selectGroup;
-if(m.stadium_sim_s && points.some(f=>f[0]==='Stadium at night')){
+const stadium=points.find(f=>f[0].startsWith('Stadium '))?.[0];
+if(m.stadium_sim_s && stadium){
  const pass=el('stadium');
  pass.hidden=false;
  pass.onclick=()=>{
-  selector.value='Stadium at night';
+  selector.value=stadium;
   selectGroup();
   // Sparse runs can straddle the exact crossing. Inspect the nearest draw.
   const gap=f=>Math.abs(f[3]-Number(m.stadium_m));

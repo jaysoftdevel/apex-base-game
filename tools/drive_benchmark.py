@@ -66,7 +66,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7", "glassport-8"}:
+    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7", "glassport-8", "glassport-9"}:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -172,11 +172,11 @@ def compare(reports, destination):
         del frames, steps
     reference, first = data[0]
     live = reference["mode"] == "live"
-    keys = ("recipe", "preset", "mode", "car", "backend", "adapter", "width", "height",
+    keys = ("recipe", "preset", "mode", "car", "weather", "time_of_day", "weather_id", "backend", "adapter", "width", "height",
             "output_width", "output_height", "software", "presentation", "logical_cpus", "worker_threads", "vsync_disabled", "requested_seconds", "route_length_m")
     for meta, frames in data[1:]:
         if any(meta.get(k) != reference.get(k) for k in keys):
-            raise ValueError("Runs use different routes, hardware, displays or presets")
+            raise ValueError("Runs use different routes, hardware, displays or presets, cars or conditions")
         if live:
             continue
         if (meta["steps"] != reference["steps"] or len(frames) != len(first) or
@@ -278,7 +278,7 @@ def summarize(folder, workbook=None):
     if "stadium_sim_s" in run:
         seconds = round(float(run["stadium_sim_s"]))
         lines.append(f"The car passed Glassport Stadium on the M40 at {float(run['stadium_m']) / 1000:.2f} km "
-                     f"after {seconds//60}:{seconds%60:02d} of simulated driving. The in-game clock read 21:00.")
+                     f"after {seconds//60}:{seconds%60:02d} of simulated driving. The in-game clock read {benchmark_book.stadium_clock(run)}.")
     if "worker_threads" in run:
         lines.append(f"The process has access to {run['logical_cpus']} logical CPUs. "
                      f"The renderer has {run['worker_threads']} worker threads. "
@@ -517,7 +517,7 @@ def summarize(folder, workbook=None):
 
 
 def select_preset():
-    print("Southhaven > Glassport Hills > City Centre > M40 Stadium (21:00) > Airport")
+    print("Southhaven > Glassport Hills > City Centre > M40 Stadium > Airport")
     print("1  Minimal     2  Performance     3  High     4  Max")
     while True:
         reply = input("Graphics preset [1]  ").strip().lower() or "1"
@@ -528,8 +528,22 @@ def select_preset():
         print("Enter 1 to 4, or the preset name.")
 
 
+def scenario_key(value):
+    return value.strip().lower().replace("_", "-").replace(" ", "-")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Drive Glassport live on the desktop with traffic, rain, HUD and audio.")
+    parser = argparse.ArgumentParser(description="Drive Glassport live on the desktop with traffic, HUD and audio.")
+    parser.add_argument("--list-cars", action="store_true", help="List playable IDs and showroom names, then exit.")
+    parser.add_argument("--car", type=scenario_key, metavar="MODEL",
+                        help='Playable ID or quoted showroom name, e.g. "Camaro V8". Default caldera-r.')
+    clock = parser.add_mutually_exclusive_group()
+    clock.add_argument("--time", "--time-of-day", type=scenario_key, choices=("route","day","night"),
+                       help="Route clock (default 16:00 to 22:00), fixed noon or fixed midnight.")
+    clock.add_argument("--day", dest="time", action="store_const", const="day", help="Use fixed noon.")
+    clock.add_argument("--night", dest="time", action="store_const", const="night", help="Use fixed midnight.")
+    parser.add_argument("--weather", type=scenario_key, choices=("clear","overcast","showers","heavy-rain","sea-fog"),
+                        help="Set the sky and road conditions for the whole run. Default heavy-rain.")
     parser.add_argument("--preset", type=str.lower, choices=PRESETS, help="Omit to choose before launch.")
     parser.add_argument("--runs", type=int, default=1, choices=range(1,6),
                         help="Repeat in fresh processes, retaining the driver cache, and compare the same stations.")
@@ -550,6 +564,15 @@ def main():
     parser.add_argument("--workbook", type=Path, help="Common .xlsx history. Defaults to the output directory.")
     parser.add_argument("--report", type=Path, help="Recreate a summary from a completed trace without running the game.")
     args = parser.parse_args()
+    command = ([sys.executable, "-B", str(ROOT / "tools/windows.py"), "run", "--release", "--dx12"]
+               if os.name == "nt" else ["bash", str(ROOT / "run.sh"), "--release"])
+    if args.list_cars:
+        subprocess.run(command + ["--list-benchmark-cars"], cwd=ROOT, check=True)
+        return
+    if args.car is not None and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.car):
+        parser.error("--car needs a playable ID or showroom name. Try --list-cars.")
+    if args.report and (args.time or args.weather or args.car):
+        parser.error("--report uses the car, clock and weather stored in the recorded run.")
     if args.workbook and args.workbook.suffix.lower() != ".xlsx":
         parser.error("--workbook needs an .xlsx file")
     dest = args.output.resolve()
@@ -572,6 +595,10 @@ def main():
     dest.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix=f"drive-{preset}-", dir=dest))
     opts = []
+    for key in ("car", "time", "weather"):
+        value = getattr(args, key)
+        if value is not None:
+            opts.extend(("--" + key, value))
     for key in ("sampled", "preset_scale", "native", "windowed", "offscreen", "fixed_step", "snapshot"):
         if getattr(args, key):
             opts.append("--" + key.replace("_","-"))
@@ -579,8 +606,6 @@ def main():
         opts += ["--size", args.size.lower()]
     if args.seconds:
         opts += ["--seconds", str(args.seconds)]
-    command = ([sys.executable, "-B", str(ROOT / "tools/windows.py"), "run", "--release", "--dx12"]
-               if os.name == "nt" else ["bash", str(ROOT / "run.sh"), "--release"])
     mode = "sampled" if args.sampled else "fixed step" if args.fixed_step else "live"
     surface = "offscreen" if args.offscreen else "windowed" if args.windowed else "fullscreen"
     size = "desktop" if surface == "fullscreen" else args.size or "1280x720"

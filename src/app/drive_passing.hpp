@@ -1,5 +1,6 @@
 #pragma once
 #include "drive_route.hpp"
+#include <limits>
 
 namespace relay::app::drive {
 
@@ -12,8 +13,11 @@ struct PassLane {
 };
 struct PassRoad {
     const void* road{};
-    std::array<PassLane,5> choices{};
+    // A six-lane avenue can offer two other through lanes and all
+    // three opposing lanes. The host of a two-lane exit also fits.
+    std::array<PassLane,2*Highway::lanesPerDirection> choices{};
     unsigned count{};
+    bool parallelConnector{},divided{};
     float toThrough{}; // distance left to the outside mainline lane
     void add(float shift,PassKind kind) { choices[count++]={shift,kind}; }
     bool supports(PassLane lane) const {
@@ -62,10 +66,12 @@ inline PassRoad passRoad(const Pose& p) {
             if (rf::dot(p.heading,deck->direction)<.97f ||
                 std::abs(std::abs(deck->offset)-Highway::rampLaneWidth*.5f)>.5f) return {};
             r.road=&road;
+            r.parallelConnector=true;
             r.add(-side*Highway::rampLaneWidth,PassKind::Regular);
             return r;
         }
         if (!road.mainline() || rf::dot(p.heading,deck->direction)*sign<.97f) return {};
+        r.divided=true;
         const float d=std::abs(deck->offset);
         constexpr float outer=Highway::laneCenter(Highway::lanesPerDirection-1u);
         if (d>outer+.52f) {
@@ -91,6 +97,15 @@ inline PassRoad passRoad(const Pose& p) {
                 r.road=&road;
                 r.add(Highway::auxiliaryLaneCenter-outer,PassKind::Regular);
             }
+            // Where a full collector runs parallel to the mainline, the
+            // other through lanes can also be reached. A changing offset
+            // in the taper invalidates these extra choices in supports().
+            if (r.count && width>=Highway::auxiliaryLaneWidth-.01f) {
+                for (unsigned i=Highway::lanesPerDirection;i>0;--i) {
+                    const float x=d-Highway::laneCenter(i-1);
+                    if (x>r.choices[0].shift+2.8f) r.add(x,PassKind::Multiple);
+                }
+            }
             return r;
         }
         const int base=int(std::round((d-Highway::laneCenter(0))/Highway::laneWidth));
@@ -103,8 +118,8 @@ inline PassRoad passRoad(const Pose& p) {
         }
         // Only a full-width exit pocket counts. A shoulder, a tapered gore
         // and the on-ramp acceleration lane are never passing candidates.
-        if (base==int(Highway::lanesPerDirection)-1 &&
-            road.at(deck->distance).auxiliary(side)>=Highway::auxiliaryLaneWidth-.01f) {
+        const float auxiliary=road.at(deck->distance).auxiliary(side);
+        if (auxiliary>=Highway::auxiliaryLaneWidth-.01f) {
             for (const auto& branch:city.highway().sections()) {
                 if (!branch.hasDeparture()) continue;
                 if ((branch.connector()?branch.sourceHighway:branch.mergeHighway)!=deck->section ||
@@ -113,7 +128,10 @@ inline PassRoad passRoad(const Pose& p) {
                 float remaining=(end-deck->distance)*sign;
                 if (road.ring()) remaining=road.station(remaining);
                 if (remaining>30.f && remaining<Highway::accelerationLength(deck->section)) {
-                    r.add(Highway::laneCenter(unsigned(base))-Highway::auxiliaryLaneCenter,PassKind::Turn);
+                    const float first=Highway::laneCenter(unsigned(base))-Highway::auxiliaryLaneCenter;
+                    r.add(first,PassKind::Turn);
+                    if (branch.connector() && auxiliary>=2.f*Highway::auxiliaryLaneWidth-.01f)
+                        r.add(first-Highway::auxiliaryLaneWidth,PassKind::Turn);
                     break;
                 }
             }
@@ -143,9 +161,48 @@ inline PassRoad passRoad(const Pose& p) {
             std::abs(delta)>1?PassKind::Multiple:PassKind::Regular;
         r.add(float(delta)*w,kind);
     }
-    if (base==0 && !road.dividedParkway() && !road.airportAccess && road.kind!=StreetKind::Bridge)
-        r.add(w,PassKind::Opposing);
+    // Cross only painted centrelines. Measure from the actual route
+    // lane, including any intervening lanes in BOTH directions.
+    if (!road.dividedParkway() && !road.airportAccess && road.kind!=StreetKind::Bridge)
+        for (unsigned i=0;i<road.lanesPerDirection();++i)
+            r.add((float(base)+1.f+float(i))*w,PassKind::Opposing);
     return r;
+}
+
+// A route can change lane underneath a pending pass. Project the nearby
+// mainline centre segments into the guide frame, even where an overlapping
+// ramp wins the deck-height query. Keep emergency openings reserved, too.
+// The swept box encloses every orientation about the car's mass origin
+// until the next guidance step, including the front and rear overhangs.
+inline float medianLimit(const Pose& path,const CarSpec& car,float advance) {
+    const auto& highway=cityLayout().highway();
+    const auto left=rf::normalized(rf::cross(V3{0,1,0},path.heading));
+    const auto forward=rf::cross(left,V3{0,1,0});
+    const float radius=std::hypot(.5f*car.width,.5f*car.length+std::abs(car.massCenter()));
+    const float reserve=radius+Highway::medianHalfWidth+.45f;
+    float limit=std::numeric_limits<float>::infinity();
+    const float reach=advance+reserve;
+    const V3 extent{reach,0,reach};
+    for (const auto [road,from]:highway.nearby(path.position-extent,path.position+extent)) {
+        const auto& section=highway.sections()[road];
+        if (!section.mainline()) continue;
+        auto a=section.stations[from].center-path.position;
+        auto b=section.stations[from+1].center-path.position;
+        float start=rf::dot(a,forward),end=rf::dot(b,forward);
+        if (start>end) {
+            std::swap(start,end);
+            std::swap(a,b);
+        }
+        if (start>advance+reserve || end< -reserve) continue;
+        const float span=std::max(.0001f,end-start);
+        const auto first=rf::mix(a,b,rf::clamp((-reserve-start)/span));
+        const auto last=rf::mix(a,b,rf::clamp((advance+reserve-start)/span));
+        if (std::min(first.y,last.y)>2.f || std::max(first.y,last.y)< -2.f) continue;
+        const float x=rf::dot(first,left),y=rf::dot(last,left);
+        if (std::max(x,y)<=0.f) continue;
+        limit=std::min(limit,std::max(0.f,std::min(x,y)-reserve));
+    }
+    return limit;
 }
 
 // Coordinates in the local route frame. Sweep the entire interval, including
@@ -154,6 +211,18 @@ struct PassTraffic {
     float s,x,v,drift,length,width;
     unsigned id;
     bool aligned,opposite;
+    // Simultaneous longitudinal and lateral overlap within one segment of
+    // the planned trajectory. x0 and x1 are positions at t0 and t1.
+    bool crosses(float x0,float x1,float s0,float s1,float t0,float t1,float extra) const {
+        const float dt=t1-t0;
+        const float lateral=(x1-x0)/dt;
+        const float longitudinal=(s1-s0)/dt;
+        auto relative=*this;
+        relative.x+=lateral*t0-x0;
+        relative.drift-=lateral;
+        relative.s+=longitudinal*t0-s0;
+        return relative.intersects(0.f,0.f,t0,t1,longitudinal,extra);
+    }
     bool intersects(float lo,float hi,float t0,float t1,float speed,float extra) const {
         const auto clip=[&](float start,float rate,float a,float b) {
             if (std::abs(rate)<.001f) return start>=a && start<=b;

@@ -21,7 +21,6 @@ using Kind=drive::Itinerary::Kind;
 constexpr unsigned rate=drive::Itinerary::hz, ticks=drivingHz/rate, warmup=12, drain=8;
 static_assert(drivingHz%rate==0);
 constexpr float framePeriod=1.f/rate;
-constexpr auto model=CarClass::CalderaR; // Largest LOD0 mesh remaining in the playable fleet.
 
 double ms(Clock::duration d) { return std::chrono::duration<double,std::milli>(d).count(); }
 std::optional<double> cpuDelta(std::optional<double> a,std::optional<double> b) {
@@ -65,6 +64,9 @@ std::ofstream reportFile(const std::filesystem::path& path) {
 
 void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset,DriveConfig config,
                           Clock::time_point launched,LoadingScreen* loading) {
+    const auto& scenario=config.scenario;
+    const auto model=scenario.model;
+    auto conditions=scenario.prepareWeather();
     const bool live=!config.fixedStep;
     const bool sampled=config.sampled;
     const auto driver=platform_.graphicsDriver();
@@ -105,7 +107,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             width!=platform_.width || height!=platform_.height)
             throw std::runtime_error("Display size changed. Keep the benchmark visible and restart the run.");
     };
-    const drive::Itinerary route(layout_);
+    const drive::Itinerary route(layout_,scenario.time);
     std::vector<float> windows;
     if (sampled) {
         const auto plan=route.schedule(true);
@@ -142,7 +144,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-8\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-9\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -150,13 +152,19 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         <<"\nvsync_disabled="<<unsynced<<"\naudio_device="<<audio_.available()<<"\nrequested_seconds="<<config.seconds
         <<"\npreset="<<presetName(preset)<<"\nrender_scale="<<settings.renderScale
         <<"\nmode="<<(live?"live":sampled?"sampled":"continuous")<<"\ncar="<<vehicleAssetStem(model)
-        <<"\nweather=heavy rain, saturated roads, 16:00 to 22:00\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / M40 Stadium at night / Glassport International Airport"
+        <<"\nweather="<<(scenario.weather==Weather::HeavyRain?"heavy rain":weatherName(scenario.weather))
+        <<(conditions.wetness>=1.f?", saturated roads, ":conditions.wetness>0.f?", wet roads, ":", dry roads, ")
+        <<scenario.clockLabel()<<"\ntime_of_day="<<(scenario.time==drive::Time::Route?"route":scenario.time==drive::Time::Day?"day":"night")
+        <<"\nweather_id="<<drive::optionKey(weatherName(scenario.weather))<<"\nwetness="<<conditions.wetness
+        <<"\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / M40 "
+        <<route.at(route.stadiumPass).sector<<" / Glassport International Airport"
         <<"\nroute_length_m="<<route.ends.back()<<"\noverlook_m="<<route.ends[0]<<"\ncentre_m="<<route.ends[1]
         <<"\nstadium_m="<<route.stadiumPass<<"\nstadium_hour="<<route.hourAt(route.stadiumPass)
         <<"\nphysics_hz="<<drivingHz<<"\nticks_per_step="<<(live?0:ticks)
         <<"\nwarmup="<<warmup<<"\n";
     metadata.flush();
     std::cout<<"Driving "<<route.ends.back()<<" m with "<<vehicleAssetStem(model)<<", "<<presetName(preset)
+             <<", "<<scenario.clockLabel()<<", "<<weatherName(scenario.weather)
              <<(live?", real-time frontend clock":sampled?", sampled test":", fixed-step test")<<"\n"
              <<(platform_.window?std::string("F12 saves a ")+screenshotLabel(menu_.screenshotFormat)+
                   " in the run's screenshots folder.\n":"")
@@ -171,6 +179,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     scene_.warmCity(start.position,150.f,progress);
     Race actor(layout_,model,{},start.position,start.heading);
     actor.addCityScenery(scene_.cityArt());
+    conditions.hours=route.hourAt(0.f);
+    conditions.seconds=120.;
+    actor.setWeather(conditions);
     actor.setTrafficEnabled(true);
     actor.carLights=true;
     actor.setAirTrafficClock(-1.,31u); // Follow the replay weather clock, even offscreen.
@@ -225,7 +236,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         row.pose=pilot->pose();
         const auto& pose=row.pose;
         const float hour=route.hourAt(pose.metres);
-        actor.setWeather({Weather::HeavyRain,120.+elapsed,hour,.97f,1.f,.42f,1.f,{5.2f,0,-2.1f}});
+        conditions.seconds=120.+elapsed;
+        conditions.hours=hour;
+        actor.setWeather(conditions);
         row.simStart=ms(began-launched);
         const auto beforeNav=Clock::now();
         const auto revision=nav.revision();

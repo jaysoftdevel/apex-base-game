@@ -4,6 +4,7 @@
 #include "scene.hpp"
 #include "driving_condition.hpp"
 #include "driving_pipeline.hpp"
+#include "drive_scenario.hpp"
 #include "input.hpp"
 #include "preferences.hpp"
 #include "temporal_scale_budget.hpp"
@@ -37,6 +38,7 @@ struct DrivingAdvance {
 using DrivingFrames=DrivingPipeline<Controls,DrivingAdvance>;
 
 struct DriveConfig {
+    drive::Scenario scenario;
     bool sampled{},presetScale{},fixedStep{},snapshot{},native{};
     float initialScale(GraphicsPreset preset,float scale,int height) const {
         if (native) return 1.f;

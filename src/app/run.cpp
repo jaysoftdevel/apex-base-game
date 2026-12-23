@@ -45,6 +45,11 @@ int runApexRelay(int argc,char** argv) {
             std::cout<<"Apex Relay "<<APEX_RELAY_VERSION<<'\n';
             return 0;
         }
+        if (argc==2 && std::string_view(argv[1])=="--list-benchmark-cars") {
+            for (auto model:playableCars)
+                std::cout<<vehicleAssetStem(model)<<"  "<<carSpec(model).name<<'\n';
+            return 0;
+        }
         configureWindowIdentity();
         constexpr auto desktopRendering=rf::DesktopRendering::PreferNative;
 #ifdef _WIN32
@@ -59,6 +64,7 @@ int runApexRelay(int argc,char** argv) {
         std::string_view driveSize;
         std::optional<GraphicsPreset> drivePreset;
         if (drive) {
+            bool haveCar=false,haveTime=false,haveWeather=false;
             bool valid=argc>=5 && *argv[2] && std::string_view(argv[3])=="--preset";
             if (valid) {
                 std::string value=argv[4];
@@ -69,7 +75,26 @@ int runApexRelay(int argc,char** argv) {
                 if (value=="MAX") drivePreset=GraphicsPreset::Max;
                 for (int i=5;i<argc;++i) {
                     const std::string_view option=argv[i];
-                    if (option=="--sampled" && !driveConfig.sampled) driveConfig.sampled=true;
+                    if (option=="--car" && !haveCar && i+1<argc) {
+                        haveCar=true;
+                        const auto model=drive::selectCar(argv[++i]);
+                        if (!model) {
+                            std::cerr<<"Unknown playable car '"<<argv[i]<<"'. Use --list-cars in the benchmark launcher.\n";
+                            return 2;
+                        }
+                        driveConfig.scenario.model=*model;
+                    } else if (option=="--time" && !haveTime && i+1<argc) {
+                        haveTime=true;
+                        const auto key=drive::optionKey(argv[++i]);
+                        if (key=="day") driveConfig.scenario.time=drive::Time::Day;
+                        else if (key=="night") driveConfig.scenario.time=drive::Time::Night;
+                        else if (key!="route") valid=false;
+                    } else if (option=="--weather" && !haveWeather && i+1<argc) {
+                        haveWeather=true;
+                        const auto weather=drive::selectWeather(argv[++i]);
+                        if (weather) driveConfig.scenario.weather=*weather;
+                        else valid=false;
+                    } else if (option=="--sampled" && !driveConfig.sampled) driveConfig.sampled=true;
                     else if (option=="--snapshot" && !driveConfig.snapshot) driveConfig.snapshot=true;
                     else if (option=="--offscreen" && !driveOffscreen) driveOffscreen=true;
                     else if (option=="--fixed-step" && !driveConfig.fixedStep) driveConfig.fixedStep=true;
@@ -91,6 +116,7 @@ int runApexRelay(int argc,char** argv) {
             if (!valid || !drivePreset || (driveWindow && driveOffscreen) ||
                 (driveConfig.seconds && driveConfig.fixedStep)) {
                 std::cerr<<"Usage: apex-relay --drive-benchmark DIRECTORY --preset minimal|performance|high|max "
+                           "[--car MODEL] [--time route|day|night] [--weather clear|overcast|showers|heavy-rain|sea-fog] "
                            "[--windowed | --offscreen] [--size WIDTHxHEIGHT] [--fixed-step | --sampled | --seconds N] [--preset-scale | --native] [--snapshot]\n";
                 return 2;
             }
@@ -189,7 +215,7 @@ int runApexRelay(int argc,char** argv) {
         }
         if (argc>1 && !devGarage && !tracePerformance && !drive && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
             std::cerr<<"Usage: apex-relay [--version | --capture DIRECTORY | --render-profile DIRECTORY] [--windowed]\n"
-                "       apex-relay --drive-benchmark DIRECTORY --preset minimal|performance|high|max [--windowed | --offscreen] [--size WIDTHxHEIGHT] [--fixed-step | --sampled | --seconds N] [--preset-scale | --native] [--snapshot]\n"
+                "       apex-relay --drive-benchmark DIRECTORY --preset minimal|performance|high|max [--car MODEL] [--time route|day|night] [--weather clear|overcast|showers|heavy-rain|sea-fog] [--windowed | --offscreen] [--size WIDTHxHEIGHT] [--fixed-step | --sampled | --seconds N] [--preset-scale | --native] [--snapshot]\n"
                 "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --minimal-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
                 "       apex-relay --max-profile DIRECTORY [--size WIDTHxHEIGHT] [--windowed]\n"
