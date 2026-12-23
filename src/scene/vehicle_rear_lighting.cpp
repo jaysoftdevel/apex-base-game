@@ -11,16 +11,19 @@ namespace {
 constexpr Color rearRed{1.f,.042f,.018f,1.f};
 }
 
-void Scene::drawBrakeGlow(const RearLights& rear,float gain,float night) {
+void Scene::drawRearLensGlow(const RearLights& rear,float gain,float night) {
     const auto& art=*rear.art;
     const auto& damage=*rear.damage;
     const auto& shape=art.brakes(rear.lod);
-    const auto draw=[&](const BrakeLens& lens,V3 axis,float output) {
+    // Both circuits share the actual curved lens samples. The centre stop
+    // lamp belongs exclusively to the brake circuit.
+    const float running=night*rear.running*(rear.index==0u?.32f:.42f);
+    const auto draw=[&](const BrakeLens& lens,V3 axis,float output,float base) {
         if (!lens.count || output<=0.f) return;
         const auto normal=rf::normalized(rf::transformVector(rear.pose,axis));
         const auto eye=rear.eye-rf::transformPoint(rear.pose,lens.centre);
         const float facing=smooth(.04f,.66f,rf::dot(normal,rf::normalized(eye)));
-        const float energy=gain*rear.brake*rear.visibility*output*facing;
+        const float energy=gain*(base+rear.brake)*rear.visibility*output*facing;
         if (energy<.002f) return;
         // Weight a continuous strip by covered length. Changing tessellation
         // or detail level must not multiply the energy of the halo.
@@ -37,15 +40,15 @@ void Scene::drawBrakeGlow(const RearLights& rear,float gain,float night) {
     for (unsigned side=0;side<2;++side) {
         const float output=art.lampOutput(damage,side,false,rear.lod);
         intact+=.5f*output;
-        draw(shape.side[side],art.lamp(VehicleLampKind::Tail,side,rear.lod).normal,output);
+        draw(shape.side[side],art.lamp(VehicleLampKind::Tail,side,rear.lod).normal,output,running);
     }
-    if (shape.stop.count && !damage.missing(shape.onBumper?CrashPart::RearBumper:CrashPart::RearDeck))
-        draw(shape.stop,{0,0,-1},shape.onBumper?1.f:intact);
+    if (rear.brake>0.f && shape.stop.count && !damage.missing(shape.onBumper?CrashPart::RearBumper:CrashPart::RearDeck))
+        draw(shape.stop,{0,0,-1},shape.onBumper?1.f:intact,0.f);
 }
 
 void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float pixelsAtOneMetre,
                           float night,float fog,float reach) {
-    if (rear.distance<=24.f || rear.distance>=npcRearRange(reach,fog)) return;
+    if (rear.distance>=npcRearRange(reach,fog) || (night<=0.f && rear.distance<=24.f)) return;
     const float emission=npcRearIntensity(rear.distance,night,fog,reach,rear.brake)*rear.visibility;
     if (emission<.003f) return;
     const float appearance=smooth(24.f,72.f,rear.distance);
@@ -67,7 +70,12 @@ void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float p
         const float metresPerPixel=depth/pixelsAtOneMetre;
         const float unresolved=1.f-smooth(.72f,1.9f,lensSize/metresPerPixel);
         const float handoff=std::max(unresolved,geometryHandoff);
-        const float strength=emission*output*facing*appearance*handoff;
+        // Some simplified meshes have locators but no sampled brake strip.
+        // Transfer smoothly from the fitted strip to the unresolved core.
+        const bool strip=art.brakes(rear.lod).side[side].count!=0u;
+        const float support=strip?smooth(24.f,55.f,rear.distance):1.f;
+        const float near=night*rear.running*.43f*support;
+        const float strength=emission*output*facing*rf::mix(near,1.f,appearance*handoff);
         if (strength<.003f) continue;
         // Hold the red source over roughly one internal pixel when the car mesh
         // is gone. Stay on the lens near the car and retain depth occlusion.
@@ -88,7 +96,7 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float capac
     const bool refined=options_.geometry>=3u && options_.localLights>=3u;
     const float dry=refined?.126f*(1.f-reflection):0.f;
     const float brakeDry=player && !refined?.088f*(1.f-reflection):dry;
-    const float flux=(2.6f*rear.running*(dry+reflection)+
+    const float flux=((player?4.1f:3.2f)*rear.running*(dry+reflection)+
         (player?16.8f:10.7f)*rear.brake*(brakeDry+reflection))*rear.visibility*capacityFade;
     if (flux<=0.f) return;
     const auto& art=*rear.art;

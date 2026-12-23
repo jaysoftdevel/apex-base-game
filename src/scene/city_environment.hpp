@@ -32,6 +32,12 @@ inline CityLightLevels applyCityEnvironment(gfx::Environment& environment,const 
     const float seaMist=smooth(.17f,.91f,weather.fog);
     const float rain=smooth(.02f,.95f,weather.rain);
     const float poorVisibility=std::max(seaMist,.67f*rain);
+    // A depth tap can see the same wheel or sill at several discrete
+    // distances across the reflected beam. Once a film forms, keep
+    // mapped shadows and the vehicle's tyre/underbody patches, but
+    // skip this second screen-space approximation of their occlusion.
+    if (weather.wetness>.012f || weather.rain>.015f)
+        environment.contactShadows=false;
     const float wetGround=smooth(.10f,.92f,weather.wetness);
 
     // Keep broad cloud extinction separate from wavelength-dependent clear-air absorption.

@@ -3,14 +3,14 @@
 #include "scenery/windows.hpp"
 
 #include <array>
-#include <cstdint>
+#include <bitset>
 #include <stdexcept>
 
 namespace relay::test {
 
 inline void windowRooms() {
     using namespace scenery;
-    static_assert(roomStyleCount==36u);
+    static_assert(roomStyleCount==72u);
     std::array<bool,Count> darkSlots{};
     for (unsigned i=0;i<roomStyleCount;++i) {
         const auto lit=roomBackdrop(i),dark=darkRoomFinish(lit);
@@ -20,7 +20,7 @@ inline void windowRooms() {
         darkSlots[dark]=true;
     }
 
-    std::uint64_t on=0,off=0;
+    std::bitset<roomStyleCount> on,off;
     for (const auto kind:{BuildingKind::House,BuildingKind::Rowhouse,BuildingKind::Apartments,
             BuildingKind::Shop,BuildingKind::Workshop,BuildingKind::Office,BuildingKind::Tower}) {
         for (unsigned seed=0;seed<2048u;++seed) {
@@ -31,11 +31,10 @@ inline void windowRooms() {
             const bool office=kind==BuildingKind::Office || kind==BuildingKind::Tower;
             if ((family==ServerRoom && !office) || (office && family==LaundryRoom))
                 throw std::runtime_error("An interior was selected for an unsuitable building use");
-            (windowOccupied(kind,seed)?on:off)|=std::uint64_t{1}<<roomStyleIndex(finish);
+            (windowOccupied(kind,seed)?on:off).set(roomStyleIndex(finish));
         }
     }
-    const auto all=(std::uint64_t{1}<<roomStyleCount)-1u;
-    if (on!=all || off!=all)
+    if (!on.all() || !off.all())
         throw std::runtime_error("Every interior must be reachable in both occupied and empty windows");
 }
 

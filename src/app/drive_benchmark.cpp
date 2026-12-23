@@ -37,7 +37,7 @@ struct Sample {
     Control control{};
     Kind kind=Kind::Timed;
     unsigned physicsTicks{};
-    bool reset{};
+    bool reset{},seek{};
     float delta{};
     Race::DriveTimes times;
     std::uint64_t id{};
@@ -92,12 +92,18 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     };
     std::optional<Controls> controls;
     bool requestShot=false;
+    std::optional<float> hover,seekRequest;
+    unsigned seeks=0;
     const auto pump=[&] {
         if (!controls) return;
         // Consume the same SDL event queue as a normal drive. Keep steering
         // scripted, and never time hidden or resized frames as full-screen work.
         const auto input=controls->poll(false,true,false);
         if (input.screenshot && !input.lostFocus) requestShot=true;
+        if (live) {
+            hover=input.lostFocus?std::nullopt:DriveTimeline::hit(input.ui.x,input.ui.y);
+            if (input.ui.click && hover) seekRequest=hover;
+        }
         if (input.quit || input.ui.back) throw jsd::shell::StartupCancelled{};
         const int width=platform_.width,height=platform_.height;
         platform_.dimensions();
@@ -190,7 +196,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         loading->update("Starting benchmark",1.f,true);
         if (loading->skipRequested()) throw jsd::shell::StartupCancelled{};
     }
-    if (platform_.window) controls.emplace(platform_);
+    if (platform_.window) {
+        controls.emplace(platform_);
+        if (live) SDL_ShowCursor(1);
+    }
     scene_.cameraCut();
     effects_.clear();
     effects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
@@ -233,6 +242,14 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             totalTicks+=ticks;
             elapsed=double(i)/rate;
         }
+        // The SDL thread hands over one click between submissions. Apply
+        // it in the simulation slot before navigation, traffic and physics.
+        if (i && seekRequest) {
+            pilot->seek(actor,*seekRequest);
+            seekRequest.reset();
+            row.seek=true;
+            ++seeks;
+        }
         row.pose=pilot->pose();
         const auto& pose=row.pose;
         const float hour=route.hourAt(pose.metres);
@@ -244,7 +261,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         const auto revision=nav.revision();
         // Each stored pose is the result of the previous step. Compare the
         // current leg with the active waypoint, even across a skipped draw.
-        if (!i || selectedLeg!=pose.leg) {
+        if (!i || row.seek || selectedLeg!=pose.leg) {
             nav.select(cityLayout(),pose.position,route.stops[pose.leg]);
             selectedLeg=pose.leg;
         } else nav.update(cityLayout(),pose.position);
@@ -299,7 +316,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     };
     const auto finishStep=[&] {
         // Reset history on the render thread after the simulation has joined.
-        if (samples.back().reset) {
+        if (samples.back().reset || samples.back().seek) {
             scene_.cameraCut();
             effects_.clear();
         }
@@ -314,7 +331,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,false,false,dt);
         const auto& here=samples.back().pose;
         const DriveReadout readout{presetName(preset),here.sector,here.metres/route.ends.back(),
-                                   timedWall*.001,trace.lastUsage()};
+                                   timedWall*.001,trace.lastUsage(),hover,
+                                   hover?route.at(*hover*route.ends.back()).sector:std::string_view{}};
         ui_.driving(actor,layout_,scene_.vehicleArt(model).fitment(),CameraView::Chase,false,false,1u,
             careerCarRating(model,{},car.bodyStyle),{},&nav,scene_.cityArt().mapBuildings,nullptr,dt,nullptr,1.f,live?&readout:nullptr);
         if (live) {
@@ -392,7 +410,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         const auto beforeSubmit=Clock::now();
         const auto job=pipeline.submit(renderer_.preparationJobs(),[&](double seconds,const Input&) {
             if (live) {
-                if (!pilot->done() && (!config.seconds || started-beganDrive<std::chrono::seconds(config.seconds)))
+                if ((!pilot->done() || seekRequest) && (!config.seconds || started-beganDrive<std::chrono::seconds(config.seconds)))
                     simulate(i+1,seconds);
             } else if (!pilot->done()) simulate(i+1,framePeriod);
             return true;
@@ -497,14 +515,14 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
          "sim_start_ms,guide_ms,navigation_ms,route_changed,world_ticks_ms,audio_impacts_tires_ms,submit_start_ms,"
          "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
          "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts,handbrake,screenshot,screenshot_ms,"
-         "city_planning_ms,city_lighting_ms,city_visibility_submit_ms,city_finishing_ms\n";
+         "city_planning_ms,city_lighting_ms,city_visibility_submit_ms,city_finishing_ms,timeline_seek\n";
     // Include skipped draws in the clock. In a short run that stops before
     // the M40 marker no crossing is reported.
     std::uint64_t driveTicks=0;
     for (std::size_t i=0;i<samples.size();++i) {
         const auto& s=samples[i];
         driveTicks+=s.physicsTicks;
-        if (i && samples[i-1].pose.metres<route.stadiumPass && s.pose.metres>=route.stadiumPass)
+        if (i && !s.seek && samples[i-1].pose.metres<route.stadiumPass && s.pose.metres>=route.stadiumPass)
             metadata<<"stadium_sim_s="<<double(driveTicks)/drivingHz<<"\nstadium_step="<<i<<'\n';
         const auto& p=s.pose;
         csv<<i<<','<<p.sector<<','<<p.metres<<','<<p.position.x<<','<<p.position.y<<','<<p.position.z
@@ -528,11 +546,11 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
            <<','<<s.control.handbrake<<','<<s.captured<<','<<s.captureMs;
         if (kind(i)!=Kind::Skip) csv<<','<<s.planningMs<<','<<s.lightingMs<<','<<s.visibilitySubmitMs<<','<<s.finishingMs;
         else csv<<",,,,";
-        csv<<'\n';
+        csv<<','<<s.seek<<'\n';
     }
     csv.close();
     metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks
-            <<"\ndistance_m="<<samples.back().pose.metres<<"\nroute_complete="<<pilot->done()
+            <<"\ndistance_m="<<samples.back().pose.metres<<"\ntimeline_seeks="<<seeks<<"\nroute_complete="<<(pilot->done() && !seeks)
             <<"\ntraffic_resets="<<pilot->resets<<"\nrecovery_metres="<<pilot->recoveryMetres
             <<"\nnpc_contact_starts="<<pilot->contacts<<"\nbraking_ticks="<<pilot->brakingTicks
             <<"\nscreenshot_requests="<<requested<<"\nscreenshots="<<saved<<"\ndrifts="<<pilot->drifts

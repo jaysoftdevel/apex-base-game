@@ -12,6 +12,7 @@ void Scene::drawParkedCars(const ParkedTraffic& parking,const scene_detail::View
         if (!visible(bounds)) return;
         const auto& car=parking.cars[index];
         VehicleLook look{car.paint};
+        look.npc=true;
         look.headlampGain=0.f;
         look.wetness=car.sheltered?0.f:wetness;
         // Stable finish variation even when the visibility list is re-sorted.

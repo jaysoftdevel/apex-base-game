@@ -2,6 +2,7 @@
 #include "drive_clearance.hpp"
 #include "race/ring.hpp"
 #include "app/drive_driver.hpp"
+#include "hud/drive_timeline.hpp"
 #include "city/stadium.hpp"
 #include <algorithm>
 #include <string>
@@ -1855,6 +1856,24 @@ void pavementMaterials() {
 }
 
 void weatherAndSignals() {
+    static_assert(scene_detail::trafficHeadlampGain(1.f)>2.f*scene_detail::trafficHeadlampGain(0.f));
+    static_assert(scene_detail::playerRunningGain(1.f)>8.35f && scene_detail::trafficRunningGain(1.f)>2.64f);
+    static_assert(scene_detail::playerRunningGain(0.f)==1.f && scene_detail::trafficRunningGain(0.f)==1.f);
+    for (unsigned tier=0;tier<4u;++tier) {
+        const auto pool=scene_detail::housePoolRange(tier);
+        const auto reach=scene_detail::houseOpticRange(tier);
+        require(pool>2.f*scene_detail::entranceRange(tier) && reach>scene_detail::opticRange(tier),
+            "Residential lamp range regressed");
+        for (float radius:{pool,reach}) {
+            float last=1.f;
+            for (int i=0;i<=100;++i) {
+                const auto weight=scene_detail::houseApproach(radius*(float(i)/100.f),radius);
+                require(weight<=last && last-weight<.02f,"Abrupt porch transition");
+                last=weight;
+            }
+            require(last==0.f,"Porch energy leaked beyond its reach");
+        }
+    }
     for (unsigned tier=0;tier<4u;++tier) {
         const float reach=scene_detail::opticRange(tier);
         const float pool=scene_detail::entranceRange(tier);
@@ -2010,6 +2029,25 @@ void weatherAndSignals() {
     auto maxLights=gfx::GraphicsSettings::max();
     auto wetNight=midnight.sample();
     wetNight.wetness=1.f;
+    for (auto preset:graphicsPresets) {
+        const auto options=graphics(preset,PerformanceTier::Accelerated);
+        for (auto rain:{0.f,1.f}) {
+            auto road=wetNight;
+            road.rain=rain;
+            gfx::Environment env;
+            env.contactShadows=true;
+            scene_detail::applyCityEnvironment(env,road,options.renderer,{2},options.atmosphere,
+                options.clouds,options.haze,preset==GraphicsPreset::Max);
+            require(!env.contactShadows,"Wet road lighting repeated the screen-space contact taps");
+        }
+        auto dry=wetNight;
+        dry.wetness=dry.rain=0.f;
+        gfx::Environment env;
+        env.contactShadows=true;
+        scene_detail::applyCityEnvironment(env,dry,options.renderer,{2},options.atmosphere,
+            options.clouds,options.haze,preset==GraphicsPreset::Max);
+        require(env.contactShadows,"Dry weather lost the caller's contact-shadow policy");
+    }
     const auto wetLamps=scene_detail::applyCityEnvironment(underpass,wetNight,maxLights,{2},true,
         gfx::Quality::Ultra,true,true);
     require(underpass.diffuseIrradiance.skyMaskEnabled && clearDay.diffuseIrradiance.skyMaskEnabled &&
@@ -7181,6 +7219,35 @@ void checkTightBends(const OpenWorld& world,const relay::app::drive::Itinerary& 
     require(entry && slip && recovered && guide.drifts>0,"No controlled brake, slip and recovery on the port bends");
 }
 
+void checkTimeline(const OpenWorld& world,const relay::app::drive::Itinerary& route) {
+    using Bar=relay::DriveTimeline;
+    static_assert(Bar::hit(Bar::left,Bar::center)==0.f && Bar::hit(Bar::left+Bar::span,Bar::center)==1.f);
+    static_assert(Bar::hit(Bar::left+Bar::span*.5f,Bar::center)==.5f);
+    static_assert(!Bar::hit(Bar::left-6.f,Bar::center) && !Bar::hit(Bar::left,Bar::center-11.f));
+    const auto& start=route.frames.front();
+    Race race(world,CarClass::VeloraGt,{},start.position,start.heading);
+    relay::app::drive::Driver guide(route);
+    const auto& car=race.racers.front().vehicle;
+    for (float fraction:{.09f,.69f,.31f,.96f,1.f,0.f,.85f}) {
+        const auto expected=route.at(fraction*route.ends.back());
+        const float fuel=car.fuel;
+        guide.seek(race,fraction);
+        const auto actual=guide.pose();
+        require(rf::flatDistance(actual.position,expected.position)<.02f &&
+                rf::flatDistance(car.state.position,expected.position)<.02f && actual.leg==expected.leg &&
+                std::abs(actual.speed-expected.speed)<.01f && car.fuel==fuel && race.trafficEnabled() &&
+                guide.done()==(fraction==1.f) && guide.resets==0u,
+                "Benchmark seek lost its centreline, car state or route leg");
+        if (guide.done()) continue;
+        for (int step=0;step<24;++step) {
+            guide.tick(race);
+            race.tick(1.f/240.f,guide.input,false,{},nullptr,guide.reserveAhead());
+        }
+        require(guide.pose().metres>=actual.metres && guide.pose().metres<actual.metres+10.f,
+                "Driver resumed at an earlier pass or carried a previous progress value");
+    }
+}
+
 void checkBenchmarkDrive(const OpenWorld& world) {
     using namespace drive_clearance;
     const Envelope car{{},{0,0,1},{0,0,20},4.6f,1.9f};
@@ -7206,6 +7273,7 @@ void checkBenchmarkDrive(const OpenWorld& world) {
     using Route=relay::app::drive::Itinerary;
     using Kind=Route::Kind;
     const Route route(world);
+    checkTimeline(world,route);
     for (unsigned i:{0u,1u}) {
         const float end=route.ends[i];
         require(rf::dot(route.at(end-5.f).heading,route.at(end+5.f).heading)>.95f,

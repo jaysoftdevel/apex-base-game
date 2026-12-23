@@ -40,6 +40,18 @@ class DriveReportTest(unittest.TestCase):
         bench.write_csv(self.directory / "drive.csv", self.steps)
         (self.directory / "run.txt").write_text("".join(f"{k}={v}\n" for k,v in self.metadata.items()))
 
+    def test_seek_report(self):
+        self.metadata.update(timeline_seeks=2, route_complete=0)
+        for i, row in enumerate(self.steps):
+            row.update(timeline_seek=int(i in (2, 5)), metres=[0, 1, 2000, 2001, 2002, 30, 31][i])
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("Interactive run with 2 timeline jumps", report)
+        self.assertIn("Final route position", report)
+        self.assertNotIn("opening part", report)
+
     def test_summary(self):
         self.write()
         with contextlib.redirect_stdout(io.StringIO()):

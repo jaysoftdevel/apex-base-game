@@ -30,6 +30,35 @@ void verifyVehicleShadowContacts(Check check) {
               wetPaint.clearcoatRoughness>=.105f && wetPaint.clearcoatRoughness<dirtyPaint.clearcoatRoughness &&
               wetPaint.roughness>=dryPaint.roughness && dirtyPaint.clearcoat<wetPaint.clearcoat,
               "Wet lacquer lost its filtered top highlight or dirt response");
+        auto gloss=wetPaint,filmed=dirtyPaint;
+        vehicle_material::npcLacquer(gloss);
+        vehicle_material::npcLacquer(filmed);
+        check(gloss.albedo.r==wetPaint.albedo.r && gloss.wetness==wetPaint.wetness &&
+              gloss.clearcoat>=wetPaint.clearcoat && gloss.clearcoat<=1.f &&
+              gloss.indirectSpecular>=wetPaint.indirectSpecular && gloss.indirectSpecular<=1.f &&
+              gloss.clearcoatRoughness<wetPaint.clearcoatRoughness && gloss.roughness<=wetPaint.roughness &&
+              filmed.clearcoat<gloss.clearcoat && filmed.roughness>gloss.roughness,
+              "NPC lacquer lost the paint finish or weather response");
+    }
+    {
+        using vehicle_material::OpticalSurface;
+        gfx::Material pane;
+        pane.albedo={.68f,.75f,.8f,.15f};
+        pane.roughness=.12f;
+        pane.glassReflectance=.046f;
+        pane.alphaMode=gfx::AlphaMode::Blend;
+        auto front=pane,side=pane,rear=pane,roof=pane,cover=pane;
+        vehicle_material::npcGlass(front,OpticalSurface::Windshield,false);
+        vehicle_material::npcGlass(side,OpticalSurface::SideGlass,false);
+        vehicle_material::npcGlass(rear,OpticalSurface::SideGlass,true);
+        vehicle_material::npcGlass(roof,OpticalSurface::RoofGlass,false);
+        vehicle_material::npcGlass(cover,OpticalSurface::TailCover,false);
+        check(front.albedo.a>pane.albedo.a && side.albedo.a>front.albedo.a &&
+              rear.albedo.a>side.albedo.a && roof.albedo.a<1.f &&
+              side.glassReflectance>front.glassReflectance && front.glassReflectance>pane.glassReflectance &&
+              side.roughness<pane.roughness && side.alphaMode==gfx::AlphaMode::Blend &&
+              cover.albedo.a==pane.albedo.a && cover.glassReflectance==pane.glassReflectance,
+              "NPC privacy film must keep the windshield clearer and leave lamp covers alone");
     }
     for (const auto model:{CarClass::SolsticeR,CarClass::GritlinePickup}) {
         const auto& car=carSpec(model);

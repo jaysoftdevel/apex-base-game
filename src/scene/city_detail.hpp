@@ -238,6 +238,17 @@ inline void resolveBuildingDetail(BuildingLod& tile,bool wanted,Request&& reques
     tile.detailed=ready;
 }
 
+// The solid representation always owns depth and shadows. For a short
+// band the camera also sees the old shell over it. Cap the handoff rate
+// when a late upload finishes inside that band, including while stopped.
+inline float facadeHandoff(float previous,float metres,float reach,float dt,bool preload) {
+    const float t=std::clamp((reach-metres)/std::max(18.f,.23f*reach),0.f,1.f);
+    const float target=t*t*(3.f-2.f*t);
+    if (preload) return target;
+    const float step=std::clamp(dt,0.f,.06f)*3.2f;
+    return std::clamp(target,previous-step,previous+step);
+}
+
 inline bool selectedBuildingLayer(const BuildingLod* tile,bool skyline) {
     return !tile || tile->detailed!=skyline;
 }

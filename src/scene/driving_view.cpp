@@ -396,16 +396,16 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     if (navigation && race.freeDrive()) drawNavigation(*navigation);
     else drawnNavigation_=nullptr;
 
-    const float npcHeadlights=smooth(.12f,.58f,lighting.beamPower);
-    const float npcFrontLights=rf::mix(.36f,1.f,npcHeadlights);
     const float tailNight=1.f-smooth(-.13f,.065f,weather.sunDirection().y);
+    const float npcHeadlights=std::max(tailNight,smooth(.12f,.58f,lighting.beamPower));
+    const float npcFrontLights=rf::mix(.36f,1.f,npcHeadlights);
     constexpr float racerBodyReach=168.f,trafficBodyReach=154.f;
     constexpr float racerTailReach=470.f;
     const float trafficTailReach=race.trafficTailVisibilityReach();
     constexpr float racerHeadReach=428.f,trafficHeadReach=338.f;
     const float npcRaceHeadReach=rf::mix(278.f,racerHeadReach,npcHeadlights);
     const float npcTrafficHeadReach=rf::mix(245.f,trafficHeadReach,npcHeadlights);
-    const float npcTailLampGain=rf::mix(1.f,2.64f,tailNight);
+    const float npcTailLampGain=trafficRunningGain(tailNight);
     const float npcTailFill=rf::mix(.27f,.16f,npcHeadlights);
     constexpr unsigned farDetail=vehicleMeshLods-1u;
     const float reflectionReach=rearReflectionReach(lighting.rearRoadFilm);
@@ -419,8 +419,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
              && !art.brakes(lod).stop.count)) return;
         const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
             smooth(.015f,.86f,vehicle.brake),npcHeadlights,visibility,camera.position,vehicle.wheels};
-        if (rear.brake>0.f && distance<55.f)
-            drawBrakeGlow(rear,1.26f*(1.f-smooth(24.f,55.f,distance)),tailNight);
+        if ((rear.brake>0.f || tailNight*rear.running>0.f) && distance<55.f)
+            drawRearLensGlow(rear,1.26f*(1.f-smooth(24.f,55.f,distance)),tailNight);
         addNpcRearGlow(rear,viewBounds,pixelsAtOneMetre,tailNight,weather.fog,reach);
         if (distance>=reflectionReach) return;
         if (lighting.rearRoadFilm<=0.f && (options_.geometry<3u || options_.localLights<3u ||
@@ -497,7 +497,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.stableShadow=shadowSettings.shadows!=gfx::Quality::Off;
         look.indicators=distance<108.f?race.litIndicators(i):0u;
         if (i) {
-            look.headlampGain=trafficHeadlampGain;
+            look.npc=true;
+            look.headlampGain=trafficHeadlampGain(tailNight);
             look.brakeLampGain=1.26f;
             look.tailLampGain=npcTailLampGain;
             look.rearLampFill=npcTailFill;
@@ -505,9 +506,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         } else {
             // Keep the running optic distinct from braking under night exposure.
             // A disabled circuit remains completely dark.
-            const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,1.f);
-            if (refinedVehicles) look.tailLampGain=rf::mix(1.f,8.35f,tailNight)*cover.transmission;
-            look.brakeLampGain=rf::mix(2.15f,1.94f,tailNight)*cover.transmission;
+            // VehicleArt already applies the weathered cover once to the lens.
+            look.tailLampGain=playerRunningGain(tailNight);
+            look.brakeLampGain=rf::mix(2.15f,2.32f,tailNight);
         }
         if (look.drawInCamera) contactShades(vehicle,pose,wheels,distance,(1ull<<52)+uint64_t(i)*8u);
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
@@ -582,7 +583,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         VehicleLook look{vehicle.color,vehicle.bodyStyle,&vehicle.damage,npcHeadlights,vehicle.brake,
             paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment};
-        look.headlampGain=trafficHeadlampGain*lightFade;
+        look.npc=true;
+        look.headlampGain=trafficHeadlampGain(tailNight)*lightFade;
         look.brakeLampGain=1.26f*lightFade;
         look.tailLampGain=npcTailLampGain*lightFade;
         look.rearLampFill=npcTailFill*lightFade;

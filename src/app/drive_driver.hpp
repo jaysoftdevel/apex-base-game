@@ -103,6 +103,26 @@ class Driver {
         return blocked;
     }
 
+    void reposition(Race& race,float s,float initialSpeed) {
+        const auto p=route_.at(s);
+        auto& car=race.racers.front().vehicle;
+        progress_=distance_=furthest_=s;
+        speed_=initialSpeed;
+        accel_=lateral_=offset_=desiredOffset_=target_=lastSteer_=wait_=0.f;
+        passing_=meeting_=haltedTicks_=substep_=0u;
+        active_={};
+        divided_=false;
+        maxLeft_=std::numeric_limits<float>::infinity();
+        room_=500.f;
+        returnBy_=pavementEnd_=passSpeed_=slipYaw_=slipGoal_=yawRate_=entryBrake_=rearm_=0.f;
+        passed_=backing_=blockedPass_=emergency_=sliding_=driftCounted_=false;
+        input={};
+        car.place(race.world(),p.position,p.heading);
+        align(race,p);
+        car.settleWheelContacts(race.terrain());
+        for (unsigned j=0;j<4;++j) car.wheels[j].omega=initialSpeed/car.spec().radius(j<2);
+    }
+
     // Count physics ticks, not submitted frames. A legitimate reverse or
     // an overtake in motion starts a new interval. Never use wall time.
     void recoverIfBlocked(Race& race,std::span<const TrafficCar> vehicles) {
@@ -140,19 +160,7 @@ class Driver {
                 !probe.clear(p.position,p.heading,true)) continue;
             ++resets;
             recoveryMetres+=s-distance_;
-            progress_=distance_=furthest_=s;
-            speed_=accel_=lateral_=offset_=desiredOffset_=target_=lastSteer_=wait_=0.f;
-            passing_=meeting_=haltedTicks_=substep_=0u;
-            active_={};
-            divided_=false;
-            maxLeft_=std::numeric_limits<float>::infinity();
-            room_=500.f;
-            returnBy_=pavementEnd_=passSpeed_=slipYaw_=slipGoal_=yawRate_=entryBrake_=rearm_=0.f;
-            passed_=backing_=blockedPass_=emergency_=sliding_=driftCounted_=false;
-            input={};
-            car.place(race.world(),p.position,p.heading);
-            align(race,p);
-            car.settleWheelContacts(race.terrain());
+            reposition(race,s,0.f);
             return;
         }
         // The entire stretch is occupied. Remain stopped and retry at 4 Hz.
@@ -747,6 +755,17 @@ public:
     std::span<const V3> reserveAhead() const {
         const auto i=std::min(centreline_.size(),std::size_t(distance_/3.f));
         return std::span<const V3>(centreline_).subspan(i,std::min<std::size_t>(155,centreline_.size()-i));
+    }
+    // A user seek starts a fresh traffic neighbourhood on the route centreline.
+    // Keep wear, damage and cumulative driving counters for the measured run.
+    void seek(Race& race,float fraction) {
+        const float s=rf::clamp(fraction)*route_.ends.back();
+        const bool enabled=race.trafficEnabled();
+        race.setTrafficEnabled(false);
+        traffic_.clear();
+        reposition(race,s,route_.at(s).speed);
+        race.setArrivalHeading(route_.at(s).heading);
+        race.setTrafficEnabled(enabled);
     }
     bool done() const { return distance_>=route_.ends.back(); }
     Pose pose() const {

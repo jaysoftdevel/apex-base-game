@@ -90,7 +90,7 @@ def load_run(folder):
         # This frame submits graphics concurrently with the following batch.
         following = by_step.get(step + 1, {})
         frame["next_sim_thread_cpu_ms"] = metric(following, "simulation_thread_cpu_ms")
-        if step != last_step + 1:
+        if step != last_step + 1 or row.get("timeline_seek") == "1":
             recent.clear()
         last_step = step
         interval = float(frame[INTERVAL])
@@ -261,10 +261,14 @@ def summarize(folder, workbook=None):
     total = sum(values(frames, INTERVAL))
     sim_time = int(run.get("physics_ticks", len(steps) * int(run["ticks_per_step"]))) / float(run["physics_hz"])
     partial = run.get("route_complete") == "0"
+    seeks = int(run.get("timeline_seeks", 0))
+    coverage = "Short run on the opening part of " if partial else ""
+    if seeks:
+        coverage = f"Interactive run with {seeks} timeline {'jump' if seeks == 1 else 'jumps'} on "
     title = f"Apex Relay {run['game']} | {run['preset']} | {run['mode']}"
     lines = ["# " + title.replace("|", "·"),
-             ("Short run on the opening part of " if partial else "") + run["route"].replace(" / ", " → ") + ".",
-             f"{float(run['distance_m']) / 1000:.2f} km · {run.get('car', 'unknown vehicle')} · {run['weather']}. "
+             coverage + run["route"].replace(" / ", " → ") + ".",
+             ("Final route position " if seeks else "") + f"{float(run['distance_m']) / 1000:.2f} km · {run.get('car', 'unknown vehicle')} · {run['weather']}. "
              "Traffic, HUD, navigation and headlights are active. " +
              ("The guided driver checks moving traffic, brakes and passes when space allows. "
               f"The run recorded {run['overtakes']} completed passes, {run['braking_ticks']} braking ticks "

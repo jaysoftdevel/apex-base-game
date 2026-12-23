@@ -63,6 +63,9 @@ def values(run, total, sections, stages, clock, trace):
     mode = {"sampled": "Sampled windows", "live": "Live", "continuous": "Fixed step"}[run["mode"]]
     surface = run.get("presentation", "unspecified")
     coverage = "Partial route" if run.get("route_complete") == "0" else "Full route"
+    seeks = int(run.get("timeline_seeks", 0))
+    if seeks:
+        coverage = f"Interactive • {seeks} {'jump' if seeks == 1 else 'jumps'}"
     device = "Software" if run["software"] == "1" else "Hardware"
     cells["C7"] = f"{run['adapter']}   /   {run['backend']}   /   {device}"
     cells["C8"] = f"{coverage}   /   {run.get('car', 'unknown vehicle')}   /   {run['weather']}"

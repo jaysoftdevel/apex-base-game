@@ -913,14 +913,17 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
     if (drive) {
         // Use the shortcut strip while steering and reset controls are scripted.
         // Values come from the trace sampler. No synchronous GPU queries here.
-        constexpr float x=240.f,y=649.f,w=487.f;
+        constexpr float x=DriveTimeline::x,y=DriveTimeline::y,w=DriveTimeline::width;
         dashboard({x,y,w,42.f},ice);
         char line[112];
         const unsigned elapsed=unsigned(drive->wallSeconds);
         std::snprintf(line,sizeof(line),"%.*s   /   %.*s   %3.0f%%   %02u:%02u",
             int(drive->preset.size()),drive->preset.data(),int(drive->sector.size()),drive->sector.data(),
             double(100.f*rf::clamp(drive->progress)),elapsed/60u,elapsed%60u);
-        mono(line,x+12.f,y+3.f,11.5f,white);
+        if (drive->preview)
+            std::snprintf(line,sizeof(line),"CLICK TO JUMP    %5.1f%%    %.*s",100.*double(*drive->preview),
+                int(drive->previewSector.size()),drive->previewSector.data());
+        mono(line,x+12.f,y+3.f,11.5f,drive->preview?routeColor:white);
         right("ESC  STOP",x+w-12.f,y+3.f,10.5f,ice,Mono);
         const auto reading=[&](float offset,const char* name,std::optional<double> value,bool memory) {
             char text[48];
@@ -933,7 +936,15 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
         reading(119.f,"GPU",drive->usage.gpuPercent,false);
         reading(218.f,"RAM",drive->usage.ramUsedMiB,true);
         reading(343.f,"VRAM",drive->usage.vramUsedMiB,true);
-        meter(x+12.f,y+34.f,w-24.f,2.4f,drive->progress,ice);
+        constexpr float left=DriveTimeline::left,span=DriveTimeline::span,cy=DriveTimeline::center;
+        const float h=drive->preview?4.f:2.6f;
+        meter(left,cy-h*.5f,span,h,drive->progress,ice);
+        disk(renderer_,left+span*rf::clamp(drive->progress),cy,3.f,ice);
+        if (drive->preview) {
+            const float cursor=left+span*(*drive->preview);
+            disk(renderer_,cursor,cy,5.f,backing);
+            disk(renderer_,cursor,cy,3.8f,routeColor);
+        }
     } else if (!glance && !progress.done() && race.countdown()<=0.f) {
         dashboard({241.f,656.f,112.f,30.f},track.accent);
         label("R",252.f,662.f,13.f,track.accent,Mono);

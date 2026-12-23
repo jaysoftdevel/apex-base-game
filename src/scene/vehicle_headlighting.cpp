@@ -64,7 +64,8 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
     }
     const RearLights rear{&art,&damage,pose,lod,0u,0.f,smooth(.015f,.86f,look.brake),look.headlight,1.f,eye,wheels};
     drawRearLightSpill(rear,lighting.rearRoadFilm,1.f,true);
-    if (look.drawInCamera && rear.brake>0.f) drawBrakeGlow(rear,look.brakeLampGain,lighting.night);
+    if (look.drawInCamera && (rear.brake>0.f || rear.running*lighting.night>0.f))
+        drawRearLensGlow(rear,look.brakeLampGain,lighting.night);
 }
 
 void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,float headlight,
@@ -100,11 +101,11 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
 void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& pose,const Damage& damage,
                                const ViewBounds& view,float pixelsAtOneMetre,float distance,float power,float night,
                                float reach,bool player) {
-    if (power<=.004f || distance<=22.f || distance>=reach) return;
+    if (power<=.004f || (distance<=22.f && (player || night<=0.f)) || distance>=reach) return;
     const auto tint=art.headlightTint();
     const float relative=distance/270.f;
     const float energy=power*rf::mix(player?.19f:.40f,1.f,night)*(1.f-.61f*damage.engine)/(1.f+relative*relative);
-    const float glow=energy*smooth(22.f,59.f,distance)*(1.f-smooth(reach*.80f,reach,distance));
+    const float glow=energy*(1.f-smooth(reach*.80f,reach,distance));
     if (glow<=.003f) return;
     const float intensity=player?3.7f:2.08f;
     const float farHandoff=smooth(101.f,145.f,distance);
@@ -127,12 +128,20 @@ void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& p
         // Feed the integrated emitter sprite when the mesh optic becomes
         // subpixel, and crossfade by distance before the car itself is culled.
         const float unresolved=1.f-smooth(.59f,1.55f,size*.51f*pixelsAtOneMetre/depth);
-        const float brightness=glow*intact*facing*upwardGlare*std::max(unresolved,farHandoff);
+        // The beam cutoff controls long-range glare, not visibility of the
+        // physical projector to a nearby driver sitting above its axis.
+        const float proxy=smooth(22.f,59.f,distance)*std::max(unresolved,farHandoff);
+        const float lensGlow=player?0.f:.83f*night;
+        const float brightness=glow*intact*facing*rf::mix(lensGlow,upwardGlare,proxy);
         if (brightness<=.003f) continue;
-        const float separation=std::clamp(radius*.25f,.010f,.029f);
+        // With the flare only centimetres above the cover a 17 cm soft
+        // intersection all but erased the close optic against its own lens.
+        const float resolved=player?0.f:night*(1.f-proxy);
+        const float separation=std::clamp(radius*.25f,.010f,.029f)+.014f*resolved;
+        const float softness=rf::mix(.17f,.032f,resolved);
         sceneSprites_.push_back({position+normal*separation,{},
             {tint.r*intensity,tint.g*intensity,tint.b*intensity,brightness},
-            size,0.f,0.f,.17f,0.f,gfx::ParticleStyle::Light,{}});
+            size*(1.f+.26f*resolved),0.f,0.f,softness,0.f,gfx::ParticleStyle::Light,{}});
     }
 }
 

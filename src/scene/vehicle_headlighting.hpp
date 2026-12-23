@@ -13,7 +13,11 @@ inline constexpr float playerBeamThrow=1.25f;
 inline constexpr float playerBeamDip=.011f/playerBeamThrow;
 inline constexpr float trafficLowBeamReach=118.f;
 inline constexpr float trafficHeadlampActivation=158.f;
-inline constexpr float trafficHeadlampGain=.48f;
+// Preserve the daylight running ring. At night the projector must still
+// read through the cover once its distant, unresolved sprite has faded.
+inline constexpr float trafficHeadlampGain(float night) { return .48f+.64f*night; }
+inline constexpr float playerRunningGain(float night) { return 1.f+10.2f*night; }
+inline constexpr float trafficRunningGain(float night) { return 1.f+6.6f*night; }
 
 struct LowBeamSupport {
     V3 normal{};

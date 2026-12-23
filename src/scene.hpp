@@ -127,7 +127,7 @@ private:
         V3 eye{};
         std::span<const Wheel> wheels{};
     };
-    void drawBrakeGlow(const RearLights&,float gain,float night);
+    void drawRearLensGlow(const RearLights&,float gain,float night);
     void addNpcRearGlow(const RearLights&,const scene_detail::ViewBounds&,float pixelsAtOneMetre,
         float night,float fog,float reach);
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);

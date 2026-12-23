@@ -60,8 +60,14 @@ inline void appendRoofLighting(std::vector<gfx::ParticleSprite>& lights,
 
 // Removing a window mask without extinguishing its RGB source turns the
 // entire wall into an emitter. Keep the two in lockstep across skyline LODs.
-inline void resolveWindowLight(rf::gfx::Material& surface, float daylightFade, float radiance) {
-    if (daylightFade<=0.f || radiance<=0.f) {
+inline void resolveWindowLight(rf::gfx::Material& surface, float daylightFade, float radiance,
+                               bool requiresMask=false) {
+    // An untextured individual bulb is valid. An atlas without a dedicated
+    // linear light map would instead light every wall, or display PBR data.
+    const auto mask=surface.emissiveTexture.value;
+    const bool invalid=requiresMask && (!mask || mask==surface.albedoTexture.value ||
+        mask==surface.normalTexture.value || mask==surface.ormTexture.value);
+    if (invalid || daylightFade<=0.f || radiance<=0.f) {
         surface.emissiveTexture={};
         surface.emissive={0,0,0,1};
         surface.filterDistantEmission=false;

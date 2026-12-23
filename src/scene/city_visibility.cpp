@@ -187,7 +187,7 @@ void WorldArt::indexNewBatches() {
                 else if (m.emissiveTexture.value) found->light=m.emissiveTexture;
             } else {
                 collect(tile.colorTextures,m.albedoTexture);
-                collect(tile.emissionTextures,m.emissiveTexture);
+                if (!batch.facadeAtlas) collect(tile.emissionTextures,m.emissiveTexture);
                 collect(tile.surfaceTextures,m.normalTexture);
                 collect(tile.surfaceTextures,m.ormTexture);
             }
@@ -678,10 +678,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     // Keep fine road relief in the foreground. Wider lenses still retain
     // the original close-up range, while long lenses resolve it farther.
     const float detailScale=maximum?std::max(1.f,screenScale):1.f;
-    const auto skylineEdge=[&](float metres) {
-        const int edge=skylineTextureEdge(metres,fullEdge,screenScale,richMaterials);
-        return farLens?std::min(edge,metres>520.f?128:metres>330.f?256:edge):edge;
-    };
     const auto emissionMip=[&](float metres,int edge) {
         return windowTextureEdge(metres,edge,screenScale);
     };
@@ -791,9 +787,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             std::move_backward(where,queue.begin()+count-1u,queue.begin()+count);
             *where=candidate;
         };
-        // The skyline sheets are shared by every district. Accumulate
-        // one minimum instead of storing the same pair on every tile.
-        float shellDistance=unreachable;
         // Route prediction and building LOD each have one writer per tile.
         // Do both in a single pool dispatch before the ordered residency pass.
         prep.tiles.resize(world.buildingLods.size());
@@ -809,7 +802,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const float distanceSquared=bounds.distanceSquared(eye);
             if (distanceSquared>=prepareDistance*prepareDistance) {
                 tile.detailed=false;
-                tile.detailHoldSeconds=0.f;
+                tile.detailHoldSeconds=tile.detailBlend=0.f;
                 prep.tiles[n]={distanceSquared,0.f,false,false,false};
                 return;
             }
@@ -837,6 +830,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             resolveBuildingDetail(tile,wantsGeometry,[&](auto mesh) {
                 return renderer_.requestMesh(mesh,std::max(0.f,distance-rankBias));
             });
+            tile.detailBlend=tile.detailed?facadeHandoff(tile.detailBlend,distance,
+                buildingDetailReach(detailDistance,tile.halfExtent.y),outdoor->deltaSeconds,outdoor->preloadView):0.f;
             if (wantsGeometry) {
                 if (tile.detailed) ++cityStreamingStats_.buildingTilesDetailed;
                 else ++cityStreamingStats_.buildingTilesWaiting;
@@ -858,8 +853,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const float approach=std::min({distance,nearbyDistance,routeDistance});
             const float uploadDistance=std::max(0.f,approach-uploadLead);
             const float cpuDistance=std::max(0.f,approach-preparationLead);
-            if (!tile.detailed || distance>reach*.84f)
-                shellDistance=std::min(shellDistance,uploadDistance);
             // The frustum, camera guard, and turn retention still predict
             // structural meshes. Restrict only speculative texture work.
             const auto textureDistance=[&](float rough,float horizon) {
@@ -948,11 +941,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         unsigned roomTextures=interiors?(extended?20u:10u):0u;
         unsigned facadeTextures=(extended?40u:24u)-roomTextures/2u;
         unsigned surfaceTextures=(extended?32u:16u)-roomTextures/2u;
-        if (shellDistance<unreachable) {
-            const int edge=skylineEdge(shellDistance);
-            prefetchTexture(world.skylineColor,edge,16.f,previewTextures);
-            if (litWindows) prefetchTexture(world.skylineLight,edge,18.f,previewTextures);
-        }
         for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
             const int covered=std::min(previewEdge,facadeEdge(item.uploadDistance));
             const auto rank=10.f+item.rank;
@@ -1198,19 +1186,24 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const float entryReach=entranceRange(tier);
             std::array<Local,13> entries{};
             unsigned entryCount=0;
-            world.entryLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
-                if (!lampInView(bounds)) return;
+            const FixtureOptics homes{view,sceneSprites_,std::min(houseOpticRange(tier),buildingLimit),
+                optics.extinction};
+            const auto entryVisible=[&](const rf::VisibilityBounds& bounds){return homes.visible(bounds);};
+            world.entryLightVisibility.query(entryVisible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+                if (!entryVisible(bounds)) return;
                 const auto id=world.entryLights[index];
                 if (brokenLight(id)) return;
                 const auto& light=world.lights[id];
-                optics.emit(light,lampStrength,1.22f);
-                const float squared=lightDistanceSquared(eye,light.position);
-                if (squared>=entryReach*entryReach) return;
-                const float distance=std::sqrt(squared);
-                insert(entries,entryCount,doorwaySlots+1u,
-                    {&light,lampStrength*(1.f-smooth(entryReach*.52f,entryReach,distance)),distance});
+                const bool home=std::binary_search(world.houseLights.begin(),world.houseLights.end(),id);
+                const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
+                if (home) homes.emit(light,lampStrength*houseApproach(distance,homes.reach),2.34f);
+                else optics.emit(light,lampStrength,1.22f);
+                const float pool=home?housePoolRange(tier):entryReach;
+                if (distance>=pool) return;
+                const float power=home?houseApproach(distance,pool):1.f-smooth(pool*.52f,pool,distance);
+                insert(entries,entryCount,doorwaySlots+1u,{&light,lampStrength*power,distance});
             });
-            submitAccent(std::span(entries).first(entryCount),doorwaySlots,12.f);
+            submitAccent(std::span(entries).first(entryCount),doorwaySlots,21.f);
         }
         if (lampStrength>0.f && airport::contains(eye,optics.reach)) {
             const auto slots=std::array{2u,4u,8u,12u}[tier];
@@ -1235,6 +1228,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     constexpr float jitterMargin=1.008f;
     const rf::CullingFrustum viewport(rf::cameraVisibilityMatrix(eye,view.forward,camera.fovDegrees,aspect_,
         camera.nearPlane,view.farDistance,jitterMargin),eye,view.forward,view.farDistance);
+    // Keep uploaded geometry warm through the exit hysteresis without
+    // drawing it underneath a fully opaque skyline.
+    const auto solidLayer=[](const BuildingLod* tile,bool skyline) {
+        return tile && tile->detailBlend<=0.f?skyline:selectedBuildingLayer(tile,skyline);
+    };
+    const auto facadeOverlay=[](const BuildingLod* tile,bool skyline) {
+        return skyline && tile && tile->detailed && tile->detailBlend>0.f && tile->detailBlend<1.f;
+    };
     OcclusionGrid occlusion(view.matrix);
     if (outdoor && !settings.wireframe) world.facadeVisibility.query([&](const rf::VisibilityBounds& bounds) {
         const float reach=std::min(limit,OcclusionGrid::reachMetres);
@@ -1243,7 +1244,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const auto& face=world.opaqueFacades[index];
         // A detailed wall is not an occluder while its simpler skyline shell
         // is on screen. The two representations can have different outlines.
-        if (face.buildingLod==~0u || selectedBuildingLayer(&world.buildingLods[face.buildingLod],face.skyline))
+        const auto* tile=face.buildingLod==~0u?nullptr:&world.buildingLods[face.buildingLod];
+        if (solidLayer(tile,face.skyline))
             occlusion.add(face,eye,limit,bounds.center,rf::length(bounds.halfExtent));
     });
     const uint64_t drawId=outdoor?200000u:700000u;
@@ -1365,13 +1367,11 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         std::move_backward(where,offscreenMeshes.begin()+offscreenCount-1u,offscreenMeshes.begin()+offscreenCount);
         *where={distance,mesh};
     };
-    // The closed, opaque base and uninterrupted upper curtain wall hide
-    // all seat decks from road-level cameras outside the bowl. Retain the
-    // full interior for aerial views, shots through the roof and inside.
+    // Open galleries expose the back rows even at street level. Individual
+    // chairs disappear only when the permanent stepped decks represent them.
     const auto toStands=eye-stadium::origin;
-    const bool hideSeats=outdoor && toStands.y<44.f &&
-        (toStands.x*toStands.x/(stadium::shellX*stadium::shellX)+
-         toStands.z*toStands.z/(stadium::shellZ*stadium::shellZ))>1.02f;
+    const float chairRange=stadium::roofX+std::array{240.f,340.f,460.f,590.f}[options_.geometry];
+    const bool hideSeats=outdoor && rf::dot(toStands,toStands)>chairRange*chairRange;
     const auto selectBatch=[&](CityPreparation::Selection& selected,unsigned i,CameraMasks masks,
                               bool shadow,bool reflection,const Mat4* relocation=nullptr,
                               const RoadsideSign* displaced=nullptr) {
@@ -1379,7 +1379,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (hideSeats && batch.layer==SceneryLayer::StadiumInterior) return;
         const bool skyline=batch.layer==SceneryLayer::Skyline;
         const auto* tile=outdoor && batch.buildingLod!=~0u?&world.buildingLods[batch.buildingLod]:nullptr;
-        if (!selectedBuildingLayer(tile,skyline)) return;
+        const bool overlay=facadeOverlay(tile,skyline);
+        if (!overlay && !solidLayer(tile,skyline)) return;
         if (!displaced && broken(batch.roadsideSign)) return;
         bool furniture=outdoor && !displaced && smallStreetPart(world,batch);
         if (outdoor && batch.roadsideSign!=~0u) {
@@ -1424,7 +1425,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (batch.layer==SceneryLayer::Advertising) range=std::min(range,245.f);
             // Keep navigation signs and distant light sprites. The tiny meshes
             // that support them need not travel as far as the lights themselves.
-            if (!batch.highwayPanel && !batch.ledDisplay && !batch.motorwayPaint && batch.roofLighting==~0u &&
+            if (!building && !batch.highwayPanel && !batch.ledDisplay && !batch.motorwayPaint && batch.roofLighting==~0u &&
                 (batch.fixture || batch.roadsideSign!=~0u)) range=std::min(range,285.f);
         }
         if (range<=0.f) return;
@@ -1456,7 +1457,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         masks=rangeSquared<range*range?clipCamera(bounds,masks):CameraMasks{outside,outside};
         const bool inView=masks.viewport!=outside;
         const bool inGuard=inView || masks.guard!=outside;
-        const bool solid=opaquePass(batch.material);
+        if (overlay && !inView) return;
+        const bool solid=!overlay && opaquePass(batch.material);
         const bool nearbyCaster=!inView && shadow && solid && batch.material.castShadow &&
             nearShadowCaster(bounds,squared,structuralLayer(batch.layer),batch.material.castLocalShadow);
         // The six faces are accumulated across frames. Looking down a road
@@ -1524,6 +1526,20 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (probes.refined || fineGroundCover) draw.captureInProbes=inProbe;
             draw.drawInCamera=inView;
             draw.staticTransform=relocation==nullptr;
+            if (facadeOverlay(tile,skyline)) {
+                // A tiny contraction about the eye preserves screen coordinates
+                // while separating coplanar walls. No second depth/shadow pass.
+                const float bias=std::min(.012f,.62f/std::max(1.f,distance));
+                const float k=1.f-bias;
+                draw.modelMatrix=rf::compose(eye*bias,{},V3{k,k,k})*transform.value_or(Mat4::identity());
+                draw.staticTransform=false;
+                draw.captureInProbes=draw.captureInReflections=false;
+                draw.material.alphaMode=gfx::AlphaMode::Blend;
+                draw.material.albedo.a=1.f-tile->detailBlend;
+                draw.material.castShadow=false;
+                draw.material.castLocalShadow=false;
+                draw.material.temporalReactive=true;
+            }
             if (outdoor && (building || range>settings.viewDistance)) draw.viewDistanceOverride=range;
             renderer_.submit(draw);
         };
@@ -1573,12 +1589,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         if (skyline) {
             auto material=batch.material;
-            const int atlasEdge=skylineEdge(distance);
-            requestTexture(material.albedoTexture,atlasEdge,textureDistance);
-            if (skylineWindowLight>0.f)
-                requestTexture(material.emissiveTexture,atlasEdge,textureDistance+3.f);
             const float contrast=rf::mix(.79f,.70f,smooth(170.f,1400.f,distance));
-            resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast));
+            resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast),true);
             submit(material);
             return;
         }
@@ -1614,13 +1626,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             richMaterials && inView && distance<48.f?1024:512;
         if (!compact) requestTexture(source.ormTexture,std::min(surfaceEdge,ormLimit),textureDistance+6.f);
         const int emissionEdge=outdoor && batch.windowEmission?emissionMip(surfaceDistance,colorEdge):colorEdge;
-        if (!outdoor || !batch.windowEmission || skylineWindowLight>0.f)
+        if (!batch.facadeAtlas && (!outdoor || !batch.windowEmission || skylineWindowLight>0.f))
             requestTexture(source.emissiveTexture,emissionEdge,textureDistance+3.f);
         auto material=batch.material;
-        if (compact) {
-            material.ormTexture={};
-            material.parallaxDepthMetres=0.f;
-        }
         if (displaced) {
             material.emissive={0,0,0,1};
             material.emissiveTexture={};
@@ -1633,8 +1641,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const float chroma=std::max({e.r,e.g,e.b})-std::min({e.r,e.g,e.b});
             // Lamp cores already have a depth-tested glow. Reserve energy
             // for coloured signage without bleaching neutral diffusers.
+            const float trim=batch.lampDiffuser && batch.layer==SceneryLayer::ArchitectureDetail?
+                1.f-smooth(.52f*range,range,distance):1.f;
             const float gain=batch.lampDiffuser?1.48f:1.f+1.09f*smooth(.28f,1.13f,chroma);
-            material.emissive=colored(e,(batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures)*
+            material.emissive=colored(e,trim*(batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures)*
                 rf::mix(1.f,gain,signPower));
         }
         if (outdoor && batch.roofLighting!=~0u) {
@@ -1652,7 +1662,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             material.emissive=colored(material.emissive,rf::mix(1.06f,.093f,smooth(215.f,935.f,distance)));
         if (outdoor && batch.windowEmission) {
             const float contrast=rf::mix(.89f,.65f,smooth(73.f,342.f,finishDistance));
-            resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast));
+            resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast),batch.facadeAtlas);
+        }
+        if (compact) {
+            // A facade's metalness of one is a multiplier for the packed
+            // map. Without it masonry and glass must remain dielectrics.
+            if (batch.facadeAtlas) material.metallic=0.f;
+            material.ormTexture={};
+            material.parallaxDepthMetres=0.f;
         }
         if (batch.reflection==ReflectiveSurface::Asphalt && outdoor) {
             wet.coatAsphalt(material,street,options_.materialDetail<3?0.f:
@@ -1832,9 +1849,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const unsigned nodes=surround?2400u:scanVisits(nodesPerBand[band],
                 roadReadAhead_.speed,outdoor->deltaSeconds);
             unsigned slots=surround?32u:texturesPerBand[band];
-            const auto queue=[&](const gfx::Material& material,bool window,int colorEdge,int surfaceEdge,float rank) {
+            const auto queue=[&](const StaticBatch& batch,int colorEdge,int surfaceEdge,float rank) {
+                const auto& material=batch.material;
                 prefetchTexture(material.albedoTexture,colorEdge,rank,slots);
-                if (outdoor->fixtures>.01f || !window)
+                if (!batch.facadeAtlas && (outdoor->fixtures>.01f || !batch.windowEmission))
                     prefetchTexture(material.emissiveTexture,colorEdge,rank+4.f,slots);
                 if (surfaceEdge && options_.materialDetail>=2u) {
                     prefetchTexture(material.normalTexture,surfaceEdge,rank+7.f,slots);
@@ -1842,6 +1860,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 }
             };
             const auto consider=[&](const StaticBatch& batch) {
+                if (batch.layer==SceneryLayer::Skyline) return;
                 if (buildingsOnly && batch.layer!=SceneryLayer::Buildings) return;
                 if (batch.terrainFallbackTile && world.fineTerrainTiles[batch.terrainFallbackTile-1u]) return;
                 if ((batch.layer==SceneryLayer::SurfaceDetail && !options_.decals) ||
@@ -1862,7 +1881,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                         interiorTextureEdge(distance,fullEdge,screenScale):
                         wall?facadeEdge(distance):distance<26.f?1024:distance<72.f?512:256;
                     const int surface=wall?facadeSurfaceEdge(distance,color,screenScale):std::min(512,color);
-                    queue(batch.material,batch.windowEmission,color,surface,13.f+distance*.58f);
+                    queue(batch,color,surface,13.f+distance*.58f);
                     return;
                 }
                 const bool ahead=viewport.intersects(part);
@@ -1871,7 +1890,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                     buildingsOnly?128:band==0?(ahead?256:128):band==1?128:64;
                 const int surfaceEdge=band==0?(ahead?128:64):band==1 && ahead?64:0;
                 const float rank=9000.f+std::sqrt(squared)+(ahead?0.f:120.f);
-                queue(batch.material,batch.windowEmission,colorEdge,surfaceEdge,rank);
+                queue(batch,colorEdge,surfaceEdge,rank);
             };
             for (unsigned visited=0;visited<nodes && slots;++visited) {
                 if (cursor.nextBatch<cursor.endBatch) {

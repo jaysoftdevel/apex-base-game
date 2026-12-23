@@ -10,6 +10,7 @@
 #include "units.hpp"
 #include "screenshot_format.hpp"
 #include "hud/speed_display.hpp"
+#include "hud/drive_timeline.hpp"
 #include "hud/map_district.hpp"
 #include "hud/vehicle_diagram.hpp"
 #include <algorithm>
@@ -22,6 +23,8 @@ struct DriveReadout {
     float progress{};
     double wallSeconds{};
     BenchmarkUsage usage;
+    std::optional<float> preview;
+    std::string_view previewSector;
 };
 enum class CareerCharacter : unsigned char;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics,

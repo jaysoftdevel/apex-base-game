@@ -60,6 +60,17 @@ inline float fixtureFilter(float distance,float reach) {
 inline constexpr float entranceRange(unsigned tier) {
     return std::array{96.f,136.f,184.f,240.f}[tier];
 }
+// Only the diffuser is visible at long range. Direct illumination of
+// the door and porch takes a slot from the existing local-light budget.
+inline constexpr float housePoolRange(unsigned tier) {
+    return std::array{220.f,310.f,415.f,540.f}[tier];
+}
+inline constexpr float houseOpticRange(unsigned tier) {
+    return opticRange(tier)*1.45f;
+}
+inline float houseApproach(float distance,float reach) {
+    return 1.f-smooth(reach*.17f,reach,distance);
+}
 inline float airExtinction(const WeatherFrame& weather) {
     return .00036f+.0030f*smooth(.16f,.92f,weather.fog)+.00125f*weather.rain;
 }

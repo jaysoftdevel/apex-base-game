@@ -624,7 +624,7 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
             std::cout<<"Captured "<<file<<std::endl;
         };
         if (focus==CityCheck::Materials) {
-            require(worldArt.facadeAtlases.size()==120u,"Incomplete facade map set");
+            require(worldArt.facadeAtlases.size()==240u,"Incomplete facade map set");
             require(std::ranges::any_of(worldArt.batches,[](const auto& b) {
                 return b.ledDisplay && b.material.emissive.b>5.f && b.material.emissive.r<1.f;
             }),"Missing saturated neon finishes");
@@ -1309,9 +1309,9 @@ void Game::verifyCityUpdate(const std::filesystem::path& out,CityCheck focus) {
         std::cout<<facades<<" registered building facade materials, "<<countTextures(visibleFacadeTextures)
             <<" represented in startup batches, with "<<occupied<<" occupied and "<<unoccupied
             <<" dark room styles\n";
-        require(facades==120,"Glassport did not load all 120 facade material sets");
+        require(facades==240,"Glassport did not load all 240 facade material sets");
         require(!visibleFacadeTextures.empty(),"The starting district is missing building facade batches");
-        require(occupied==36 && unoccupied==36,
+        require(occupied==72 && unoccupied==72,
             "Glassport room interiors are missing occupied or dark windows");
     }
     auto weather=race_->weather();

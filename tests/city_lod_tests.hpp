@@ -23,6 +23,25 @@ inline void testCityLod() {
         !guard.intersects(buildingGuardBounds({{0,6,-120},{8,6,5}},75.f)),
         "Highway crest must prepare the lower street without sweeping the entire rear hemisphere");
 
+    // Approach, retreat and late upload in the near field must all blend.
+    for (float reach:{82.f,164.f,234.f,high}) {
+        float previous=0.f;
+        for (int k=0;k<=120;++k) {
+            const float m=reach*(1.f-.42f*float(k)/120.f);
+            const float next=facadeHandoff(previous,m,reach,1.f/60.f,false);
+            check(next>=previous && next-previous<.055f,"A wall popped in on approach");
+            previous=next;
+        }
+        check(previous==1.f,"Near wall did not reach full detail");
+        for (int k=0;k<=120;++k) {
+            const float next=facadeHandoff(previous,reach*(.58f+.48f*float(k)/120.f),reach,1.f/60.f,false);
+            check(next<=previous && previous-next<.055f,"A wall popped out on retreat");
+            previous=next;
+        }
+        check(previous==0.f && facadeHandoff(0.f,0.f,reach,.16f,false)<.20f &&
+            facadeHandoff(0.f,0.f,reach,0.f,true)==1.f,"Bad skyline endpoint or late upload");
+    }
+
     WorldArt art;
     auto& tile=art.buildingLods.emplace_back();
     tile.halfExtent={75.f,94.f,38.f};
