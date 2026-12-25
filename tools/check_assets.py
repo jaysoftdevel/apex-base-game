@@ -180,6 +180,15 @@ def vehicle_files(folder):
     return paths
 
 
+MAX_COOKED_VEHICLE = 256 * 1024 * 1024
+
+
+def check_cooked_size(size, name):
+    if not 0 < size <= MAX_COOKED_VEHICLE:
+        raise ValueError(f"{name} has an invalid cooked vehicle size of {size:,} bytes "
+                         f"({size / 2**20:.2f} MiB). Maximum {MAX_COOKED_VEHICLE // 2**20} MiB.")
+
+
 def vehicle_document(path):
     return source_document(VehicleInput(path))
 
@@ -251,6 +260,7 @@ def check_vehicle_fleet(folder, *, runtime=False):
             source_document(source)
         return
     for path in vehicle_files(folder):
+        check_cooked_size(path.stat().st_size, path.name)
         doc = vehicle_document(path)
         if calibrated_vehicle(path, doc):
             continue

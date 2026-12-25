@@ -10,7 +10,7 @@ import re
 import sys
 import shutil
 from vehicle_inputs import select_inputs, vehicle_inputs
-from check_assets import (vehicle_document, calibrated_vehicle,
+from check_assets import (vehicle_document, calibrated_vehicle, check_cooked_size,
                           IMPORTED_VEHICLES, TRAFFIC_VARIANTS)
 import tempfile
 
@@ -101,6 +101,7 @@ def convert(path, tmp, relative):
         doc = vehicle_document(path)
         native = calibrated_vehicle(path, doc)
         if native:
+            check_cooked_size(path.stat().st_size, path.name)
             stem = path.stem
             row = dict(name=stem, id=stem)
             shutil.copyfile(path, tmp)

@@ -33,7 +33,7 @@ int main(int argc,char** argv) try {
         const auto& spec=carSpec(model);
         if (!activeGlbCar(model)) continue;
         std::cout<<"Loading "<<stem<<'\n';
-        auto asset=jsd::loadGltf(root/"vehicles"/(stem+".glb"),{},jsd::MeshStorage::Indexed);
+        auto asset=jsd::loadGltf(root/"vehicles"/(stem+".glb"),{},jsd::MeshStorage::Indexed,jsd::GltfBudget::LargeIndexedGlb);
         scene_detail::finishRegistration(asset,30);
         const VehicleFitment fit(model,asset);
         if (!fit.body().valid || !importedCarPrice(model)) throw std::runtime_error("Missing body or price");

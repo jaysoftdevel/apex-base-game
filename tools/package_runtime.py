@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -14,7 +15,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from build_versions import read_version
 from check_assets import (BUILDING_TEXTURES, CAREER_ACTORS, CAREER_ROSTER, FACADE_TEXTURES, STARTUP_ART,
-                          building_edge, check_game, check_vehicles, check_world)
+                          building_edge, check_cooked_size, check_game, check_vehicles, check_world)
 
 
 GAME = Path(__file__).resolve().parents[1]
@@ -45,6 +46,22 @@ def write_package(target, assets, raw_materials=()):
     with target.open("xb") as output:
         output.write(b"\0" * HEADER.size)
         for name, file in sorted(assets.items()):
+            size = file.stat().st_size
+            if size > MAX_ASSET and re.fullmatch(r"vehicles/[a-z0-9][a-z0-9-]*[.]glb", name):
+                # Store large vehicles directly. JSD reads the final buffer once
+                # without holding a second file-sized buffer for decompression.
+                check_cooked_size(size, name)
+                offset, crc = output.tell(), 0
+                with file.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        crc = zlib.crc32(chunk, crc)
+                        output.write(chunk)
+                if output.tell() - offset != size:
+                    raise ValueError(f"Vehicle size changed during packaging for {name}")
+                index.append((identifier(name), offset, size, size, crc, 0))
+                continue
+            if size > MAX_ASSET and file.name != "profile.txt":
+                raise ValueError(f"Invalid asset size for {name}")
             data = file.read_bytes()
             if file.name == "profile.txt":
                 data = b"\n".join(line for line in data.splitlines() if line.strip() and not line.lstrip().startswith(b"#")) + b"\n"
@@ -159,7 +176,6 @@ def world_payload(cooker, work, compiled_facades=None):
 def vehicle_payload(glb_cars):
     # Both staging modes consume exactly the active generated inventory.
     import hashlib
-    import re
     files = {name: path for name, path in assets_in(VEHICLE_ASSETS) if audio_asset(name, path)}
     manifest = json.loads((glb_cars/"manifest.json").read_text(encoding="utf-8"))
     if not manifest:
@@ -169,7 +185,12 @@ def vehicle_payload(glb_cars):
         if not re.fullmatch("[a-z0-9][a-z0-9-]*", stem) or name in files:
             raise ValueError(f"Invalid or duplicate vehicle asset {name}")
         path = glb_cars/name
-        if hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+        check_cooked_size(path.stat().st_size, name)
+        checksum = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(chunk)
+        if checksum.hexdigest() != row["sha256"]:
             raise ValueError(f"Damaged generated vehicle {name}. Reconfigure the build to regenerate it.")
         files[name] = path
     return files

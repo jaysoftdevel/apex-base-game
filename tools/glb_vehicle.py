@@ -4,6 +4,8 @@ import json
 import struct
 from collections import defaultdict
 
+from check_assets import check_cooked_size
+
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -465,7 +467,7 @@ class Writer:
         doc = json.dumps(self.g, separators=(',', ':'), allow_nan=False).encode()
         doc += b' '*(-len(doc) % 4)
         size = 28+len(doc)+len(self.data)
-        require(size <= 128*1024*1024, 'Cooked car exceeds the 128 MiB engine limit. Reduce mesh or texture size.')
+        check_cooked_size(size, 'Generated GLB')
         with path.open('wb') as out:
             out.write(struct.pack('<4sIII4s', b'glTF', 2, size, len(doc), b'JSON'))
             out.write(doc)

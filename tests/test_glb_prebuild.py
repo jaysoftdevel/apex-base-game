@@ -55,6 +55,30 @@ class Cars(unittest.TestCase):
     def build(self):
         return cars.build(self.src, self.out, self.ids)
 
+    def test_large_vehicle_budget(self):
+        import zlib
+        self.assertEqual(packages.MAX_ASSET, 128 * 1024**2)
+        limit = 256 * 1024**2
+        check_assets.check_cooked_size(limit, "car")
+        for size in (0, limit + 1):
+            with self.assertRaisesRegex(ValueError, "256 MiB"):
+                check_assets.check_cooked_size(size, "car")
+        # Use a small threshold to test the large-entry path in ordinary CI.
+        payload = b"car data" * 2048
+        self.a.write_bytes(payload)
+        with patch.object(packages, 'MAX_ASSET', 1024):
+            pak = self.root/'large.pak'
+            name = 'vehicles/glb-car-17.glb'
+            packages.write_package(pak, {name: self.a})
+            raw = pak.read_bytes()
+            key, offset, stored, size, crc, method = packages.ENTRY.unpack(raw[-packages.ENTRY.size:])
+            self.assertEqual((key, stored, size, crc, method),
+                             (packages.identifier(name), len(payload), len(payload), zlib.crc32(payload), 0))
+            self.assertEqual(raw[offset:offset+stored], payload)
+            for i, other in enumerate(('world/car.glb', 'vehicles/car.png', 'vehicles/sub/car.glb')):
+                with self.assertRaisesRegex(ValueError, 'Invalid asset size'):
+                    packages.write_package(self.root/f'invalid-{i}.pak', {other: self.a})
+
     def test_blender_only(self):
         with self.assertRaisesRegex(ValueError, 'No GLB'):
             self.build()

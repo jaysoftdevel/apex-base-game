@@ -4,7 +4,7 @@ The full baseline initializer creates this collector and checks out all five com
 
 | Folder | Owns | Build dependencies |
 |---|---|---|
-| `game-engine/` | JSD 0.5.156, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
+| `game-engine/` | JSD 0.5.157, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
 | `apex-world/` | Glassport playfield, highways, tracks, terrain, navigation and scenery generation | `game-engine` |
 | `apex-car-models/` | Vehicle simulation, tires, drivetrain, damage, model loading and GLB catalog integration | `game-engine`, `apex-world` |
 | `game-assets/` | Level art, textures, fonts, sound effects and music | The engine’s material cooker |
@@ -45,12 +45,12 @@ Each standalone component build uses its own build directory. The four Apex modu
 
 ## Bring over changes from Apex Relay 0.100.31
 
-The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.156. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
+The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.157. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
 
 - Project-level files, race rules, UI and orchestration are at the root. Merge your local changes into the supplied files.
 - Use `SOURCE-MAP.tsv` to locate every previous C++ file. Road marking calculations formerly inside `src/traffic.cpp` moved to `apex-world/src/city/road_markings.cpp`.
 - Move changes under old `assets/glassport/` and other non-vehicle `assets/` paths into the equivalent locations under `game-assets/assets/`.
 - Put all vehicle GLBs in `car-assets/assets/vehicles/`. Keep the audio under `car-assets/assets/audio/`.
-- To build against an existing JSD 0.5.156 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
+- To build against an existing JSD 0.5.157 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
 
 The build imports GLB vehicles before compiling the game. Install NumPy and SciPy in the build Python environment. See the [vehicle input guide](VEHICLES.md). Local Blender projects remain editable and outside the build inputs.
