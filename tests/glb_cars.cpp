@@ -6,14 +6,65 @@
 #include "scene/registration.hpp"
 #include <jsd/asset_package.hpp>
 #include <jsd/filesystem.hpp>
+#include <jsd/rigid_batches.hpp>
+#include <cstring>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <set>
 #include <string>
 
+namespace {
+void checkBatches(jsd::MeshAsset& input) {
+    using Vertex = rf::gfx::Vertex;
+    static_assert(sizeof(Vertex) == 12 * sizeof(float));
+    const auto count = input.indices.empty() ? input.vertices.size() : input.indices.size();
+    std::size_t next = 0, batches = 0;
+    // Borrow even the fast path buffers. Check the original triangle stream
+    // including seams, vertex colors and winding, independently of the GPU.
+    jsd::detail::stageRigidTriangles(input, [&](const std::vector<Vertex>& v, const std::vector<unsigned>& ix) {
+        const auto n = ix.empty() ? v.size() : ix.size();
+        if (!n || n % 3 || v.size()*sizeof(Vertex)+ix.size()*sizeof(unsigned)>3u*1024u*1024u)
+            throw std::runtime_error("Invalid staged vehicle mesh batch");
+        ++batches;
+        for (std::size_t k=0; k<n; ++k,++next) {
+            const auto& expected=input.vertices.at(input.indices.empty()?next:input.indices.at(next));
+            const auto& observed=v.at(ix.empty()?k:ix[k]);
+            if (std::memcmp(&expected,&observed,sizeof(Vertex)))
+                throw std::runtime_error("Vehicle upload changed a vertex or its triangle order");
+        }
+    });
+    if (next!=count || !batches) throw std::runtime_error("Incomplete vehicle upload");
+    if (input.vertices.size()*sizeof(Vertex)+input.indices.size()*sizeof(unsigned)<=jsd::detail::rigidBatchBytes
+        && batches!=1) throw std::runtime_error("Small mesh was needlessly split");
+}
+
+void checkBoundaries() {
+    jsd::MeshAsset test;
+    test.vertices.resize(3);
+    test.vertices[1].u=1.f;
+    test.vertices[2].n.x=-1.f;
+    const auto capacity=(jsd::detail::rigidBatchBytes-3*sizeof(rf::gfx::Vertex))/sizeof(unsigned);
+    for (std::size_t i=0;i<capacity;++i) test.indices.push_back(unsigned(i%3));
+    checkBatches(test);
+    test.indices.insert(test.indices.end(),{1,1,2});
+    checkBatches(test);
+    test.indices.back()=3;
+    bool caught=false;
+    try {
+        jsd::detail::stageRigidTriangles(test,[](const auto&,const auto&){});
+    } catch (const std::out_of_range&) { caught=true; }
+    if (!caught) throw std::runtime_error("Bad staged index was accepted");
+    test.indices.clear();
+    test.vertices.resize(65538);
+    test.vertices.back().v=.5f;
+    checkBatches(test);
+}
+}
+
 int main(int argc,char** argv) try {
     using namespace relay;
+    checkBoundaries();
     if (argc!=2 && argc!=3) throw std::invalid_argument("Provide the vehicle asset root and optional package");
     const auto root=jsd::utf8_path(argv[1]);
     if (argc==3) jsd::mountAssetPackages(root,{jsd::utf8_path(argv[2])},{'A','R','P','A','K','M','1',0});
@@ -54,6 +105,8 @@ int main(int argc,char** argv) try {
         auto shadow=vehicle_shadow::withCasters(std::move(asset),fit.body().min.z,fit.body().max.z);
         if (shadow.nodes.empty() || shadow.nodes.back().name!=vehicle_shadow::tyreNode)
             throw std::runtime_error("Cannot build shadow mesh");
+        for (auto& node:shadow.nodes) if (node.name.starts_with("LOD0/"))
+            for (const auto index:node.meshes) checkBatches(shadow.meshes.at(index));
         ++tested;
     }
     if (tested!=glb::active) throw std::runtime_error("Catalog mismatch");

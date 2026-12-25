@@ -132,10 +132,10 @@ class Cars(unittest.TestCase):
     def test_large_vehicle_budget(self):
         import zlib
         self.assertEqual(packages.MAX_ASSET, 128 * 1024**2)
-        limit = 256 * 1024**2
+        limit = 1024 * 1024**2
         check_assets.check_cooked_size(limit, "car")
         for size in (0, limit + 1):
-            with self.assertRaisesRegex(ValueError, "256 MiB"):
+            with self.assertRaisesRegex(ValueError, "1024 MiB"):
                 check_assets.check_cooked_size(size, "car")
         # Use a small threshold to test the large-entry path in ordinary CI.
         payload = b"car data" * 2048

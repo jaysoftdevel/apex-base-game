@@ -197,11 +197,45 @@ def vehicle_payload(glb_cars):
 
 
 def loose_vehicles(out, glb_cars):
+    # The cooker publishes replacements with os.replace. Link only generated
+    # GLBs, never editable audio or source models. Do not copy over old links.
+    import errno
     files = vehicle_payload(glb_cars)
-    for name, path in files.items():
-        target = out/name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
+    out.mkdir(parents=True, exist_ok=True)
+    links = saved = 0
+    copies = []
+    with TemporaryDirectory(dir=out, prefix=".relay-vehicles-") as temp:
+        staging = Path(temp)
+        for name, path in files.items():
+            dest = staging/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if name.startswith("vehicles/"):
+                try:
+                    os.link(path, dest)
+                except OSError as exc:
+                    if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) == 112:
+                        raise
+                else:
+                    links += 1
+                    saved += path.stat().st_size
+                    continue
+            copies.append((path, dest))
+        needed = sum(src.stat().st_size for src, _ in copies)
+        available = shutil.disk_usage(out).free
+        if needed > available:
+            raise OSError(errno.ENOSPC, f"Asset copies need {needed:,} bytes, only "
+                          f"{available:,} available in {out}. Keep generated vehicles "
+                          "and the player output on one drive with hard link support.")
+        for path, dest in copies:
+            shutil.copy2(path, dest)
+        for name in files:
+            dest = out/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists() and dest.samefile(staging/name):
+                continue
+            os.replace(staging/name, dest)
+    print(f"relay-assets linked {links} cooked vehicles, avoided {saved:,} bytes "
+          f"of copies, copied {needed:,} bytes.", flush=True)
 
 
 def pack_component(component, out, cooker=None, compiled_facades=None, glb_cars=None):
@@ -449,7 +483,14 @@ def main():
     elif args.operation == "pack":
         pack_component(args.component, args.out, args.cooker, args.compiled_facades, args.glb_cars)
     elif args.operation == "loose-vehicles":
-        loose_vehicles(args.out, args.glb_cars)
+        try:
+            loose_vehicles(args.out, args.glb_cars)
+        except OSError as exc:
+            import errno
+            if exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) == 112:
+                raise SystemExit(f"relay-assets : error APEX0112: Disk full at {args.out}. "
+                                 f"Free space or move the build to a larger volume. {exc}") from exc
+            raise SystemExit(f"relay-assets : error APEX0101: Cannot stage {args.out}. {exc}") from exc
     elif args.operation == "stage":
         stage(args.game, args.sdl, args.engine, args.packs, args.out)
     else:

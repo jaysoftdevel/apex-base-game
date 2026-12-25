@@ -143,9 +143,9 @@ def fix_for(stage, message):
     if 'axes' in text or 'axis' in text or 'scale' in text or 'units' in text:
         return 'Check metersPerUnit and orthogonal upAxis and forwardAxis in the sidecar. Defaults are 1, +Y and +Z.'
     if 'cooked vehicle size' in text:
-        return 'Review geometry and embedded texture sizes across all three LODs. The complete cooked car must fit 256 MiB.'
+        return 'Review geometry and embedded texture sizes across all three LODs. The complete cooked car must fit 1024 MiB.'
     if 'material batches' in text:
-        return 'Combine compatible materials or share texture atlases to stay within the 210-batch limit.'
+        return 'Combine compatible materials or share texture atlases to stay within the 1024-batch limit.'
     if 'image' in text or 'texture' in text or 'jpeg' in text:
         return 'Check image buffer views. Embed valid PNG or JPEG maps without external references or texture transforms.'
     if 'slot' in text:

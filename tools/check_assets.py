@@ -180,7 +180,7 @@ def vehicle_files(folder):
     return paths
 
 
-MAX_COOKED_VEHICLE = 256 * 1024 * 1024
+MAX_COOKED_VEHICLE = 1024 * 1024 * 1024
 
 
 def check_cooked_size(size, name):

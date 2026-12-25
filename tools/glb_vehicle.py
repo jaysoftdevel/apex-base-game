@@ -457,12 +457,14 @@ class Writer:
             self.g['materials'].append(material)
         return self.mapping[key]
 
-    def mesh(self, name, pos, p, n, uv, color, batches, basis=None):
+    def mesh(self, name, pos, p, n, uv, color, batches, basis=None, origin=None):
         prims = []
         for original, label, triangles in batches:
             for start in range(0, len(triangles), 300000):
                 ids, indices = np.unique(triangles[start:start+300000].ravel(), return_inverse=True)
                 positions, normals = p[ids], n[ids]
+                if origin is not None:
+                    positions -= origin
                 if basis is not None:
                     # Remove baked steering only from this wheel's vertex copies.
                     # Shared body vertices, texture coordinates and colors stay intact.
@@ -533,15 +535,22 @@ def cook(path, target):
             parts = defaultdict(list)
             for mat in np.unique(material[corner == group]):
                 triangles = f[(corner == group) & (material == mat)]
-                ids, local = np.unique(triangles.ravel(), return_inverse=True)
-                cell = (0, .014, .038)[level]*(1 if body else .58)
-                tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell)]
+                # LOD0 retains the original triangle stream. Avoid a full, redundant
+                # index sort and temporary vertex arrays for the most expensive level.
+                tri = triangles
+                if level:
+                    ids, local = np.unique(triangles.ravel(), return_inverse=True)
+                    cell = (0, .014, .038)[level]*(1 if body else .58)
+                    tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell)]
                 total += len(tri)
                 if not body:
                     parts[f'wheel{group}'].append((int(mat), 'Tyre', tri))
                     continue
                 # Partition existing triangles. No duplicate surfaces or floating lens cards.
-                center = p[tri].mean(axis=1)
+                center = np.empty((len(tri), 3), dtype=p.dtype)
+                for start in range(0, len(tri), 131072):
+                    block = tri[start:start+131072]
+                    center[start:start+len(block)] = p[block].mean(axis=1)
                 assigned = np.zeros(len(tri), bool)
                 for (kind, side), (pos, facing) in lights.items():
                     major = kind in ('head', 'tail')
@@ -556,9 +565,9 @@ def cook(path, target):
             require(('body' if body else f'wheel{group}') in parts, 'Incomplete body or wheels')
             for name, batches in parts.items():
                 draws[name] = max(draws.get(name, 0), out.mesh(f'LOD{level}/{name}', origin-offset,
-                                  p-origin, normal, uv, color, batches, None if body else bases[group]))
+                                  p, normal, uv, color, batches, None if body else bases[group], origin))
         totals.append(total)
-    require(sum(draws.values()) <= 210, f'Too many material batches ({sum(draws.values())}, maximum 210).')
+    require(sum(draws.values()) <= 1024, f'Too many material batches ({sum(draws.values())}, maximum 1024).')
     require(totals[0] == len(f), 'Lost triangles during near detail conversion')
     out.save(target)
     return dict(id=str(scene.meta['id']), name=str(scene.meta['name']), spec=np.round(spec, 7).tolist(),
