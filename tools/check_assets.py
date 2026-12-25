@@ -335,8 +335,9 @@ def check_engine_bank(directory):
         raise ValueError(f"Incomplete engine bank {profile}")
 
 
-def check_vehicles(assets, *, runtime=False):
-    check_vehicle_fleet(assets / "vehicles", runtime=runtime)
+def check_vehicles(assets, *, runtime=False, defer_models=False):
+    if runtime or not defer_models:
+        check_vehicle_fleet(assets / "vehicles", runtime=runtime)
     # Audio profiles can be shared. Validate the installed banks without requiring
     # a bank for a deleted model. The mixer handles missing recordings.
     for profile in (assets / "audio/engines").glob("*/profile.txt"):
@@ -349,13 +350,13 @@ def check_game(assets):
     check_music(assets / "audio/music")
 
 
-def check_source(game, component="game"):
+def check_source(game, component="game", *, defer_models=False):
     if component in ("game", "game-assets"):
         assets = game / "game-assets/assets"
         check_world(assets)
         check_game(assets)
     if component in ("game", "car-assets"):
-        check_vehicles(game / "car-assets/assets")
+        check_vehicles(game / "car-assets/assets", defer_models=defer_models)
 
 
 def check_runtime(assets, build=None):

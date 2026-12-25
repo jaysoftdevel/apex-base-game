@@ -102,27 +102,34 @@ def archived_models(path):
     return models
 
 
-def vehicle_inputs(folder, *, originals_only=False, include_copies=False):
+def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_error=None):
     if not folder.is_dir():
         raise ValueError(f'Missing car model folder {folder}')
     files = []
     packed = folder/'_github'
-    for path in folder.rglob('*'):
+    broken = False
+    for path in sorted(folder.rglob('*')):
         if packed in path.parents or not path.is_file():
             continue
-        if path.suffix.lower() == '.glb':
-            files.append(VehicleInput(path))
-        elif re.search(r'\.zip\.[0-9]{3}$', path.name, re.I):
-            first = path.with_suffix('.001')
-            if not first.is_file():
-                raise ValueError(f'Orphaned ZIP part {path}. Restore {first.name}.')
-            if path == first:
+        try:
+            if path.suffix.lower() == '.glb':
+                files.append(VehicleInput(path))
+            elif re.search(r'\.zip\.[0-9]{3}$', path.name, re.I):
+                first = path.with_suffix('.001')
+                if not first.is_file():
+                    raise ValueError(f'Orphaned ZIP part {path}. Restore {first.name}.')
+                if path == first:
+                    files.extend(archived_models(path))
+            elif path.suffix.lower() == '.zip':
                 files.extend(archived_models(path))
-        elif path.suffix.lower() == '.zip':
-            files.extend(archived_models(path))
+        except (ValueError, OSError) as exc:
+            if on_error is None:
+                raise
+            on_error(path.relative_to(folder).as_posix(), 'archive', exc)
+            broken = True
     # Local authoring inputs are authoritative. Only a source-free checkout
     # consumes the generated mirror. Never combine both copies of a vehicle.
-    if not files and not originals_only and (packed/'vehicles.json').is_file():
+    if not files and not broken and not originals_only and (packed/'vehicles.json').is_file():
         import json
         manifest = json.loads((packed/'vehicles.json').read_text(encoding='utf-8'))
         present = {p.name for p in packed.iterdir() if p.name != 'vehicles.json' and p.is_file()}
@@ -131,7 +138,7 @@ def vehicle_inputs(folder, *, originals_only=False, include_copies=False):
         files = vehicle_inputs(packed, originals_only=True)
         if len(files) != manifest['models']:
             raise ValueError(f'Vehicle count differs from {packed}/vehicles.json')
-    if not files:
+    if not files and not broken:
         raise ValueError(f'No GLB models in {folder}. Add at least one original GLB or vehicle ZIP.')
     # Changing the archive grouping should not reorder equally laid-out fleets.
     def order(item):

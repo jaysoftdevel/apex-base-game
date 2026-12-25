@@ -223,7 +223,8 @@ def build(root, options, release):
         raise RuntimeError("The distributable package uses the Release configuration.")
     component = {"relay-world-build": "world", "relay-vehicles-build": "vehicles",
                  "relay-game-assets-build": "game-assets", "relay-car-assets-build": "car-assets"}.get(target, "game")
-    check_source(root, component)
+    # VehicleImport.cmake validates every model and reports the whole batch.
+    check_source(root, component, defer_models=True)
     if options.sign and target != "apex-relay":
         raise RuntimeError("--sign is available for the development build. Sign the release binaries during deployment.")
     engine_release = read_version(root / "ENGINE_VERSION")

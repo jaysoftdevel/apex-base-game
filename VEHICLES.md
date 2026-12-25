@@ -97,6 +97,18 @@ Use unencrypted Stored or Deflate ZIPs with standard forward-slash paths. The im
 
 Each configuration extracts the archived inputs before conversion. Unchanged models can reuse their compiled files. Deleting a ZIP removes its models from the next successful build while keeping their slot reservations.
 
+## Vehicle build reports
+
+See [GLB-MODEL-FIXES.md](GLB-MODEL-FIXES.md) in the repository root for the latest list of vehicle issues. The normal CMake build refreshes the marked section after vehicle import, even when a model fails. The most recent configuration wins. A successful import clears the list. Keep manual notes outside the generated section. If a standalone import was run with the default output path, refresh the list with `python3 -B tools/vehicle_checklist.py build/glb-cars/vehicle-report.json`.
+
+For a normal Linux release build, check `build/release/glb-cars/vehicle-report.txt` or `build/release/glb-cars/vehicle-report.json`. Every CMake configuration writes under its own `glb-cars` directory. The console prints the path. Running `python3 -B tools/prebuild_cars.py` directly uses `build/glb-cars` unless you pass `--output`.
+
+The importer checks readable archives and loose GLBs, records the source path and failing stage, and suggests a fix. An unreadable archive is reported as a unit. Independent models continue through conversion. The report lists each successful model, its cooked size and the triangle count at each generated detail level. The JSON also includes automatically fitted wheel numbers. Each run replaces the previous report.
+
+When a car fails, configuration stops after the remaining inputs have been checked. The last published vehicle catalog, slot assignments, manifest and models remain intact. Newly converted cars wait under `.retry` outside the active fleet. The next run verifies fingerprints and checksums before reusing them. A successful build clears the retry files. An error in one processing stage can prevent later checks on that same car, so rerun after fixing the reported inputs.
+
+For an unreliable tyre diameter, check the wheel number, estimated diameter and tread measurements in the error. The initial diameter estimate must be greater than 0.26 m and less than 1.58 m. A final wheel fit must have a radius greater than 0.14 m and less than 0.75 m. These checks serve different stages. A failed estimate can come from the chassis or steering geometry in the contact slice. Inspect scale and axes before editing the model. If the wheels are joined to the body, use measured hub positions in the JSON sidecar as described below. The importer does not guess replacements for a rejected fit.
+
 ## How the build works
 
 CMake calls `tools/prebuild_cars.py` before compiling the game, vehicle library or vehicle pack. The loose and archived GLBs currently in the vehicle folder determine model membership. An optional same-stem JSON file can adjust an individual GLB. The slot registry preserves saved IDs and the generated manifest records the build outputs. Neither can bring a deleted vehicle back into the lineup. Reconfigure each build directory when sharing a checkout between presets.

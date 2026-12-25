@@ -118,10 +118,125 @@ def convert(path, tmp, relative):
     return stem, row, native
 
 
+def fix_for(stage, message):
+    """Suggest checks without changing the model or guessing wheel positions."""
+    text = message.lower()
+    if stage in ('archive', 'extract') or 'split zip' in text or 'cluster set' in text:
+        if 'unsafe' in text or 'portable' in text:
+            return 'Repack regular files with relative paths, no links and no encryption. Use Stored or Deflate.'
+        if 'duplicate vehicle zip' in text:
+            return 'Remove duplicate archive members, including names differing only in case.'
+        if 'no glb' in text:
+            return 'Put the GLB directly inside the ZIP. Nested archives are ignored.'
+        if 'exceeds' in text:
+            return 'Check the uncompressed ZIP member size. Maximum 1 GiB per GLB and 8 MiB per sidecar.'
+        return 'Restore all parts of the same ZIP revision, starting at .001, or regenerate it from the original GLB.'
+    if 'duplicate vehicle id' in text or 'unique vehicle id' in text:
+        return 'Set a distinct id in each matching .json sidecar. IDs must remain unique after case and punctuation normalization.'
+    if 'sidecar' in text and 'wheel' not in text:
+        return 'Validate the matching .json as a UTF-8 JSON object and correct the reported field or syntax.'
+    if 'wheel' in text or 'tyre' in text or 'axle' in text:
+        return ('Check metersPerUnit, upAxis and forwardAxis. Verify four tyres at ground level. '
+                'Export separate wheels or supply measured wheels in the matching .json file. '
+                'Use [hubX, hubY, hubZ, radius, treadWidth] in metres, ordered front -X, front +X, rear -X, rear +X. '
+                'See VEHICLES.md for the coordinate origin.')
+    if 'axes' in text or 'axis' in text or 'scale' in text or 'units' in text:
+        return 'Check metersPerUnit and orthogonal upAxis and forwardAxis in the sidecar. Defaults are 1, +Y and +Z.'
+    if 'cooked vehicle size' in text:
+        return 'Review geometry and embedded texture sizes across all three LODs. The complete cooked car must fit 256 MiB.'
+    if 'material batches' in text:
+        return 'Combine compatible materials or share texture atlases to stay within the 210-batch limit.'
+    if 'image' in text or 'texture' in text or 'jpeg' in text:
+        return 'Check image buffer views. Embed valid PNG or JPEG maps without external references or texture transforms.'
+    if 'slot' in text:
+        return 'Check car-assets/glb-slots.json and the 190 reserved slot limit. Keep existing save IDs in place.'
+    if 'numpy' in text or 'scipy' in text:
+        return 'Install NumPy and SciPy in the Python interpreter used by CMake.'
+    if 'no glb models' in text or 'missing car model folder' in text or 'playable car' in text:
+        return 'Provide at least one playable car under car-assets/assets/vehicles as a GLB or complete ZIP.'
+    if 'space left' in text or 'permission denied' in text:
+        return 'Check disk space and read/write permissions for the indicated path.'
+    if 'invalid vehicle name' in text:
+        return 'Set a non-empty name in the matching sidecar and remove control characters.'
+    if stage == 'catalog':
+        return 'Check the reported catalog entry and restore valid metadata before rebuilding.'
+    if stage == 'publish':
+        return 'Check build directory permissions and available disk space. Rerun the build after correcting the error.'
+    return ('Validate the indicated GLB and its accessors. Export a self-contained glTF 2.0 binary '
+            'with a default scene, static triangles and no Draco, meshopt, morphs or animation.')
+
+
+class BatchReport:
+    def __init__(self, output):
+        self.output = output
+        self.publishing = False
+        self.models = []
+        self.errors = []
+
+    def fail(self, source, stage, error):
+        message = str(error).removeprefix(source + ': ') or type(error).__name__
+        self.errors.append(dict(source=source, stage=stage, error=message, fix=fix_for(stage, message)))
+
+    def success(self, source, status, row, size):
+        self.models.append(dict(source=source, status=status, name=row['name'],
+                                cookedBytes=size, triangles=row.get('triangles'),
+                                fittedWheels=row.get('fittedWheels', [])))
+
+    def finish(self):
+        counts = {key: sum(m['status'] == key for m in self.models)
+                  for key in ('prepared', 'cached', 'reused')}
+        counts['errors'] = len(self.errors)
+        result = 'FAILED' if self.errors else 'OK'
+        summary = f'Apex vehicle import {result}  ' + ', '.join(f'{v} {k}' for k, v in counts.items())
+        lines = [summary]
+        for i, issue in enumerate(self.errors, 1):
+            lines.extend(['', f"{i}. {issue['source']} [{issue['stage']}]",
+                          '   Error  ' + issue['error'], '   Fix    ' + issue['fix']])
+        text = self.output/'vehicle-report.txt'
+        diagnostics = '\n'.join(lines)
+        lines.extend(['', 'Processed models'])
+        for m in self.models:
+            lod = ' / '.join(map(str, m['triangles'])) if m['triangles'] else 'prebuilt'
+            lines.append(f"{m['status']:8}  {m['source']}  {m['cookedBytes']/2**20:.2f} MiB  {lod}")
+        put(text, '\n'.join(lines)+'\n')
+        put(text.with_suffix('.json'), json.dumps(dict(status=result, counts=counts, errors=self.errors,
+                 models=self.models), indent=2, allow_nan=False)+'\n')
+        print(f'Vehicle report  {text}', flush=True)
+        if self.errors:
+            raise ValueError(diagnostics + f'\nFull report  {text}')
+        print(summary, flush=True)
+
+
+def retry_entry(cache, key, relative):
+    # Retry files never participate in the installed catalog or release package.
+    path = cache/(key+'.glb')
+    try:
+        data = read(path.with_suffix('.json'), {})
+        row, stem = data['row'], data['stem']
+        if (row['input'] == key and row['source'] == relative
+                and re.fullmatch('[a-z0-9][a-z0-9-]*', stem)
+                and path.is_file() and not path.is_symlink() and digest(path) == row['sha256']):
+            return stem, row, path
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def build(source, output, registry):
     if source == output or source in output.parents or output in source.parents:
         raise ValueError('Keep vehicle source and build directories separate')
-    inputs = vehicle_inputs(source, include_copies=True)
+    report = BatchReport(output)
+    cars = None
+    try:
+        cars = process_batch(source, output, registry, report)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as exc:
+        report.fail('Vehicle batch', 'publish' if report.publishing else 'catalog', exc)
+    report.finish()
+    return cars
+
+
+def process_batch(source, output, registry, report):
+    inputs = vehicle_inputs(source, include_copies=True, on_error=report.fail)
     slots = read(registry, [])
     if not isinstance(slots, list) or not all(isinstance(s, str) and re.fullmatch('glb-[a-z0-9-]+', s)
                                              for s in slots) or len(set(slots)) != len(slots):
@@ -139,37 +254,68 @@ def build(source, output, registry):
         for item in inputs:
             if item.member:
                 print(f'Extracting {item.label(source)}', flush=True)
-            paths[item] = stage.enter_context(item.stage(scratch))
-        files = select_inputs(inputs, source)
+            try:
+                paths[item] = stage.enter_context(item.stage(scratch))
+            except (OSError, ValueError, RuntimeError) as exc:
+                report.fail(item.label(source), 'extract', exc)
+        files = select_inputs(list(paths), source)
         print(f'Apex vehicle extraction complete. {len(files)} model(s) ready.', flush=True)
         by_source = {r['source']: (key, r) for key, r in previous.items()
                      if re.fullmatch('[a-z0-9][a-z0-9-]*', key)}
+        cache = output/'.retry'
         for i, item in enumerate(files):
             path = paths[item]
             relative = item.label(source)
-            opt = path.with_suffix('.json')
-            fingerprint = hashlib.sha256((version+digest(path)+(digest(opt) if opt.exists() else '')
-                                          +relative).encode()).hexdigest()
-            stem, row = by_source.get(relative, (None, {}))
-            compiled = destination/(stem+'.glb') if stem else None
-            if (not compiled or row['input'] != fingerprint or not compiled.is_file()
-                    or digest(compiled) != row['sha256']):
-                tmp = scratch/f'{i}.glb'
-                stem, row, native = convert(path, tmp, relative)
-                row.update(input=fingerprint, sha256=digest(tmp), native=native, source=relative)
-                pending[stem] = tmp
-            if stem in cars:
-                raise ValueError(f'Duplicate vehicle ID {stem} in {cars[stem]["source"]} and {relative}. '
-                                 'Give each imported GLB a unique id in its JSON sidecar.')
-            if not row['name'].strip() or any(ord(c) < 32 for c in row['name']):
-                raise ValueError(f'Invalid vehicle name for {relative}')
-            cars[stem] = row
-            if not row['native'] and stem not in slots:
-                slots.append(stem)
+            step = 'read'
+            try:
+                opt = path.with_suffix('.json')
+                fingerprint = hashlib.sha256((version+digest(path)+(digest(opt) if opt.exists() else '')
+                                              +relative).encode()).hexdigest()
+                stem, row = by_source.get(relative, (None, {}))
+                compiled = destination/(stem+'.glb') if stem else None
+                if (compiled and row['input'] == fingerprint and compiled.is_file()
+                        and digest(compiled) == row['sha256']):
+                    status = 'cached'
+                elif saved := retry_entry(cache, fingerprint, relative):
+                    stem, row, compiled = saved
+                    status = 'reused'
+                else:
+                    step = 'convert'
+                    compiled = scratch/f'{i}.glb'
+                    stem, row, native = convert(path, compiled, relative)
+                    row.update(input=fingerprint, sha256=digest(compiled), native=native, source=relative)
+                    status = 'prepared'
+                step = 'catalog'
+                if stem in cars:
+                    raise ValueError(f'Duplicate vehicle ID {stem} in {cars[stem]["source"]} and {relative}.')
+                if not row['name'].strip() or any(ord(c) < 32 for c in row['name']):
+                    raise ValueError(f'Invalid vehicle name for {relative}')
+                size = compiled.stat().st_size
+                check_cooked_size(size, relative)
+                if status != 'cached':
+                    pending[stem] = compiled
+                cars[stem] = row
+                if not row['native'] and stem not in slots:
+                    slots.append(stem)
+                report.success(relative, status, row, size)
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
+                report.fail(relative, step, str(exc).replace(str(path), relative))
         if len(slots) > SLOT_LIMIT:
-            raise ValueError('Vehicle slot limit exceeded')
+            report.fail('Vehicle slots', 'catalog', f'Vehicle slot limit exceeded ({len(slots)} of {SLOT_LIMIT})')
+        if report.errors:
+            # Keep expensive successful conversions separate from the last good fleet.
+            # A fixed source, sidecar or tool revision gets a different fingerprint.
+            for stem, tmp in pending.items():
+                if tmp.parent == scratch:
+                    row = cars[stem]
+                    saved = cache/(row['input']+'.glb')
+                    cache.mkdir(exist_ok=True)
+                    tmp.replace(saved)
+                    put(saved.with_suffix('.json'), json.dumps(dict(stem=stem, row=row), allow_nan=False))
+            return None
         # Validate the entire batch before making any change to the live catalog.
         header = catalog(slots, cars)
+        report.publishing = True
         if slots:
             put(registry, json.dumps(slots, indent=2)+'\n')
         for stem, tmp in pending.items():
@@ -179,9 +325,12 @@ def build(source, output, registry):
         for stem in previous.keys()-cars.keys():
             if re.fullmatch('[a-z0-9][a-z0-9-]*', stem):
                 (destination/(stem+'.glb')).unlink(missing_ok=True)
+        if cache.is_dir():
+            for old in cache.iterdir():
+                if re.fullmatch(r'[a-f0-9]{64}\.(glb|json)', old.name) and old.is_file():
+                    old.unlink()
     players = sum(stem not in TRAFFIC_VARIANTS for stem in cars)
-    print(f'Apex GLB cars: {players} playable, {len(cars)-players} traffic, '
-          f'{len(pending)} prepared, {len(cars)-len(pending)} cached')
+    print(f'Apex GLB cars: {players} playable, {len(cars)-players} traffic')
     return cars
 
 

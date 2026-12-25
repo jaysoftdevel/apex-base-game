@@ -15,11 +15,11 @@ import prebuild_cars as cars
 import package_runtime as packages
 
 
-def fixture(path, vehicle_id):
+def fixture(path, vehicle_id, tyre_height=.66):
     # Five disconnected cuboids in one unindexed primitive, nested and scaled.
     data = bytearray()
     for x, y, z, w, h, length in [(0, .86, 0, 1.8, 1.18, 4.6)] + [
-            (x, .33, z, .21, .66, .66) for x in (-.77, .77) for z in (-1.36, 1.36)]:
+            (x, tyre_height/2, z, .21, tyre_height, .66) for x in (-.77, .77) for z in (-1.36, 1.36)]:
         for i in (0,1,3,0,3,2,4,6,7,4,7,5,0,4,5,0,5,1,2,3,7,2,7,6,0,2,6,0,6,4,1,5,7,1,7,3):
             data.extend(struct.pack('<fff', (x+(.5 if i&1 else -.5)*w)/2,
                                     (y+(.5 if i&2 else -.5)*h)/2,
@@ -54,6 +54,80 @@ class Cars(unittest.TestCase):
 
     def build(self):
         return cars.build(self.src, self.out, self.ids)
+
+    def published(self):
+        return {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()
+                and '.retry' not in p.parts and not p.name.startswith('vehicle-report.')}
+
+    def test_batch_diagnostics_and_retry(self):
+        fixture(self.a, 'stock')
+        self.build()
+        original = self.published()
+        registry = self.ids.read_bytes()
+        bad = self.src/'01 - broken.glb'
+        bad.write_bytes(b'bad glb')
+        invalid = self.src/'18 - coupe.glb'
+        fixture(invalid, 'coupe')
+        sidecar = invalid.with_suffix('.json')
+        sidecar.write_text('{"wheels":[[0,0,0]]}')
+        archive = self.src/'cars.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('19.glb', b'bad header')
+        late = self.src/'30 - last.glb'
+        fixture(late, 'late')
+        with self.assertRaisesRegex(ValueError, '3 errors') as failed:
+            self.build()
+        self.assertIn('cars.zip!/19.glb', str(failed.exception))
+        self.assertIn('18 - coupe.glb', str(failed.exception))
+        report = self.out/'vehicle-report.json'
+        data = json.loads(report.read_text())
+        self.assertEqual(data['counts'], dict(cached=1, prepared=1, reused=0, errors=3))
+        self.assertTrue(all(i['error'] and i['fix'] for i in data['errors']))
+        self.assertIn('hubX', report.with_suffix('.txt').read_text())
+        self.assertEqual(self.published(), original)
+        self.assertEqual(self.ids.read_bytes(), registry)
+        archive.unlink()
+        bad.unlink()
+        sidecar.unlink()
+        with patch.object(cars, 'convert', wraps=cars.convert) as cook:
+            result = self.build()
+        self.assertEqual(cook.call_count, 1)
+        self.assertEqual(len(result), 3)
+        data = json.loads(report.read_text())
+        self.assertEqual(data['counts'], dict(cached=1, prepared=1, reused=1, errors=0))
+        self.assertFalse(data['errors'])
+        self.assertFalse(list((self.out/'.retry').glob('*')))
+
+    def test_retry_rechecks_changed_models_and_cache(self):
+        fixture(self.a, 'original')
+        other = self.src/'other.glb'
+        fixture(other, 'other')
+        bad = self.src/'bad.glb'
+        bad.write_bytes(b'broken')
+        with self.assertRaises(ValueError):
+            self.build()
+        for path in (self.out/'.retry').glob('*.glb'):
+            path.write_bytes(b'truncated')
+        with self.assertRaises(ValueError), patch.object(cars, 'convert', wraps=cars.convert) as cook:
+            self.build()
+        self.assertEqual(cook.call_count, 3)
+        bad.unlink()
+        self.a.with_suffix('.json').write_text('{"name":"new name"}')
+        result = self.build()
+        self.assertEqual(result['glb-original']['name'], 'new name')
+        self.assertEqual(json.loads((self.out/'vehicle-report.json').read_text())['counts']['reused'], 1)
+
+    def test_bad_tread_measurements(self):
+        # A long, flat footprint would give an implausibly large tyre.
+        fixture(self.a, 'bad-tyres', tyre_height=.04)
+        with self.assertRaisesRegex(ValueError, 'unreliable tyre diameter, estimated .*chord .*rise'):
+            self.build()
+        data = json.loads((self.out/'vehicle-report.json').read_text())
+        problem, = data['errors']
+        for index, name in enumerate(('front -X', 'front +X', 'rear -X', 'rear +X')):
+            self.assertIn(f'wheel {index} ({name})', problem['error'])
+        self.assertIn('0.26 < diameter < 1.58 m', problem['error'])
+        self.assertIn('radius, treadWidth', problem['fix'])
 
     def test_large_vehicle_budget(self):
         import zlib
@@ -231,7 +305,7 @@ class Cars(unittest.TestCase):
     def test_zip_failure_keeps_catalog(self):
         fixture(self.a, 'stock')
         self.build()
-        before = {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()}
+        before = self.published()
         archive = self.src/'bad.zip'
         archive.write_bytes(b'broken')
         with self.assertRaisesRegex(ValueError, 'bad.zip'):
@@ -264,7 +338,7 @@ class Cars(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'CRC'):
             self.build()
         self.assertFalse((self.root/'escape.glb').exists())
-        self.assertEqual(before, {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()})
+        self.assertEqual(before, self.published())
         self.assertEqual(cars.read(self.ids, []), ['glb-stock'])
 
     def test_per_car_zips_incremental(self):
@@ -326,7 +400,7 @@ class Cars(unittest.TestCase):
             pack.make_zips(self.src, dest)
         self.assertEqual(archive.read_bytes(), old)
 
-    def test_bad_last_zip_stops_before_first_conversion(self):
+    def test_bad_last_zip_reported_and_valid_inputs_checked(self):
         fixture(self.a, 'A')
         with zipfile.ZipFile(self.src/'zipped.zip', 'w') as z:
             z.write(self.a, 'b.glb')
@@ -336,9 +410,11 @@ class Cars(unittest.TestCase):
         data = bytearray(last.read_bytes())
         data[data.index(b'glTF')+30] ^= 1
         last.write_bytes(data)
-        with patch.object(cars, 'convert', side_effect=AssertionError('conversion started too early')):
+        with patch.object(cars, 'convert', wraps=cars.convert) as convert:
             with self.assertRaisesRegex(ValueError, 'CRC'):
                 self.build()
+        self.assertEqual(convert.call_count, 2)
+        self.assertFalse((self.out/'manifest.json').exists())
         self.assertFalse(any(self.out.glob('.cook-*')))
 
     def test_legacy_split_archive(self):
@@ -362,7 +438,7 @@ class Cars(unittest.TestCase):
     def test_batch_failure(self):
         fixture(self.a, 'A')
         self.build()
-        before = {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()}
+        before = self.published()
         bad = self.src/'z.glb'
         bad.write_bytes(b'invalid')
         with self.assertRaisesRegex(ValueError, 'z.glb'):
@@ -370,7 +446,7 @@ class Cars(unittest.TestCase):
         fixture(bad, 'A')
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
             self.build()
-        self.assertEqual(before, {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()})
+        self.assertEqual(before, self.published())
         self.assertEqual(cars.read(self.ids, []), ['glb-a'])
 
 

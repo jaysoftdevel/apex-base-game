@@ -33,7 +33,8 @@ def build(options):
         raise ValueError("The distributable package uses the Release configuration.")
     component = {"relay-world-build": "world", "relay-vehicles-build": "vehicles",
                  "relay-game-assets-build": "game-assets", "relay-car-assets-build": "car-assets"}.get(options.target, "game")
-    check_source(root, component)
+    # VehicleImport.cmake validates every model and reports the whole batch.
+    check_source(root, component, defer_models=True)
     env=dict(os.environ,CMAKE=options.cmake,JSD_HEADLESS_ONLY=options.headless)
     helper=engine/'cmake/build-common.sh'
     subprocess.run(['bash','-c','source "$1" && jsd_engine_root="$2" && jsd_require_tools',

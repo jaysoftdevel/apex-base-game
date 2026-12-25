@@ -89,7 +89,12 @@ class Scene:
         require(self.instances, 'No visible meshes in default scene')
         opt = path.with_suffix('.json')
         if opt.exists():
-            self.meta.update(json.loads(opt.read_text(encoding='utf-8-sig')))
+            try:
+                overrides = json.loads(opt.read_text(encoding='utf-8-sig'))
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f'Invalid sidecar {opt.name}: {exc}') from exc
+            require(isinstance(overrides, dict), f'Expected a JSON object in sidecar {opt.name}')
+            self.meta.update(overrides)
         self.meta.setdefault('name', path.stem)
         self.meta.setdefault('id', path.stem)
 
@@ -200,7 +205,8 @@ def fit_joined_wheel(p, sx, sz, width, length):
     tread, rise, chord = high-low
     require(.05 < tread < .64 and rise > .01, 'unreliable tyre footprint')
     radius = (chord**2*.25 + rise**2)/(2*rise)
-    require(.13 < radius < .79, 'unreliable tyre diameter')
+    require(.13 < radius < .79, f'unreliable tyre diameter, estimated {2*radius:.4f} m '
+            f'(required 0.26 < diameter < 1.58 m, chord {chord:.4f} m, rise {rise:.4f} m)')
     cy = ground + radius
     # Sample the central tread around the hub. Equal angular bins keep
     # a dense patch of spokes or an attached axle from moving the fit.
@@ -255,12 +261,20 @@ def running_gear(p, f, meta):
     corner = np.full(len(f), -1, np.int8)
     hubs, bases, fitted = [], [], []
     centroids = None
+    errors = []
+    if 'wheels' in meta:
+        try:
+            manual = np.asarray(meta['wheels'], dtype=float)
+        except (ValueError, TypeError) as exc:
+            raise ValueError('Invalid wheels override. Expected four numeric rows of five values.') from exc
+        require(manual.shape == (4, 5) and np.isfinite(manual).all(),
+                'Invalid wheels override. Expected four numeric rows of five values.')
     for i in range(4):
         sx, sz = 2*(i % 2)-1, 1-2*(i//2)
         candidates = np.flatnonzero(round_tire & (mid[:, 0]*sx > .18*width) & (mid[:, 2]*sz > .10*length))
         basis = None
         if 'wheels' in meta:
-            cx, cy, cz, radius, tread = map(float, element(meta['wheels'], i))
+            cx, cy, cz, radius, tread = manual[i]
             center = np.array([cx, cy, cz])
         elif len(candidates):
             k = candidates[np.argmax(y[candidates])]
@@ -269,11 +283,14 @@ def running_gear(p, f, meta):
             try:
                 center, radius, tread, basis = fit_joined_wheel(p, sx, sz, width, length)
             except ValueError as exc:
-                raise ValueError(f'Cannot isolate wheel {i} ({exc}). Check the axes or specify wheels in the JSON sidecar.') from exc
+                end = 'front' if sz > 0 else 'rear'
+                side = '-X' if sx < 0 else '+X'
+                errors.append(f'Cannot isolate wheel {i} ({end} {side}): {exc}')
+                continue
             fitted.append(i)
         bases.append(basis)
         require(.14 < radius < .75 and .05 < tread < .65 and center[0]*sx > .15*width and center[2]*sz > 0
-                and abs(center[1]-radius)<.12, 'Invalid wheel fit')
+                and abs(center[1]-radius)<.12, f'Invalid wheel fit for wheel {i}, radius {radius:.4f} m, tread {tread:.4f} m')
         # Include all disconnected rim/tyre parts inside each wheel envelope.
         bounds = np.array([tread*.5+.022, radius+.022, radius+.022])
         inside = ((np.abs(mid-center) + size*.5) <= bounds).all(axis=1)
@@ -302,6 +319,8 @@ def running_gear(p, f, meta):
         require(mask.any() and (corner[mask] == -1).all(), f'Empty or overlapping wheel {i}')
         corner[mask] = i
         hubs.append([*center, radius, tread])
+    if errors:
+        raise ValueError(' | '.join(errors))
     require((corner == -1).any(), 'No body remains after wheel extraction')
     hubs = np.array(hubs)
     for left, right in hubs.reshape(2, 2, 5):
@@ -539,7 +558,7 @@ def cook(path, target):
                 draws[name] = max(draws.get(name, 0), out.mesh(f'LOD{level}/{name}', origin-offset,
                                   p-origin, normal, uv, color, batches, None if body else bases[group]))
         totals.append(total)
-    require(sum(draws.values()) <= 210, 'Too many material batches. Consolidate the vehicle atlases.')
+    require(sum(draws.values()) <= 210, f'Too many material batches ({sum(draws.values())}, maximum 210).')
     require(totals[0] == len(f), 'Lost triangles during near detail conversion')
     out.save(target)
     return dict(id=str(scene.meta['id']), name=str(scene.meta['name']), spec=np.round(spec, 7).tolist(),
