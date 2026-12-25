@@ -90,7 +90,7 @@ def load_run(folder):
         # This frame submits graphics concurrently with the following batch.
         following = by_step.get(step + 1, {})
         frame["next_sim_thread_cpu_ms"] = metric(following, "simulation_thread_cpu_ms")
-        if step != last_step + 1 or row.get("timeline_seek") == "1":
+        if step != last_step + 1 or row.get("timeline_seek") == "1" or row.get("inspection_change") == "1":
             recent.clear()
         last_step = step
         interval = float(frame[INTERVAL])
@@ -157,6 +157,8 @@ def compare(reports, destination):
     for i, folder in enumerate(reports, start=1):
         meta, steps, frames = load_run(folder)
         record = describe(f"Run {i}", frames, meta["software"]=="1")
+        record["inspection_pauses"] = int(meta.get("inspection_pauses", 0))
+        record["layer_changes"] = int(meta.get("layer_changes", 0))
         record["drive_s"] = float(meta["drive_ms"])/1000
         record["launch_to_report_s"] = float(meta["launch_to_report_ms"])/1000
         summaries.append(record)
@@ -239,7 +241,7 @@ def dashboard(folder, run, steps, frames, sections, overall, findings):
             "preparation_workers","worker_command_lists","indirect_commands",
             "gpu_geometry_ms","gpu_post_ms","gpu_transparency_ms","gl_timer_gap_ms",
             "traffic_update_ms","physics_solve_ms","light_cluster_references","local_lights",
-            "gl_light_grid_cpu_ms","gl_instance_stream_cpu_ms","brake","steer","throttle","hour")]])
+            "gl_light_grid_cpu_ms","gl_instance_stream_cpu_ms","brake","steer","throttle","hour","render_stage","simulation_time_ms")]])
     coords = [[round(float(s["x"])), round(float(s["z"]))] for s in steps[::12]+[steps[-1]]]
     data = {"meta":run, "findings":findings, "points":compact, "route":coords, "sections":sections, "total":overall}
     encoded = json.dumps(data, ensure_ascii=True, separators=(",",":"), allow_nan=False).replace("<", "\\u003c")
@@ -266,6 +268,12 @@ def summarize(folder, workbook=None):
     if seeks:
         coverage = f"Interactive run with {seeks} timeline {'jump' if seeks == 1 else 'jumps'} on "
     title = f"Apex Relay {run['game']} | {run['preset']} | {run['mode']}"
+    pauses, changes = int(run.get("inspection_pauses", 0)), int(run.get("layer_changes", 0))
+    if pauses or changes:
+        title += " | Inspection"
+        coverage = (f"Inspection included {pauses} pause(s), {run.get('inspection_steps', 0)} manual step(s) "
+                    f"and {changes} layer change(s). Paused frames are excluded. "
+                    "Compare like stages using render_stage in drive.csv. " + coverage)
     lines = ["# " + title.replace("|", "·"),
              coverage + run["route"].replace(" / ", " → ") + ".",
              ("Final route position " if seeks else "") + f"{float(run['distance_m']) / 1000:.2f} km · {run.get('car', 'unknown vehicle')} · {run['weather']}. "

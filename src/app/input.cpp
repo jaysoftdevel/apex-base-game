@@ -219,6 +219,12 @@ Input Controls::poll(bool allowOrbit,bool driving,bool mapOpen) {
             const auto key=event.key.keysym;
             const bool shifted=(key.mod&sdl::shiftMod)!=0;
             const bool command=(key.mod&sdl::commandMod)!=0;
+            if (benchmark_ && !command && !(key.mod&sdl::modeMod)) {
+                if (auto action=drive::benchmarkKey(key.scancode,key.sym)) {
+                    benchmark_->push_back(*action);
+                    continue;
+                }
+            }
             const bool altGr=(key.mod&sdl::modeMod) ||
                 ((key.mod&sdl::rightAltMod) && !(key.mod&sdl::leftAltOrGuiMod));
             if (!(key.mod&(sdl::shiftMod|sdl::commandMod|sdl::modeMod))) {

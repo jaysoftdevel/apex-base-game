@@ -40,6 +40,17 @@ class DriveReportTest(unittest.TestCase):
         bench.write_csv(self.directory / "drive.csv", self.steps)
         (self.directory / "run.txt").write_text("".join(f"{k}={v}\n" for k,v in self.metadata.items()))
 
+    def test_inspection_report(self):
+        self.metadata.update(inspection_pauses=1, inspection_steps=3, layer_changes=2)
+        for i, row in enumerate(self.steps):
+            row.update(inspection_change=int(i==5), render_stage=9 if i<5 else 7, simulation_time_ms=10*i)
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            total = bench.summarize(self.directory)
+        self.assertIn("3 manual step", (self.directory / "report.md").read_text(encoding="utf-8"))
+        self.assertIn("Layer ", (self.directory / "report.html").read_text(encoding="utf-8"))
+        self.assertEqual(total["spikes"], 0)
+
     def test_seek_report(self):
         self.metadata.update(timeline_seeks=2, route_complete=0)
         for i, row in enumerate(self.steps):

@@ -45,10 +45,11 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         platform_.present();
         if (timing) timing->presentMs+=std::chrono::duration<double,std::milli>(Clock::now()-began).count();
     };
-    if (screen_==Screen::CareerRoster || screen_==Screen::CareerProgress) {
+    if (screen_==Screen::MusicCredits || screen_==Screen::CareerRoster || screen_==Screen::CareerProgress) {
         if (screen_==Screen::CareerRoster) ui_.prepareCareerPortraits();
         renderer_.beginUi({.021f,.031f,.039f,1.f});
-        const auto choice=screen_==Screen::CareerRoster?ui_.careerRoster(input.ui,focus_):
+        const auto choice=screen_==Screen::MusicCredits?ui_.musicCredits(input.ui,focus_):
+            screen_==Screen::CareerRoster?ui_.careerRoster(input.ui,focus_):
             ui_.careerProgress(career_,input.ui,focus_);
         confirmCapture();
         renderer_.end();
@@ -277,7 +278,7 @@ void Game::updateMusic(const Input& input) {
             radioToastTime_=2.8f;
         }
     }
-    const auto frontEnd=screen_==Screen::Title || screen_==Screen::CareerRoster ||
+    const auto frontEnd=screen_==Screen::Title || screen_==Screen::MusicCredits || screen_==Screen::CareerRoster ||
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
         (!race_ && (screen_==Screen::Settings || screen_==Screen::Graphics ||
                     screen_==Screen::Audio || screen_==Screen::Controls));

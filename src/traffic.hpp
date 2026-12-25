@@ -75,6 +75,7 @@ public:
     TrafficCar* find(jsd::Body);
     std::vector<TrafficHorn> takeHorns();
 private:
+    friend struct DriveSnapshot;
     void plan(jsd::PhysicsWorld&,const Vehicle& player,const WeatherFrame&,std::span<const V3> reservedLane);
     bool passObstruction(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player,const WeatherFrame&);
     bool recoverLane(jsd::PhysicsWorld&,TrafficCar&,const Vehicle& player);

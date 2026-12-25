@@ -248,6 +248,7 @@ public:
     std::vector<Racer> racers;
 
 private:
+    friend struct DriveSnapshot;
     struct PassageTrace {
         std::vector<float> marks;
         float distance=-1.f, time{};

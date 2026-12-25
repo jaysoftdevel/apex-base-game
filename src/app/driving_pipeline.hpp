@@ -27,6 +27,9 @@ public:
     };
     explicit DrivingPipeline(Controller& controller):controls_(controller) {}
 
+    // After an inspection stop, the next poll must not include paused time.
+    void resetClock() { previous_=Timer::now(); }
+
     const Slot& acquire(bool orbit,bool driving,bool map) {
         if (!queued_) poll(orbit,driving,map);
         current_^=1u;

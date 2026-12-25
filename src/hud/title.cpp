@@ -148,7 +148,8 @@ Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& foc
         {TitleLoad,{269,348,212,57},"Load game","Manual save",state.hasManualSave},
         {TitleSettings,{43,419,212,48},"Settings"},
         {TitleControls,{269,419,212,48},"Controls"},
-        {TitleExit,{43,481,438,48},"Exit"}
+        {TitleCredits,{43,481,212,48},"Music credits"},
+        {TitleExit,{269,481,212,48},"Exit"}
     }};
     const auto& car=carSpec(state.model);
     constexpr Rect plate{933,557,305,85};

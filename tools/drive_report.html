@@ -54,6 +54,7 @@ const svg=(parent,tag,attributes,txt='')=>{
  Object.entries(attributes).forEach(([k,v])=>n.setAttribute(k,v));n.textContent=txt;parent.appendChild(n);return n;
 };
 put('version',m.game+'  /  '+m.preset+'  /  '+m.mode+(m.presentation?'  /  '+m.presentation:'')+(m.route_complete==='0'?'  /  Short run':''));
+if(+m.inspection_pauses || +m.layer_changes)el('version').append('  /  Inspection');
 put('info',km(+m.distance_m)+'  ·  '+(m.car||'unknown vehicle')+'  ·  '+m.weather+'  ·  '+m.width+' × '+m.height+' internal  ·  '+m.output_width+' × '+m.output_height+' output');
 put('device',m.adapter+'   /   '+m.backend+(soft?'  ·  Software rendering. Hardware GPU counters unavailable.':''));
 if(m.vsync_disabled==='0') el('device').append('  ·  The display refresh rate may cap FPS. VSync control was unavailable.');
@@ -111,7 +112,9 @@ function show(index){
  put('frame',f[0]+'   /   frame '+f[1]+(f[19]?'   ·   spike':''));
  const minutes=Math.round(f[49]*60);
  const clock=f[49]==null?'':'  ·  '+String(Math.floor(minutes/60)%24).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
- put('location',km(f[3])+' along route   ·   '+num(f[18],0,' km/h')+clock);
+ const stage=f[50]==null?'':'   ·   Layer '+f[50]+'/9';
+ const sim=f[51]==null?'':'   ·   '+num(f[51]/1000,3,' s');
+ put('location',km(f[3])+' along route   ·   '+num(f[18],0,' km/h')+clock+stage+sim);
  put('elapsed',time(f[6]));
  dl('details',[
   ['Main thread CPU',time(f[7])],['Scene setup',time(f[8])],['Submit and join',time(f[9])],['Present',time(f[10])],['City streaming',time(f[11])],

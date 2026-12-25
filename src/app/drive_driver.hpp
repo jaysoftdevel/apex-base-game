@@ -10,7 +10,7 @@ namespace relay::app::drive {
 // Decisions are made at 30 Hz, independent of presentation and capture rates.
 class Driver {
     const Itinerary& route_;
-    std::vector<V3> centreline_;
+    std::shared_ptr<const std::vector<V3>> centreline_;
     double progress_{};
     float distance_{},speed_,accel_{},offset_{},lateral_{},desiredOffset_{};
     float target_{},room_{},wait_{},lastSteer_{};
@@ -750,11 +750,13 @@ public:
     Control input{};
     explicit Driver(const Itinerary& route):route_(route),speed_(route.frames.front().speed) {
         traffic_.reserve(96);
-        for (float s=0.f;s<route_.ends.back();s+=3.f) centreline_.push_back(route_.at(s).position);
+        auto path=std::make_shared<std::vector<V3>>();
+        for (float s=0.f;s<route_.ends.back();s+=3.f) path->push_back(route_.at(s).position);
+        centreline_=std::move(path);
     }
     std::span<const V3> reserveAhead() const {
-        const auto i=std::min(centreline_.size(),std::size_t(distance_/3.f));
-        return std::span<const V3>(centreline_).subspan(i,std::min<std::size_t>(155,centreline_.size()-i));
+        const auto i=std::min(centreline_->size(),std::size_t(distance_/3.f));
+        return std::span<const V3>(*centreline_).subspan(i,std::min<std::size_t>(155,centreline_->size()-i));
     }
     // A user seek starts a fresh traffic neighbourhood on the route centreline.
     // Keep wear, damage and cumulative driving counters for the measured run.

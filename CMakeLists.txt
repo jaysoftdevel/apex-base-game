@@ -165,6 +165,7 @@ add_executable(apex-relay
     src/hud/paint_shop.cpp
     src/hud/radio.cpp
     src/hud/title.cpp
+    src/hud/music_credits.cpp
     src/hud/workshop.cpp
     src/hud/world_map.cpp
     src/scene/aircraft.cpp
@@ -183,6 +184,11 @@ add_executable(apex-relay
     src/scene/pedestrians.cpp
     src/scene/race_effects.cpp)
 target_link_libraries(apex-relay PRIVATE relay-simulation relay-vorbis)
+add_custom_command(TARGET apex-relay POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Apex-Relay-Music-Credits.html"
+        "$<TARGET_FILE_DIR:apex-relay>/Apex-Relay-Music-Credits.html"
+    VERBATIM)
 target_compile_definitions(apex-relay PRIVATE APEX_RELAY_VERSION="${PROJECT_VERSION}")
 # Keep the icon available before any asset packs or graphics devices are loaded.
 if(WIN32)
@@ -305,6 +311,11 @@ if(BUILD_TESTING)
     target_link_libraries(relay-driving-pipeline-tests PRIVATE Threads::Threads)
     add_dependencies(relay-tests relay-driving-pipeline-tests)
     add_test(NAME driving-pipeline COMMAND relay-driving-pipeline-tests)
+    add_executable(relay-inspection-tests tests/drive_inspection.cpp)
+    target_compile_features(relay-inspection-tests PRIVATE cxx_std_20)
+    target_include_directories(relay-inspection-tests PRIVATE "${RACE_ENGINE}/include")
+    add_dependencies(relay-tests relay-inspection-tests)
+    add_test(NAME benchmark-inspection COMMAND relay-inspection-tests)
     if(WIN32)
         set_target_properties(relay-tests relay-audio-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${relay_output}")
         add_dependencies(relay-tests relay-runtime)

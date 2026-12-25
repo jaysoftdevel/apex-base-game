@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hud.hpp"
+#include "drive_inspection.hpp"
 #include "sdl_game.hpp"
 #include <chrono>
 
@@ -20,6 +21,7 @@ public:
     explicit Controls(rf::Platform& platform);
     ~Controls();
     Input poll(bool allowOrbit,bool driving,bool mapOpen);
+    void watchBenchmark(std::vector<drive::Action>& actions) { benchmark_=&actions; }
 private:
     void openPad();
     void closePad();
@@ -30,6 +32,7 @@ private:
         dragButton_=0;
         relativeMouse_=false;
     }
+    std::vector<drive::Action>* benchmark_{};
     rf::Platform& platform_;
     SDL_GameController* pad_{};
     int padInstance_=-1;

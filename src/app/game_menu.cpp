@@ -31,6 +31,7 @@ void Game::openPaintShop(Screen returnTo) {
 void Game::goBack() {
     switch (screen_) {
     case Screen::Title: break;
+    case Screen::MusicCredits: show(Screen::Title); focus_=TitleCredits; break;
     case Screen::Race:
         if (mapOpen_) setMap(false);
         else show(Screen::Pause);
@@ -90,7 +91,11 @@ void Game::act(Choice choice) {
             if (careerSaveReady_) chooseDifficulty(StartMode::Career);
             else chooseCareerCharacter();
         }
+        if (row==TitleCredits) show(Screen::MusicCredits);
         if (row==TitleExit) quit_=true;
+        break;
+    case Screen::MusicCredits:
+        goBack();
         break;
     case Screen::Difficulty:
         if (row>=int(driverSkillCount)) { goBack(); break; }

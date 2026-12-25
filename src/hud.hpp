@@ -25,11 +25,15 @@ struct DriveReadout {
     BenchmarkUsage usage;
     std::optional<float> preview;
     std::string_view previewSector;
+    std::string_view stageName{};
+    unsigned stage=9;
+    bool paused{};
+    double simulationSeconds{};
 };
 enum class CareerCharacter : unsigned char;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics,
     Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
-    CareerRoster, CareerProgress,
+    CareerRoster, CareerProgress, MusicCredits,
 #ifndef NDEBUG
     DebugWeather
 #endif
@@ -40,7 +44,7 @@ struct AudioLevels {
     bool operator==(const AudioLevels&) const=default;
 };
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
-    TitleLoad, TitleCareer, TitleExit };
+    TitleLoad, TitleCareer, TitleCredits, TitleExit };
 enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsScreenshot, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
@@ -149,6 +153,7 @@ public:
         unsigned level=20,const WorkshopAccess& access={});
     void tuning(const MenuState&,const WorkshopProgress&,const TuningDisplay&,const UiInput&,unsigned level=20,
         const WorkshopAccess& access={},const BodyStyle& look={});
+    Choice musicCredits(const UiInput&,int& focus);
     Choice graphicsMenu(const MenuState&,const UiInput&,int& focus);
 #ifndef NDEBUG
     Choice debugWeatherMenu(const WorldWeather&,const UiInput&,int& focus);
@@ -243,6 +248,7 @@ private:
     void hubBackdrop();
     void hubFooter(std::string_view);
     void footer(std::string_view);
+    bool creditLinkFailed_=false;
     gfx::Renderer& renderer_;
     std::array<Font,3> fonts_{};
     std::array<CaptionPage,2> captionPages_{};

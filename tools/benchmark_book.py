@@ -66,6 +66,8 @@ def values(run, total, sections, stages, clock, trace):
     seeks = int(run.get("timeline_seeks", 0))
     if seeks:
         coverage = f"Interactive • {seeks} {'jump' if seeks == 1 else 'jumps'}"
+    if int(run.get("inspection_pauses", 0)) or int(run.get("layer_changes", 0)):
+        coverage = "Inspection  /  " + coverage
     device = "Software" if run["software"] == "1" else "Hardware"
     cells["C7"] = f"{run['adapter']}   /   {run['backend']}   /   {device}"
     cells["C8"] = f"{coverage}   /   {run.get('car', 'unknown vehicle')}   /   {run['weather']}"

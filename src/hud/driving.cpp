@@ -916,6 +916,21 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
         constexpr float x=DriveTimeline::x,y=DriveTimeline::y,w=DriveTimeline::width;
         dashboard({x,y,w,42.f},ice);
         char line[112];
+        // Separate from the clickable progress strip and the fuel gauge.
+        // Screen UI bypasses scene inspection, including wireframe mode.
+        if (!drive->stageName.empty()) {
+            constexpr float panel=x+w+8.f;
+            const auto ink=drive->paused?routeColor:ice;
+            dashboard({panel,y,268.f,42.f},ink);
+            const auto stamp=static_cast<unsigned long long>(std::llround(drive->simulationSeconds*1000.));
+            std::snprintf(line,sizeof(line),"%u/9  %.*s",drive->stage,
+                          int(drive->stageName.size()),drive->stageName.data());
+            mono(line,panel+10.f,y+3.f,10.5f,white);
+            std::snprintf(line,sizeof(line),"%02llu:%02llu.%03llu",stamp/60000,stamp/1000%60,stamp%1000);
+            right(line,panel+258.f,y+3.f,10.5f,ink,Mono);
+            mono(drive->paused?"PAUSED  LEFT/RIGHT 10ms":"SPACE  PAUSE",panel+10.f,y+21.f,10.f,ink);
+            right(", / .  LAYER",panel+258.f,y+21.f,10.f,muted,Mono);
+        }
         const unsigned elapsed=unsigned(drive->wallSeconds);
         std::snprintf(line,sizeof(line),"%.*s   /   %.*s   %3.0f%%   %02u:%02u",
             int(drive->preset.size()),drive->preset.data(),int(drive->sector.size()),drive->sector.data(),
