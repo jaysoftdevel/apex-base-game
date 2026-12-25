@@ -132,7 +132,8 @@ int runApexRelay(int argc,char** argv) {
             }
         }
 #endif
-        const bool devGarage=mode=="--dev-garage" && argc==2;
+        // Accept older shortcuts. All normal launches include the car selector.
+        const bool legacyGarageFlag=mode=="--dev-garage" && argc==2;
         const bool tracePerformance=mode=="--diagnose-fps" && argc==3;
         if (mode=="--gpu-info" && argc==2) {
             std::optional<rf::Platform> platform;
@@ -213,7 +214,7 @@ int runApexRelay(int argc,char** argv) {
             std::cerr<<"Use --size WIDTHxHEIGHT from 960x540 to 3840x2160.\n";
             return 2;
         }
-        if (argc>1 && !devGarage && !tracePerformance && !drive && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
+        if (argc>1 && !legacyGarageFlag && !tracePerformance && !drive && (!diagnostic || (verifySession?argc!=2:argc!=3 && !diagnosticWindow && !captureSize && !captureModel) || !sizeValid)) {
             std::cerr<<"Usage: apex-relay [--version | --capture DIRECTORY | --render-profile DIRECTORY] [--windowed]\n"
                 "       apex-relay --drive-benchmark DIRECTORY --preset minimal|performance|high|max [--car MODEL] [--time route|day|night] [--weather clear|overcast|showers|heavy-rain|sea-fog] [--windowed | --offscreen] [--size WIDTHxHEIGHT] [--fixed-step | --sampled | --seconds N] [--preset-scale | --native] [--snapshot]\n"
                 "       apex-relay --render-profile DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
@@ -233,7 +234,6 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-career DIRECTORY [--windowed]\n"
                 "       apex-relay --capture-fleet DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
-                "       apex-relay --dev-garage\n"
                 "       apex-relay --gpu-info\n"
                 "       apex-relay --diagnose-fps DIRECTORY\n"
                 "       apex-relay --backend-info\n"
@@ -289,11 +289,6 @@ int runApexRelay(int argc,char** argv) {
                     throw std::runtime_error("Missing runtime package "+pack.filename().string());
             jsd::mountAssetPackages(assetRoot,packages,{'A','R','P','A','K','M','1',0});
         }
-#ifdef NDEBUG
-        prefs.menu.developmentGarage=devGarage;
-#else
-        prefs.menu.developmentGarage=interactive;
-#endif
         const auto rendering=interactive || diagnosticWindow?desktopRendering:diagnosticRendering;
         rf::Platform platform(!interactive&&!diagnosticWindow,width,height,driveFullscreen || (interactive&&prefs.menu.fullscreen),
                               driveScreen?"Apex Relay  |  Glassport benchmark  |  Esc to stop":title,{},rendering);

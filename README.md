@@ -471,7 +471,7 @@ Glassport uses the Sundog showcase's photographic sky, scanned gravel, and two r
 
 ## Garage and driving
 
-The Garage saves the Daybreak 20’s performance tune and whole-car paint. Older saves migrate to the Daybreak 20 and discard previously installed cosmetic parts. The powertrain panel shows peak torque, brake horsepower (BHP), and metric horsepower (PS). Vehicle slot numbers preserve existing garage, Career and race data.
+Open **Garage → Car model** and use Left / Right, the controller D-pad or the on-screen arrows to cycle through all installed playable cars in performance order. The counter shows your position in the lineup. Each car keeps its own performance tune, paint and installed upgrades. The selected car is saved for your next Open World drive. Continue and Load game restore the car from the chosen session. The powertrain panel shows peak torque, brake horsepower (BHP), and metric horsepower (PS). Vehicle slot numbers preserve existing garage, Career and race data.
 
 The Daybreak 20 uses three detail levels with fitted factory panels, separate lamp housings and unmarked wheels.
 
@@ -509,7 +509,7 @@ Glassport has 23 fuel stops identified by pump icons on the full map. Follow the
 
 Scroll over a block to zoom around the cursor. At close range, the map draws building footprints and shows the road name under the cursor. Middle mouse drag pans, and **Home** or right-stick click returns to the car. The full map draws directly to the display while the race clock is paused. Losing window focus during driving or while the map is open pauses the race.
 
-**Foundry Garage** is on Canal Avenue near the Open World start. Drive through the open door, stop in the marked bay, and confirm **Enter Garage** with **Enter / A**. The garage opens the tuning options for your current car. Return to driving to apply the installed parts to the same car. The car faces the exit and retains its fuel and damage.
+**Foundry Garage** is on Canal Avenue near the Open World start. Drive through the open door, stop in the marked bay, and confirm **Enter Garage** with **Enter / A**. In Open World, the garage opens on your current car. Pick another model and choose **Return to driving** to leave in that car. Each car keeps its own fuel and damage during the session. In Career, use the Career garage or safehouse to switch owned cars. Career tuning workshops service the car you drove in.
 
 The **Glassport Beltway** covers 14.5 km, with a divider separating three marked lanes in each direction. Sixteen ramps connect to local roads at four grade-separated interchanges. Raised signs on the right announce each exit, and overhead gantries mark the approach to the exit lane. Dedicated spotlights illuminate both signs at night. Approach arrows distinguish continuing lanes, exits and merges. Exit gantries belong to departures. On-ramps carry destination panels on the verge, clear of the main carriageway. City approaches use street-name blades, speed limits and one-way ramp signs. The city map and minimap show the beltway in blue. Route guidance takes the correct carriageway to an exit when you set a destination while on the beltway.
 

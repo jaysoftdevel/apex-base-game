@@ -176,13 +176,9 @@ void Game::act(Choice choice) {
         break;
     case Screen::Garage:
         if (row==GarageModel) {
-            if (!menu_.carModelSelection()) break;
-            const auto& models=carsByPerformance();
-            const auto current=std::ranges::find(models,menu_.model);
-            const auto index=current==models.end()?0u:unsigned(current-models.begin());
-            menu_.model=models[cycle(index,choice.direction,unsigned(models.size()))];
-            menu_.tune=garageTuning_[unsigned(menu_.model)];
-            savePrefs();
+            // The garage renderer invalidates its history on a model change.
+            // Keep the player's orbit and zoom while comparing the cars.
+            if (menu_.stepGarageModel(choice.direction,garageTuning_)) savePrefs();
             break;
         }
         if (row==GarageEngineMap) menu_.tune.power=cycle(menu_.tune.power,choice.direction,3);
@@ -238,7 +234,8 @@ void Game::act(Choice choice) {
             }
             if (paint) style.paint=static_cast<unsigned char>(paintSelection_);
             else body.apply(part,paintSelection_,level);
-            if (menu_.driveInGarage && race_) race_->racers.front().vehicle.bodyStyle=style;
+            if (menu_.driveInGarage && race_ && race_->racers.front().vehicle.model==menu_.model)
+                race_->racers.front().vehicle.bodyStyle=style;
             menu_.status=price?"Fitted for "+dollars(price):paintSelection_?"Fitted from inventory":"Factory finish restored";
             if (menu_.careerMode) saveCareer();
             else {

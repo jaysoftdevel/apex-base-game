@@ -173,6 +173,66 @@ class Scene:
         return p, normal, uv, color, f, mat
 
 
+def fit_joined_wheel(p, sx, sz, width, length):
+    """Fit the exposed tread below the sills, even with steering baked into the mesh."""
+    points = p[(p[:, 0]*sx > .20*width) & (p[:, 2]*sz > .11*length)]
+    require(len(points) >= 12, 'no tread at the expected corner')
+    ground = points[:, 1].min()
+    require(ground < .115, 'no tyre near ground level')
+    # A horizontal slice of the lower tyre is narrowest along the axle.
+    # Restrict the search to normal front steering angles. Trimming rejects
+    # individual stray vertices on the floor or suspension.
+    foot = points[points[:, 1] <= ground+np.clip(.047*width, .052, .110)]
+    require(len(foot) >= 6, 'not enough ground contact geometry')
+    sample = foot[::max(1, (len(foot)+4095)//4096)]
+    angles = np.deg2rad(np.arange(-42., 42.1, .5))
+    projection = sample[:, 0, None]*np.cos(angles) + sample[:, 2, None]*np.sin(angles)
+    a, b = np.quantile(projection, [.001, .999], axis=0)
+    angle = angles[np.argmin(b-a)]
+    if abs(angle) < np.deg2rad(1.5):
+        angle = 0.
+    c, s = np.cos(angle), np.sin(angle)
+    basis = np.array([[c, 0., -s], [0., 1., 0.], [s, 0., c]])
+    low, high = np.quantile(foot @ basis, [.001, .999], axis=0)
+    cx, _, cz = (high+low)*.5
+    tread, rise, chord = high-low
+    require(.05 < tread < .64 and rise > .01, 'unreliable tyre footprint')
+    radius = (chord**2*.25 + rise**2)/(2*rise)
+    require(.13 < radius < .79, 'unreliable tyre diameter')
+    cy = ground + radius
+    # Sample the central tread around the hub. Equal angular bins keep
+    # a dense patch of spokes or an attached axle from moving the fit.
+    x, y, z = (points @ basis).T
+    band = (np.abs(x-cx) < .24*tread) & (np.abs(z-cz) < 1.25*radius)
+    y, z = y[band], z[band]
+    support = 0
+    for tolerance, quantile in ((.13, .5), (.068, .9), (.045, .9)):
+        phi = np.arctan2(z-cz, cy-y)
+        dist = np.hypot(y-cy, z-cz)
+        good = np.abs(dist-radius) < radius*tolerance
+        sectors = np.floor(np.rad2deg(phi[good])/7.5).astype(int)
+        yy, zz = y[good]-cy, z[good]-cz
+        edge = []
+        for sector in np.unique(sectors):
+            ids = np.flatnonzero(sectors == sector)
+            radial = np.hypot(yy[ids], zz[ids])
+            edge.append(ids[np.argmin(np.abs(radial - np.quantile(radial, quantile)))])
+        if len(edge) < 20:
+            break
+        yy, zz = yy[edge], zz[edge]
+        dy, dz, r2 = np.linalg.lstsq(np.column_stack((2*yy, 2*zz, np.ones_like(yy))),
+                                     yy*yy+zz*zz, rcond=None)[0]
+        if abs(dy) > .18*radius or abs(dz) > .12*radius or r2 <= 0:
+            break
+        cy, cz = cy+dy, cz+dz
+        radius = np.sqrt(r2+dy*dy+dz*dz)
+        support = len(edge)
+    require(support >= 22, 'too little circular tread geometry')
+    center = np.array([cx, cy, cz]) @ basis.T
+    require(abs(cy-radius-ground) < .03, 'tyre fit is above or below the ground')
+    return center, radius, tread, basis
+
+
 def running_gear(p, f, meta):
     # Weld the analysis graph only. Original UV, normal and material seams remain split.
     _, welded = np.unique(np.rint(p*100000).astype(np.int32), axis=0, return_inverse=True)
@@ -191,10 +251,12 @@ def running_gear(p, f, meta):
     round_tire = ((low[:, 1] < .11) & (x > .055) & (x < .65) & (y > .30) & (y < 1.45)
                   & (z > .72*y) & (z < 1.32*y))
     corner = np.full(len(f), -1, np.int8)
-    hubs = []
+    hubs, bases, fitted = [], [], []
+    centroids = None
     for i in range(4):
         sx, sz = 2*(i % 2)-1, 1-2*(i//2)
         candidates = np.flatnonzero(round_tire & (mid[:, 0]*sx > .18*width) & (mid[:, 2]*sz > .10*length))
+        basis = None
         if 'wheels' in meta:
             cx, cy, cz, radius, tread = map(float, element(meta['wheels'], i))
             center = np.array([cx, cy, cz])
@@ -202,18 +264,39 @@ def running_gear(p, f, meta):
             k = candidates[np.argmax(y[candidates])]
             center, radius, tread = mid[k], y[k]/2, x[k]
         else:
-            raise ValueError(f'Cannot isolate wheel {i}. Separate the wheel islands or supply wheels in a sidecar JSON.')
+            try:
+                center, radius, tread, basis = fit_joined_wheel(p, sx, sz, width, length)
+            except ValueError as exc:
+                raise ValueError(f'Cannot isolate wheel {i} ({exc}). Check the axes or specify wheels in the JSON sidecar.') from exc
+            fitted.append(i)
+        bases.append(basis)
         require(.14 < radius < .75 and .05 < tread < .65 and center[0]*sx > .15*width and center[2]*sz > 0
                 and abs(center[1]-radius)<.12, 'Invalid wheel fit')
         # Include all disconnected rim/tyre parts inside each wheel envelope.
         bounds = np.array([tread*.5+.022, radius+.022, radius+.022])
         inside = ((np.abs(mid-center) + size*.5) <= bounds).all(axis=1)
-        if 'wheels' not in meta:
+        if 'wheels' not in meta and basis is None:
             inside[k] = True
         mask = inside[label[f[:, 0]]]
-        if 'wheels' in meta:
-            dx, dy, dz = (p[f].mean(axis=1)-center).T
-            mask |= (np.abs(dx) <= tread*.5+.002) & (dy*dy+dz*dz <= (radius+.002)**2)
+        if 'wheels' in meta or basis is not None:
+            if centroids is None:
+                centroids = (p[f[:, 0]] + p[f[:, 1]] + p[f[:, 2]]) / 3.
+            if basis is None:
+                dx, dy, dz = (centroids-center).T
+                mask |= (np.abs(dx) <= tread*.5+.002) & (dy*dy+dz*dz <= (radius+.002)**2)
+            else:
+                # The component spans both the body and tyre. Split whole triangles
+                # in the fitted wheel frame, allowing extra room on the hub side.
+                local = (centroids-center) @ basis
+                dx, dy, dz = local.T
+                outer = tread*.5 + .010
+                inner = tread*.5 + min(.03, tread*.14)
+                mask |= ((dx*sx >= -inner) & (dx*sx <= outer)
+                         & (dy*dy + dz*dz <= (radius+.010)**2))
+                section = local[mask]
+                require(len(section) >= 12 and section[:, 1].min() < -.75*radius
+                        and section[:, 1].max() > .70*radius and np.ptp(section[:, 2]) > 1.65*radius,
+                        f'Incomplete tread for wheel {i}. Supply wheels in the JSON sidecar.')
         require(mask.any() and (corner[mask] == -1).all(), f'Empty or overlapping wheel {i}')
         corner[mask] = i
         hubs.append([*center, radius, tread])
@@ -221,7 +304,7 @@ def running_gear(p, f, meta):
     hubs = np.array(hubs)
     for left, right in hubs.reshape(2, 2, 5):
         require(abs(left[2]-right[2]) < .10 and abs(left[3]-right[3]) < .045, 'Asymmetric wheel pair')
-    return corner, hubs
+    return corner, hubs, bases, fitted
 
 
 def optics(scene, p, f, corner):
@@ -353,13 +436,18 @@ class Writer:
             self.g['materials'].append(material)
         return self.mapping[key]
 
-    def mesh(self, name, pos, p, n, uv, color, batches):
+    def mesh(self, name, pos, p, n, uv, color, batches, basis=None):
         prims = []
         for original, label, triangles in batches:
             for start in range(0, len(triangles), 300000):
                 ids, indices = np.unique(triangles[start:start+300000].ravel(), return_inverse=True)
-                attrs = dict(POSITION=self.accessor(p[ids], 'VEC3', True),
-                             NORMAL=self.accessor(n[ids], 'VEC3'),
+                positions, normals = p[ids], n[ids]
+                if basis is not None:
+                    # Remove baked steering only from this wheel's vertex copies.
+                    # Shared body vertices, texture coordinates and colors stay intact.
+                    positions, normals = positions @ basis, normals @ basis
+                attrs = dict(POSITION=self.accessor(positions, 'VEC3', True),
+                             NORMAL=self.accessor(normals, 'VEC3'),
                              TEXCOORD_0=self.accessor(uv[ids], 'VEC2'))
                 if np.any(color[ids] != 1):
                     attrs['COLOR_0'] = self.accessor(color[ids], 'VEC4')
@@ -388,7 +476,9 @@ class Writer:
 def cook(path, target):
     scene = Scene(path)
     p, normal, uv, color, f, material = scene.geometry()
-    corner, hubs = running_gear(p, f, scene.meta)
+    corner, hubs, bases, fitted = running_gear(p, f, scene.meta)
+    if fitted:
+        print('  Fitted joined wheels ' + ', '.join(map(str, fitted)) + ' from tyre geometry', flush=True)
     lights, photometry = optics(scene, p, f, corner)
     width, height, length = np.ptp(p, axis=0)
     ride = max(height*.375, hubs[:, 3].max()+.09)
@@ -445,10 +535,12 @@ def cook(path, target):
             require(('body' if body else f'wheel{group}') in parts, 'Incomplete body or wheels')
             for name, batches in parts.items():
                 draws[name] = max(draws.get(name, 0), out.mesh(f'LOD{level}/{name}', origin-offset,
-                                  p-origin, normal, uv, color, batches))
+                                  p-origin, normal, uv, color, batches, None if body else bases[group]))
         totals.append(total)
     require(sum(draws.values()) <= 210, 'Too many material batches. Consolidate the vehicle atlases.')
     require(totals[0] == len(f), 'Lost triangles during near detail conversion')
     out.save(target)
     return dict(id=str(scene.meta['id']), name=str(scene.meta['name']), spec=np.round(spec, 7).tolist(),
-                triangles=totals, photometry=photometry, lights=len(scene.lights), images=len(out.g.get('images', [])))
+                triangles=totals, photometry=photometry, lights=len(scene.lights), images=len(out.g.get('images', [])),
+                fittedWheels=fitted, steeringRemovedDegrees=[
+                    round(float(np.degrees(np.arctan2(b[2, 0], b[0, 0]))), 2) if b is not None else 0. for b in bases])

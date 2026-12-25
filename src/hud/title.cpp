@@ -144,7 +144,7 @@ Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& foc
         {TitleContinue,{43,183,438,78},"Continue",state.canContinue?"Resume your last session":"No autosave",state.canContinue,true},
         {TitleOpenWorld,{43,275,212,59},"Open world","Free roam",true,!state.canContinue},
         {TitleCareer,{269,275,212,59},state.hasCareer?"Career":"New career","Progression and events"},
-        {TitleGarage,{43,348,212,57},"Garage","Setup and upgrades"},
+        {TitleGarage,{43,348,212,57},"Garage","Cars and upgrades"},
         {TitleLoad,{269,348,212,57},"Load game","Manual save",state.hasManualSave},
         {TitleSettings,{43,419,212,48},"Settings"},
         {TitleControls,{269,419,212,48},"Controls"},

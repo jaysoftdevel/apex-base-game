@@ -122,6 +122,44 @@ class Cars(unittest.TestCase):
         self.build()
         self.assertEqual(cars.read(self.ids, []), ['glb-one', 'glb-two'])
 
+    def test_joined_steered_front_tires(self):
+        # The front tyres share triangles with the chassis. The rear pair
+        # are separate, so both wheel extraction paths run on the same car.
+        import numpy as np
+        from glb_vehicle import running_gear
+        points = [[-.9, .8, -2.], [.9, .8, -2.], [0., 1.4, 2.]]
+        faces = [(0, 1, 2)]
+        n = 96
+        for i in range(4):
+            sx, sz = 2*(i%2)-1, 1-2*(i//2)
+            angle = np.deg2rad(-16 if i < 2 else 0)
+            c, s = np.cos(angle), np.sin(angle)
+            start = len(points)
+            for x in (-.105, 0., .105):
+                for a in np.arange(n)*2*np.pi/n:
+                    y, z = .29*(1-np.cos(a)), .29*np.sin(a)
+                    points.append([sx*.7+x*c-z*s, y, sz*1.21+x*s+z*c])
+            for j in (start, start+n):
+                for k in range(n):
+                    u, v = j+k, j+(k+1)%n
+                    faces.extend([(u, v, v+n), (u, v+n, u+n)])
+            if i < 2:
+                faces.append((2, start+n//2, start+n//2+1))
+        p, f = np.array(points), np.array(faces)
+        groups, hubs, bases, fitted = running_gear(p, f, {})
+        self.assertEqual(fitted, [0, 1])
+        self.assertEqual(int((groups < 0).sum()), 3)
+        for i, hub in enumerate(hubs):
+            self.assertEqual(int((groups==i).sum()), 4*n)
+            np.testing.assert_allclose(hub, [.7*(2*(i%2)-1), .29, 1.21*(1-2*(i//2)), .29, .21], atol=.004)
+            if i < 2:
+                local = (p[f[groups==i].ravel()]-hub[:3]) @ bases[i]
+                np.testing.assert_allclose(np.ptp(local, axis=0), [.21,.58,.58], atol=.005)
+            else:
+                self.assertIsNone(bases[i])
+        with self.assertRaisesRegex(ValueError, 'Cannot isolate wheel'):
+            running_gear(p[:3], f[:1], {})
+
     def test_batch_failure(self):
         fixture(self.a, 'A')
         self.build()

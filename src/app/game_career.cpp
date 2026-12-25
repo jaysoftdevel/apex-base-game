@@ -63,6 +63,17 @@ void Game::selectDealerCar() {
 }
 void Game::leaveGarage() {
     const auto& garage=*activeWorkshop_;
+    if (!menu_.careerMode && menu_.model!=activeModel_) {
+        // Keep the parked car intact. Build the selected chassis at the bay
+        // using the same spawn and condition path as a safehouse swap.
+        saveOpenPosition();
+        lastOpenPosition_=std::pair{garage.stall(),garage.outward};
+        startOpenWorld();
+        menu_.driveInGarage=false;
+        activeWorkshop_=nullptr;
+        saveSession(false);
+        return;
+    }
     auto& player=race_->racers.front().vehicle;
     activeTune_=menu_.tune;
     player.applyTune(activeTune_);

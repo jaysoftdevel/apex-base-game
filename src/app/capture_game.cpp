@@ -495,7 +495,7 @@ void Game::capture(const std::filesystem::path& out) {
             throw std::runtime_error("Entry did not open the garage with the player's current configuration");
         captureFrame("foundry-garage-car");
         Input tuning;
-        tuning.ui={.x=197.f,.y=341.f,.click=true};
+        tuning.ui={.x=197.f,.y=menu_.carModelSelection()?383.f:341.f,.click=true};
         frame(1.f/60.f,tuning);
         if (screen_!=Screen::Tuning) throw std::runtime_error("Tuning was not offered in the drive-in garage");
         Input street;

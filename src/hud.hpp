@@ -4,6 +4,7 @@
 #include "benchmark_telemetry.hpp"
 #include "race.hpp"
 #include "career_workshops.hpp"
+#include "car_rating.hpp"
 
 #include "scene.hpp"
 #include "race_records.hpp"
@@ -14,6 +15,7 @@
 #include "hud/map_district.hpp"
 #include "hud/vehicle_diagram.hpp"
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <map>
 
@@ -65,7 +67,7 @@ struct MenuState {
     Venue venue=Venue::River;
     bool fullscreen=true, vsync=true, showFps=true, tournamentRace{}, worldReturn{}, audioAvailable=true;
     bool driveInGarage{};
-    bool careerMode{},developmentGarage{};
+    bool careerMode{};
     bool canContinue{},hasManualSave{},hasCareer{};
     bool radioOn=true,radioAvailable=true,radioMuted{};
     DriverSkill difficulty=DriverSkill::Skilled;
@@ -82,7 +84,24 @@ struct MenuState {
     GraphicsOptions graphics=relay::graphics(preset);
     DisplaySize resolution{}, selectedResolution{};
     std::string status;
-    bool carModelSelection() const { return developmentGarage && !driveInGarage && !careerMode; }
+    // Career changes cars through its ownership-aware garage and safehouse.
+    bool carModelSelection() const { return !careerMode; }
+    std::size_t garageModelIndex() const {
+        const auto& cars=carsByPerformance();
+        return std::size_t(std::ranges::find(cars,model)-cars.begin());
+    }
+    bool stepGarageModel(int direction,const std::array<Tune,carCount>& presets) {
+        if (!carModelSelection() || !direction) return false;
+        const auto& cars=carsByPerformance();
+        const auto index=garageModelIndex();
+        const auto next=index==cars.size()?0u:
+            (index+(direction<0?cars.size()-1u:1u))%cars.size();
+        if (cars[next]==model) return false;
+        model=cars[next];
+        tune=presets[unsigned(model)];
+        status.clear();
+        return true;
+    }
 };
 struct UiInput {
     float x{}, y{};

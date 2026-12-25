@@ -129,7 +129,7 @@ void Game::verifySession() {
     };
     require(!menu_.hasManualSave && !menu_.canContinue,"An empty profile already had a checkpoint");
     constexpr auto selected=productionCar;
-    require(menu_.model==selected,"The default model was not the Daybreak 20");
+    require(menu_.model==selected,"The initial car did not match the installed default");
     constexpr auto chargerIndex=unsigned(UpgradePart::Supercharger);
     Controls mouse(platform_);
     verifyController(mouse);
@@ -242,26 +242,26 @@ void Game::verifySession() {
     button.button.type=vl::sdl::mouseUp;
     require(SDL_PushEvent(&button)==1,"Could not release the right button");
     require(!mouse.poll(canOrbit(),false,false).orbit.panning,"The preview kept panning after release");
+    require(menu_.carModelSelection() && focus_==0,"Garage did not open on the car selector");
     act({GarageEngineMap});
-    act({GarageModel});
-    require(menu_.model==selected,"The normal garage changed model through the developer control");
-    menu_.developmentGarage=true;
     const auto& orderedCars=carsByPerformance();
     const auto startingIndex=std::size_t(std::ranges::find(orderedCars,selected)-orderedCars.begin());
     for (std::size_t i=1;i<=orderedCars.size();++i) {
-        act({GarageModel});
-        require(menu_.model==orderedCars[(startingIndex+i)%orderedCars.size()],"The developer garage did not cycle its whole fleet");
+        if (i==1) {
+            Input next;
+            next.ui.adjust=1;
+            render(1.f/60.f,next,false);
+        } else act({GarageModel});
+        require(menu_.model==orderedCars[(startingIndex+i)%orderedCars.size()],"The garage skipped a playable car");
     }
     require(menu_.tune.power==1u,"Selecting other models discarded their saved tuning");
-    act({GarageModel,-1});
+    Input previousCar;
+    previousCar.ui={.x=190.f,.y=211.f,.click=true};
+    render(1.f/60.f,previousCar,false);
     require(menu_.model==orderedCars[(startingIndex+orderedCars.size()-1u)%orderedCars.size()],
-        "The developer garage did not step backwards through the performance order");
+        "Clicking the garage left arrow did not select the previous model");
     act({GarageModel});
-    menu_.driveInGarage=true;
-    act({GarageModel});
-    require(menu_.model==selected,"A drive-in workshop changed the vehicle model");
-    menu_.driveInGarage=false;
-    menu_.developmentGarage=false;
+    require(menu_.model==selected && menu_.tune.power==1u,"Garage did not restore the selected tune");
     act({GaragePaint});
     require(screen_==Screen::PaintShop,"The garage did not open the paint studio");
     act({PaintSelect});
@@ -474,7 +474,8 @@ void Game::verifySession() {
         render(1.f/60.f,{},false);
         act({SafehouseBrowse,1});
         const auto alternate=safehouseCars_[safehouseSelection_];
-        require(alternate!=selected && menu_.model==selected,"Browsing the safehouse changed the active car");
+        require((safehouseCars_.size()==1u || alternate!=selected) && menu_.model==selected,
+            "Browsing the safehouse changed the active car or skipped an available model");
         act({SafehouseDrive});
         require(screen_==Screen::Race && activeModel_==alternate && home.parked(race_->racers.front().vehicle.state.position),
             "Driving the selected car did not resume at the safehouse");
@@ -485,9 +486,28 @@ void Game::verifySession() {
         require(screen_==Screen::Race && restored.model==selected && std::abs(restored.damage.body-.17f)<1e-5f &&
             rf::dot(rf::transformVector(restored.pose(1.f),{0,0,1}),home.outward)>.98f,
             "The stored car failed to retain its condition or the exit facing");
-        restored.damage.body=0.f;
-        restored.place(race_->world(),{original.x,cityLayout().elevation(original.x,original.z),original.z},originalHeading);
-        race_->racers.front().progress.relocate(race_->track,restored.state.position);
+        if (orderedCars.size()>1u) {
+            const auto& workshop=cityLayout().garage();
+            const float fuel=restored.fuel;
+            enterGarage(workshop);
+            act({GarageModel,1});
+            require(menu_.model==alternate && race_->racers.front().vehicle.model==selected,
+                "Previewing another model replaced the car in the bay");
+            act({GarageBack});
+            require(screen_==Screen::Race && activeModel_==alternate && !menu_.driveInGarage &&
+                race_->racers.front().vehicle.model==alternate && workshop.parked(race_->racers.front().vehicle.state.position),
+                "The selected car did not spawn at the workshop exit");
+            enterGarage(workshop);
+            act({GarageModel,-1});
+            goBack();
+            const auto& returned=race_->racers.front().vehicle;
+            require(returned.model==selected && std::abs(returned.damage.body-.17f)<1e-5f &&
+                std::abs(returned.fuel-fuel)<.001f,"Workshop swaps lost vehicle condition");
+        }
+        auto& resumed=race_->racers.front().vehicle;
+        resumed.damage.body=0.f;
+        resumed.place(race_->world(),{original.x,cityLayout().elevation(original.x,original.z),original.z},originalHeading);
+        race_->racers.front().progress.relocate(race_->track,resumed.state.position);
         std::cout<<"Private garage driving access, showroom and stored car swap verified\n";
     }
     {
@@ -875,6 +895,8 @@ void Game::verifySession() {
         require(screen_==Screen::Race && !menu_.driveInGarage,"Level 1 entered a specialist site");
         enterGarage(atBranch(WorkshopBranch::VineFarm));
         require(screen_==Screen::Garage && menu_.driveInGarage,"A starter could not enter an independent garage");
+        act({GarageModel});
+        require(!menu_.carModelSelection() && menu_.model==career_.active(),"A workshop bypassed career ownership");
         act({GarageTuning});
         const auto brakes=unsigned(UpgradePart::Brakes);
         const unsigned cost=workshopPrice(careerStarterCar,UpgradePart::Brakes,UpgradeTier::Street);

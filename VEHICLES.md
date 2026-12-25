@@ -6,6 +6,8 @@
 2. Run `python3 -B tools/update_car.py --list` from the checkout root to see the inputs. On Windows use `py -3` in place of `python3`.
 3. Install NumPy and SciPy in the Python environment that CMake uses for new cars. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
 
+In free play, open **Garage → Car model** or enter a workshop. Use Left and Right or the on-screen arrows to cycle through the playable fleet. The counter shows your position in performance order. Each model retains its own setup. Career uses its existing ownership rules. Traffic-only models stay in traffic.
+
 The entire lineup can be replaced. The build ignores the earlier sample folder `car-assets/input/`, any old `APEX_CAR_INPUT` cache entry and Blender projects. If you have an earlier sample you still want, copy it once into the vehicle folder. Keep backups outside that folder. Existing calibrated player and traffic GLBs are optional and retain their original settings when present.
 
 If the usual starter or default vehicle is missing, the game uses the first installed player car. For new imports the order follows the relative filename. When dedicated traffic models are missing, traffic uses installed player cars. A career with an unavailable active car uses another owned car or receives the installed starter. Unavailable vehicles stay hidden, and the career keeps their ownership records for when they return.
@@ -22,7 +24,7 @@ To check the batch without compiling, run `python3 -B tools/prebuild_cars.py`. T
 
 ## Source requirements
 
-Use a static, self-contained glTF 2.0 binary with a default scene, uncompressed triangle meshes and four wheels in their rest pose. Keep each wheel physically disconnected from the body. Several nodes, indexed or unindexed triangles, interleaved buffers, parent transforms, vertex colors, normals and one UV set are supported. Embed PNG or JPEG maps. The renderer consumes base color, metallic and roughness, normal and emissive maps. Export without skinning, animation, morphs, Draco, meshopt, sparse accessors or texture transforms. Each cooked car must fit the engine's 128 MiB asset limit. Consolidate materials if the compiler reports too many batches. The catalog supports up to 190 reserved import slots.
+Use a static, self-contained glTF 2.0 binary with a default scene, uncompressed triangle meshes and four wheels. For best results export straight, separate wheels. Several nodes, indexed or unindexed triangles, interleaved buffers, parent transforms, vertex colors, normals and one UV set are supported. Embed PNG or JPEG maps. The renderer consumes base color, metallic and roughness, normal and emissive maps. Export without skinning, animation, morphs, Draco, meshopt, sparse accessors or texture transforms. Each cooked car must fit the engine's 128 MiB asset limit. Consolidate materials if the compiler reports too many batches. The catalog supports up to 190 reserved import slots.
 
 Defaults are meters, +Y up, +Z forward. The importer reads `extras.vehicle` from the root vehicle node. An optional adjacent JSON file can override units, orientation, name and ID. For example, `coupe.glb` can have a `coupe.json` file containing
 
@@ -36,7 +38,9 @@ Defaults are meters, +Y up, +Z forward. The importer reads `extras.vehicle` from
 }
 ```
 
-If wheels are fused to the body, use separate islands when possible. Alternatively add a `wheels` array to the JSON. List four rows in front negative X, front positive X, rear negative X, rear positive X order. Each row is `[hubX, hubY, hubZ, radius, treadWidth]` in meters after axis conversion, centered on the horizontal bounding box with Y zero at ground level. This override partitions triangles by wheel cylinders. Inspect the result closely if the body intersects those cylinders.
+The importer looks for separate wheel meshes first. If a wheel is joined to the chassis, it tries to fit the exposed tyre at that corner, separate its triangles and remove any steering angle it detects. This affects the converted output only. Look for `fittedWheels` and `steeringRemovedDegrees` in the generated metadata. Check the wheel arches with the steering turned, especially if suspension or trim intersects a tyre.
+
+If there is too little exposed tread for a reliable fit, export separate wheels or supply a `wheels` array in the JSON to override detection. List four rows in front negative X, front positive X, rear negative X, rear positive X order. Each row is `[hubX, hubY, hubZ, radius, treadWidth]` in meters after axis conversion, centered on the horizontal bounding box with Y zero at ground level. This override partitions triangles by wheel cylinders. Inspect the result closely if the body intersects those cylinders.
 
 The near level keeps all source triangles. Medium and far models cluster vertices with UV-aware grouping. The compiler extracts hub-local wheels for steering and suspension. It retains the punctual lights and their metadata and maps recognized head, tail, reverse and signal nodes to the game's circuits. For reliable mapping, use `extras.vehicleLight.role` with `headlight`, `taillight`, `reverse` or `indicator`, plus `end` with `front` or `rear`. Optional `onIntensityCd` sets the reference output. The runtime fits emitting patches to the body, normalizes brightness to the game's exposure and uses its own beam profiles. It estimates missing light positions, including reverse lamps on the Notchback.
 

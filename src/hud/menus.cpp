@@ -208,10 +208,9 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
                 false,!m.careerMode || !site},
               {m.driveInGarage?"Return to driving":"Back",""}};
         if (modelSelector) {
-            const auto& models=carsByPerformance();
-            const auto current=std::ranges::find(models,m.model);
-            const auto position=current==models.end()?0:current-models.begin()+1;
-            rows.insert(rows.begin(),{"Car model",std::to_string(position)+" / "+std::to_string(models.size()),true});
+            const auto index=m.garageModelIndex();
+            const auto count=carsByPerformance().size();
+            rows.insert(rows.begin(),{"Car model",std::to_string(index<count?index+1:0)+" / "+std::to_string(count),true});
         }
         list={56,194,307,35}; step=42;
         const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;
@@ -232,7 +231,9 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
             " DOWN  /  "+front+"% FRONT AT "+(units::imperial(units_)?"124 MPH":"200 KM/H"),967,256,11,muted,Mono);
         if (rearWing)
             label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,282,11,muted,Mono);
-        footer("LEFT / RIGHT  ADJUST    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
+        footer(modelSelector && focus==0?
+            "LEFT / RIGHT  CHANGE CAR    DOWN  SETUP    SCROLL  ZOOM    MIDDLE DRAG  ORBIT    ESC  BACK":
+            "LEFT / RIGHT  ADJUST    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");
     } else if (screen==Screen::Tournament) {
         const bool complete=series.active && series.round==roundCount;
         const bool live=series.active && !complete;
