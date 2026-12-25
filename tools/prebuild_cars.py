@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apex Relay GLB-only vehicle pre-build entry point. No authoring tools required."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -8,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 import shutil
-from vehicle_inputs import vehicle_inputs, volumes
+from vehicle_inputs import select_inputs, vehicle_inputs
 from check_assets import (vehicle_document, calibrated_vehicle,
                           IMPORTED_VEHICLES, TRAFFIC_VARIANTS)
 import tempfile
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT/'car-assets'
 SLOT_LIMIT = 190  # traffic starts after the persistent catalog
 SOURCES = [Path(__file__), Path(__file__).with_name('glb_vehicle.py'), Path(__file__).with_name('check_assets.py'),
-           Path(__file__).with_name('vehicle_inputs.py')]
+           Path(__file__).with_name('vehicle_inputs.py'), Path(__file__).with_name('zip_vehicles.py')]
 # Preserve the numeric save/calibration IDs of recognized, already-baked assets.
 # This map does not add a single vehicle to the active inventory.
 CALIBRATION = dict(zip(IMPORTED_VEHICLES, (21,22,23,24,25,26,27,29,51,52,53,54,55)))
@@ -119,7 +120,7 @@ def convert(path, tmp, relative):
 def build(source, output, registry):
     if source == output or source in output.parents or output in source.parents:
         raise ValueError('Keep vehicle source and build directories separate')
-    files = vehicle_inputs(source)
+    inputs = vehicle_inputs(source, include_copies=True)
     slots = read(registry, [])
     if not isinstance(slots, list) or not all(isinstance(s, str) and re.fullmatch('glb-[a-z0-9-]+', s)
                                              for s in slots) or len(set(slots)) != len(slots):
@@ -129,39 +130,33 @@ def build(source, output, registry):
     destination = output/'vehicles'
     destination.mkdir(parents=True, exist_ok=True)
     cars, pending = {}, {}
-    with tempfile.TemporaryDirectory(dir=output, prefix='.cook-') as scratch:
-        archives = {}
+    with ExitStack() as stage:
+        scratch = Path(stage.enter_context(tempfile.TemporaryDirectory(dir=output, prefix='.cook-')))
+        # Complete every extraction (including CRC checks) before starting
+        # conversion. Identical basenames never share a staging directory.
+        paths = {}
+        for item in inputs:
+            if item.member:
+                print(f'Extracting {item.label(source)}', flush=True)
+            paths[item] = stage.enter_context(item.stage(scratch))
+        files = select_inputs(inputs, source)
+        print(f'Apex vehicle extraction complete. {len(files)} model(s) ready.', flush=True)
         by_source = {r['source']: (key, r) for key, r in previous.items()
                      if re.fullmatch('[a-z0-9][a-z0-9-]*', key)}
         for i, item in enumerate(files):
+            path = paths[item]
             relative = item.label(source)
-            old = by_source.get(relative)
-            stamp = None
-            if item.member:
-                if item.path not in archives:
-                    archives[item.path] = ''.join(digest(part) for part in volumes(item.path))
-                stamp = hashlib.sha256((version + archives[item.path]).encode()).hexdigest()
-            stem, row = old or (None, {})
-            ready = False
-            if old:
-                compiled = destination/(stem+'.glb')
-                ready = compiled.is_file() and digest(compiled) == row['sha256']
-            # No inflation on unchanged ZIPs. On a modified multi-car ZIP use
-            # individual file hashes so only modified models need conversion.
-            if not (ready and stamp and row.get('archiveInput') == stamp):
-                if item.member:
-                    print(f'Extracting {relative}', flush=True)
-                with item.stage(scratch) as path:
-                    opt = path.with_suffix('.json')
-                    fingerprint = hashlib.sha256((version+digest(path)+(digest(opt) if opt.exists() else '')
-                                                  +relative).encode()).hexdigest()
-                    if not ready or row['input'] != fingerprint:
-                        tmp = Path(scratch)/f'{i}.glb'
-                        stem, row, native = convert(path, tmp, relative)
-                        row.update(input=fingerprint, sha256=digest(tmp), native=native, source=relative)
-                        pending[stem] = tmp
-                    if stamp:
-                        row['archiveInput'] = stamp
+            opt = path.with_suffix('.json')
+            fingerprint = hashlib.sha256((version+digest(path)+(digest(opt) if opt.exists() else '')
+                                          +relative).encode()).hexdigest()
+            stem, row = by_source.get(relative, (None, {}))
+            compiled = destination/(stem+'.glb') if stem else None
+            if (not compiled or row['input'] != fingerprint or not compiled.is_file()
+                    or digest(compiled) != row['sha256']):
+                tmp = scratch/f'{i}.glb'
+                stem, row, native = convert(path, tmp, relative)
+                row.update(input=fingerprint, sha256=digest(tmp), native=native, source=relative)
+                pending[stem] = tmp
             if stem in cars:
                 raise ValueError(f'Duplicate vehicle ID {stem} in {cars[stem]["source"]} and {relative}. '
                                  'Give each imported GLB a unique id in its JSON sidecar.')

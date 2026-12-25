@@ -188,8 +188,7 @@ class Cars(unittest.TestCase):
         self.assertFalse(any(self.out.glob('.cook-*')))
         self.assertEqual(set(packages.vehicle_payload(self.out)),
                          {'vehicles/glb-one.glb', 'vehicles/glb-two.glb'})
-        with patch.object(cars, 'convert', side_effect=AssertionError('unexpected conversion')), \
-                patch('vehicle_inputs.VehicleInput.stage', side_effect=AssertionError('unexpected extraction')):
+        with patch.object(cars, 'convert', side_effect=AssertionError('unexpected conversion')):
             self.assertEqual(self.build(), initial)
         write_pack('Revised')
         with patch.object(cars, 'convert', wraps=cars.convert) as cook:
@@ -244,76 +243,97 @@ class Cars(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()})
         self.assertEqual(cars.read(self.ids, []), ['glb-stock'])
 
-    def test_clusters_and_split_install(self):
-        import cluster_vehicles as clusters
+    def test_per_car_zips_incremental(self):
+        import zip_vehicles as pack
+        fixture(self.a, 'First')
+        other = self.src/'Class B'/'original.GLB'
+        other.parent.mkdir()
+        fixture(other, 'Second')
+        other.with_suffix('.json').write_text('{"name":"Street trim"}')
+        raw = {p:p.read_bytes() for p in self.src.rglob('*') if p.is_file()}
+        pack.make_zips(self.src)
+        base = self.src/'vehicle-zips'
+        a, b = base/'original.zip', base/'Class B/original.zip'
+        self.assertEqual(len(list(base.rglob('*.zip'))), 2)
+        with zipfile.ZipFile(b) as z:
+            self.assertEqual(z.namelist(), ['Class B/original.GLB','Class B/original.json'])
+        for p, contents in raw.items():
+            self.assertEqual(p.read_bytes(), contents)
+        self.assertEqual(len(self.build()), 2)  # originals and archives coexist
+        initial = a.read_bytes()
+        untouched = b.stat().st_ino, b.stat().st_mtime_ns, b.read_bytes()
+        fixture(self.a, 'First revised')
+        with patch.object(pack, 'write_zip', wraps=pack.write_zip) as writer:
+            pack.make_zips(self.src)
+            self.assertEqual(writer.call_count, 1)
+        self.assertNotEqual(initial, a.read_bytes())
+        self.assertEqual(untouched, (b.stat().st_ino, b.stat().st_mtime_ns, b.read_bytes()))
+        with patch.object(pack, 'write_zip', side_effect=AssertionError('repacked unchanged GLB')):
+            pack.make_zips(self.src)
+        self.a.unlink()
+        other.unlink()
+        rows = self.build()
+        self.assertEqual(rows['glb-second']['name'], 'Street trim')
+        self.assertIn('glb-first-revised', rows)
+
+    def test_exact_cap_and_split_replacement(self):
+        import zip_vehicles as pack
+        fixture(self.a, 'Model')
+        dest = self.root/'archives'
+        pack.make_zips(self.src, dest)
+        archive = dest/'original.zip'
+        complete = archive.read_bytes()
+        self.assertEqual(pack.MAX_BYTES, 80000000)
+        pack.make_zips(self.src, dest, len(complete))
+        self.assertTrue(archive.is_file())
+        pack.make_zips(self.src, dest, len(complete)-1)
+        self.assertFalse(archive.exists())
+        parts = sorted(dest.glob('*.zip.*'))
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(parts[-1].stat().st_size, 1)
+        self.assertEqual(b''.join(p.read_bytes() for p in parts), complete)
+        self.assertEqual(list(cars.build(dest, self.out, self.ids)), ['glb-model'])
+        pack.make_zips(self.src, dest)
+        self.assertEqual(list(dest.iterdir()), [archive])
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('personal.txt', 'Keep')
+        old = archive.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'not generated'):
+            pack.make_zips(self.src, dest)
+        self.assertEqual(archive.read_bytes(), old)
+
+    def test_bad_last_zip_stops_before_first_conversion(self):
+        fixture(self.a, 'A')
+        with zipfile.ZipFile(self.src/'zipped.zip', 'w') as z:
+            z.write(self.a, 'b.glb')
+        with zipfile.ZipFile(self.src/'last.zip', 'w') as z:
+            z.write(self.a, 'z.glb')
+        last = self.src/'last.zip'
+        data = bytearray(last.read_bytes())
+        data[data.index(b'glTF')+30] ^= 1
+        last.write_bytes(data)
+        with patch.object(cars, 'convert', side_effect=AssertionError('conversion started too early')):
+            with self.assertRaisesRegex(ValueError, 'CRC'):
+                self.build()
+        self.assertFalse(any(self.out.glob('.cook-*')))
+
+    def test_legacy_split_archive(self):
+        import zip_vehicles as pack
         from vehicle_inputs import vehicle_inputs
         fixture(self.a, 'Car')
-        sidecar = self.a.with_suffix('.json')
-        sidecar.write_text('{"name":"Street trim"}')
-        second = self.root/'sports.glb'
-        fixture(second, 'Sport')
-        archive = self.src/'old.zip'
-        with zipfile.ZipFile(archive, 'w') as z:
-            z.write(second, 'Sports/Sport.glb')
-            z.writestr('license.txt', 'preserve in backup')
-        before = {p.name:p.read_bytes() for p in self.src.iterdir()}
-        expected = {id:row['sha256'] for id,row in self.build().items()}
-        clusters.cluster(self.src, 100000)
-        self.assertEqual(before, {p.name:p.read_bytes() for p in self.src.iterdir()})
-        clusters.cluster(self.src, 100000, output=self.root/'preview')
-        self.assertEqual(len(list((self.root/'preview').glob('*.zip'))), 1)
-        self.assertEqual(before, {p.name:p.read_bytes() for p in self.src.iterdir()})
-        mirror = self.src/'_github'
-        clusters.cluster(self.src, 200, publish=True)
-        self.assertTrue(all(f.stat().st_size <= 200 for f in mirror.glob('*.zip.*')))
-        self.assertEqual(len(vehicle_inputs(self.src)), 2)
-        for name, old in before.items():
-            self.assertEqual((self.src/name).read_bytes(), old)
-        self.assertTrue(all('_github/' not in m['source'] for m in self.build().values()))
-        first = {p.name:p.read_bytes() for p in mirror.iterdir()}
-        clusters.cluster(self.src, 200, publish=True)
-        self.assertEqual(first, {p.name:p.read_bytes() for p in mirror.iterdir()})
-        # Simulate the Git checkout with only cluster files.
-        for f in (self.a, sidecar, archive):
-            f.unlink()
-        check_assets.check_vehicle_fleet(self.src)
-        rows = self.build()
-        self.assertEqual(expected, {id:row['sha256'] for id,row in rows.items()})
-        self.assertEqual(rows['glb-car']['name'], 'Street trim')
-        volumes = sorted(mirror.glob('apex-cars-001.zip.*'))
-        self.assertGreaterEqual(len(volumes), 3)
-        data = volumes[1].read_bytes()
-        volumes[1].unlink()
-        with self.assertRaisesRegex(ValueError, 'Incomplete cluster set'):
-            self.build()
+        with zipfile.ZipFile(self.src/'older.zip', 'w') as z:
+            z.write(self.a, 'old-format.glb')
+        self.a.unlink()
+        parts = pack.split(self.src/'older.zip', 200)
+        self.assertEqual(list(self.build()), ['glb-car'])
+        data = parts[1].read_bytes()
+        parts[1].unlink()
         with self.assertRaisesRegex(ValueError, 'Incomplete split ZIP'):
-            vehicle_inputs(mirror)
-        volumes[1].write_bytes(data)
-        volumes[0].unlink()
+            vehicle_inputs(self.src)
+        parts[1].write_bytes(data)
+        parts[0].unlink()
         with self.assertRaisesRegex(ValueError, 'Orphaned ZIP'):
-            vehicle_inputs(mirror)
-
-    def test_cluster_protect_existing_files(self):
-        import cluster_vehicles as clusters
-        fixture(self.a, 'Car')
-        other = self.src/'Two.glb'
-        fixture(other, 'Two')
-        original = self.a.read_bytes()
-        ignore = self.src/'.gitignore'
-        ignore.write_bytes(b'local-*.blend\n')
-        clusters.cluster(self.src, 100000, publish=True)
-        self.assertTrue(ignore.read_bytes().startswith(b'local-*.blend\n'))
-        other.unlink()
-        clusters.cluster(self.src, 100000, publish=True)
-        self.assertEqual(len(self.build()), 1)
-        mirror = self.src/'_github'
-        self.assertEqual(cars.read(mirror/'vehicles.json', {})['models'], 1)
-        f = mirror/'apex-cars-001.zip'
-        f.write_bytes(b'custom file')
-        with self.assertRaisesRegex(ValueError, 'edited output'):
-            clusters.cluster(self.src, 100000, publish=True)
-        self.assertEqual(self.a.read_bytes(), original)
-        self.assertEqual(f.read_bytes(), b'custom file')
+            vehicle_inputs(self.src)
 
     def test_batch_failure(self):
         fixture(self.a, 'A')
