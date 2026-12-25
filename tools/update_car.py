@@ -155,24 +155,26 @@ def main():
     parser.add_argument("--root", type=Path, help="Apex game checkout")
     parser.add_argument("--source", type=Path, help="finished same-slot runtime GLB")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--list", action="store_true", help="list actual GLB input files")
+    mode.add_argument("--list", action="store_true", help="list loose and archived GLB inputs")
     mode.add_argument("--check", action="store_true", help="run the complete conversion without installing")
     mode.add_argument("--build", action="store_true", help="also run the standard Release build after installation")
     args = parser.parse_args()
     root = find_root(args.root)
     sys.path[:0] = [str(root / "tools"), str(root / "apex-car-models/tools")]
-    from check_assets import calibrated_vehicle, vehicle_document, vehicle_files
+    from check_assets import calibrated_vehicle, vehicle_document
+    from vehicle_inputs import vehicle_inputs
     folder = root / "car-assets/assets/vehicles"
-    sources = vehicle_files(folder)
+    sources = vehicle_inputs(folder)
     if args.list:
         if args.slot or args.source:
             parser.error("--list takes no slot or source.")
-        print("\n".join(p.relative_to(folder).as_posix() for p in sources))
+        print("\n".join(p.label(folder) for p in sources))
         return
     if not args.source or args.source.suffix.lower() != ".glb":
         parser.error("Pass --source FILE.glb for a calibrated stock slot. Place new cars in car-assets/assets/vehicles.")
+    loose = (item.path for item in sources if not item.member)
     if not any(p.parent == folder and p.stem == args.slot and calibrated_vehicle(p, vehicle_document(p))
-               for p in sources):
+               for p in loose):
         parser.error("Choose a calibrated stock slot. Update source GLBs directly in car-assets/assets/vehicles.")
     target = root / "car-assets/assets/vehicles" / (args.slot + ".glb")
     if not target.is_file() or target.is_symlink():

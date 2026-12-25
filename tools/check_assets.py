@@ -10,6 +10,8 @@ import subprocess
 import sys
 import wave
 
+from vehicle_inputs import VehicleInput, vehicle_inputs
+
 
 FACADE_TEXTURES = tuple(f"facade-hd-{style}-{revision}.png"
                         for style in ("curtain", "brick", "home", "industrial") for revision in range(3))
@@ -168,7 +170,7 @@ def check_vehicle_opacity(path, document):
 
 
 def vehicle_files(folder):
-    """The same sorted set is used for preflight, compilation and packaging."""
+    """Runtime folders contain only loose, compiled GLBs."""
     if not folder.is_dir():
         raise ValueError(f"Missing car model folder {folder}")
     paths = sorted((p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".glb"),
@@ -179,12 +181,17 @@ def vehicle_files(folder):
 
 
 def vehicle_document(path):
-    with path.open('rb') as stream:
+    return source_document(VehicleInput(path))
+
+
+def source_document(source):
+    path = Path(str(source.path) + '!/' + source.member) if source.member else source.path
+    with source.open_glb() as (stream, file_size):
         header = stream.read(20)
         if len(header) != 20:
             raise ValueError(f"Truncated vehicle GLB header {path}")
         magic, version, size, length, kind = struct.unpack('<4sIII4s', header)
-        if ((magic, version, size, kind) != (b'glTF', 2, path.stat().st_size, b'JSON') or
+        if ((magic, version, size, kind) != (b'glTF', 2, file_size, b'JSON') or
                 not 0 < length < 8*1024*1024):
             raise ValueError(f"Invalid vehicle GLB header {path}")
         try:
@@ -239,9 +246,13 @@ def check_calibrated_vehicle(path, doc):
 
 
 def check_vehicle_fleet(folder, *, runtime=False):
+    if not runtime:
+        for source in vehicle_inputs(folder):
+            source_document(source)
+        return
     for path in vehicle_files(folder):
         doc = vehicle_document(path)
-        if not runtime or calibrated_vehicle(path, doc):
+        if calibrated_vehicle(path, doc):
             continue
         nodes = {node.get("name", ""): node for node in doc["nodes"]}
         for level in range(3):

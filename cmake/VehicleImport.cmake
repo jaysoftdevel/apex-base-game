@@ -9,9 +9,11 @@ set(glb_registry "${CMAKE_SOURCE_DIR}/car-assets/glb-slots.json")
 set(glb_driver "${CMAKE_SOURCE_DIR}/tools/prebuild_cars.py")
 set(glb_converter "${CMAKE_SOURCE_DIR}/tools/glb_vehicle.py")
 file(GLOB_RECURSE glb_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false
-    "${APEX_CAR_INPUT}/*.[gG][lL][bB]" "${APEX_CAR_INPUT}/*.json")
+    "${APEX_CAR_INPUT}/*.[gG][lL][bB]" "${APEX_CAR_INPUT}/*.json"
+    "${APEX_CAR_INPUT}/*.[zZ][iI][pP]" "${APEX_CAR_INPUT}/*.[zZ][iI][pP].[0-9][0-9][0-9]")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${glb_driver}" "${glb_converter}" "${CMAKE_SOURCE_DIR}/tools/check_assets.py" ${glb_sources})
+    "${glb_driver}" "${glb_converter}" "${CMAKE_SOURCE_DIR}/tools/check_assets.py"
+    "${CMAKE_SOURCE_DIR}/tools/vehicle_inputs.py" ${glb_sources})
 if(NOT JSD_GUARD_PYTHON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(JSD_GUARD_PYTHON "${Python3_EXECUTABLE}")

@@ -475,9 +475,13 @@ Open **Garage → Car model** and use Left / Right, the controller D-pad or the 
 
 The Daybreak 20 uses three detail levels with fitted factory panels, separate lamp housings and unmarked wheels.
 
+### Publish the fleet
+
+Run `python3 -B tools/cluster_vehicles.py` to prepare verified, size-capped ZIPs under `car-assets/assets/vehicles/_github/`. Your original GLBs remain in place for local builds. Fresh checkouts use the ZIPs when no original vehicles are present. See [the vehicle guide](VEHICLES.md) for staging and failed-push recovery.
+
 ### Import a new car
 
-Put all vehicle GLBs in `car-assets/assets/vehicles/` and run the usual build. You can replace the entire fleet. The pre-build processor creates the vehicle catalog, stores the wheel mounts and prepares the meshes for both loose and packaged games. See [the vehicle input guide](VEHICLES.md) for requirements, optional calibration and incremental builds.
+Put ZIP archives or loose vehicle GLBs in `car-assets/assets/vehicles/` and run the usual build. The pre-build processor automatically extracts the required GLBs and matching JSON sidecars into temporary build storage. Keep only one copy of each vehicle ID. You can replace the entire fleet. The pre-build processor creates the vehicle catalog, stores the wheel mounts and prepares the meshes for both loose and packaged games. See [the vehicle input guide](VEHICLES.md) for requirements, optional calibration and incremental builds.
 
 ## Open world
 

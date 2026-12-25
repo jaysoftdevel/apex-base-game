@@ -8,14 +8,16 @@ from pathlib import Path
 import re
 import sys
 import shutil
-from check_assets import (vehicle_files, vehicle_document, calibrated_vehicle,
+from vehicle_inputs import vehicle_inputs, volumes
+from check_assets import (vehicle_document, calibrated_vehicle,
                           IMPORTED_VEHICLES, TRAFFIC_VARIANTS)
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT/'car-assets'
 SLOT_LIMIT = 190  # traffic starts after the persistent catalog
-SOURCES = [Path(__file__), Path(__file__).with_name('glb_vehicle.py'), Path(__file__).with_name('check_assets.py')]
+SOURCES = [Path(__file__), Path(__file__).with_name('glb_vehicle.py'), Path(__file__).with_name('check_assets.py'),
+           Path(__file__).with_name('vehicle_inputs.py')]
 # Preserve the numeric save/calibration IDs of recognized, already-baked assets.
 # This map does not add a single vehicle to the active inventory.
 CALIBRATION = dict(zip(IMPORTED_VEHICLES, (21,22,23,24,25,26,27,29,51,52,53,54,55)))
@@ -93,10 +95,31 @@ def catalog(slots, cars):
     return '\n'.join(lines+['}};', '}', ''])
 
 
+def convert(path, tmp, relative):
+    try:
+        doc = vehicle_document(path)
+        native = calibrated_vehicle(path, doc)
+        if native:
+            stem = path.stem
+            row = dict(name=stem, id=stem)
+            shutil.copyfile(path, tmp)
+        else:
+            try:
+                from glb_vehicle import cook
+            except ImportError as exc:
+                raise RuntimeError(f'Install GLB build dependencies with "{sys.executable}" -m pip install numpy scipy') from exc
+            print(f'Converting {relative}', flush=True)
+            row = cook(path, tmp)
+            stem = slug(row['id'])
+    except Exception as exc:
+        raise ValueError(f'{relative}: {exc}') from exc
+    return stem, row, native
+
+
 def build(source, output, registry):
     if source == output or source in output.parents or output in source.parents:
         raise ValueError('Keep vehicle source and build directories separate')
-    files = vehicle_files(source)
+    files = vehicle_inputs(source)
     slots = read(registry, [])
     if not isinstance(slots, list) or not all(isinstance(s, str) and re.fullmatch('glb-[a-z0-9-]+', s)
                                              for s in slots) or len(set(slots)) != len(slots):
@@ -107,44 +130,43 @@ def build(source, output, registry):
     destination.mkdir(parents=True, exist_ok=True)
     cars, pending = {}, {}
     with tempfile.TemporaryDirectory(dir=output, prefix='.cook-') as scratch:
-        for i, path in enumerate(files):
-            # A renamed file can change its inferred name and ID even with unchanged bytes.
-            relative = path.relative_to(source).as_posix()
-            opt = path.with_suffix('.json')
-            source_hash = digest(path)
-            fingerprint = hashlib.sha256((version+source_hash+(digest(opt) if opt.exists() else '')
-                                           +relative).encode()).hexdigest()
-            cached = next(((s, r) for s, r in previous.items() if r['input'] == fingerprint
-                           and re.fullmatch('[a-z0-9][a-z0-9-]*', s) and (destination/(s+'.glb')).is_file()
-                           and digest(destination/(s+'.glb')) == r['sha256']), None)
-            if cached:
-                stem, row = cached
-            else:
-                tmp = Path(scratch)/f'{i}.glb'
-                doc = vehicle_document(path)
-                native = calibrated_vehicle(path, doc)
-                if native:
-                    stem = path.stem
-                    row = dict(name=stem, id=stem)
-                    shutil.copyfile(path, tmp)
-                else:
-                    try:
-                        from glb_vehicle import cook
-                    except ImportError as exc:
-                        raise RuntimeError(f'Install GLB build dependencies with "{sys.executable}" -m pip install numpy scipy') from exc
-                    print(f'Converting {relative}', flush=True)
-                    try:
-                        row = cook(path, tmp)
-                        stem = slug(row['id'])
-                    except Exception as exc:
-                        raise ValueError(f'{path}: {exc}') from exc
-                row.update(input=fingerprint, sha256=digest(tmp), native=native, source=relative)
-                pending[stem] = tmp
+        archives = {}
+        by_source = {r['source']: (key, r) for key, r in previous.items()
+                     if re.fullmatch('[a-z0-9][a-z0-9-]*', key)}
+        for i, item in enumerate(files):
+            relative = item.label(source)
+            old = by_source.get(relative)
+            stamp = None
+            if item.member:
+                if item.path not in archives:
+                    archives[item.path] = ''.join(digest(part) for part in volumes(item.path))
+                stamp = hashlib.sha256((version + archives[item.path]).encode()).hexdigest()
+            stem, row = old or (None, {})
+            ready = False
+            if old:
+                compiled = destination/(stem+'.glb')
+                ready = compiled.is_file() and digest(compiled) == row['sha256']
+            # No inflation on unchanged ZIPs. On a modified multi-car ZIP use
+            # individual file hashes so only modified models need conversion.
+            if not (ready and stamp and row.get('archiveInput') == stamp):
+                if item.member:
+                    print(f'Extracting {relative}', flush=True)
+                with item.stage(scratch) as path:
+                    opt = path.with_suffix('.json')
+                    fingerprint = hashlib.sha256((version+digest(path)+(digest(opt) if opt.exists() else '')
+                                                  +relative).encode()).hexdigest()
+                    if not ready or row['input'] != fingerprint:
+                        tmp = Path(scratch)/f'{i}.glb'
+                        stem, row, native = convert(path, tmp, relative)
+                        row.update(input=fingerprint, sha256=digest(tmp), native=native, source=relative)
+                        pending[stem] = tmp
+                    if stamp:
+                        row['archiveInput'] = stamp
             if stem in cars:
                 raise ValueError(f'Duplicate vehicle ID {stem} in {cars[stem]["source"]} and {relative}. '
                                  'Give each imported GLB a unique id in its JSON sidecar.')
             if not row['name'].strip() or any(ord(c) < 32 for c in row['name']):
-                raise ValueError(f'Invalid vehicle name for {path}')
+                raise ValueError(f'Invalid vehicle name for {relative}')
             cars[stem] = row
             if not row['native'] and stem not in slots:
                 slots.append(stem)

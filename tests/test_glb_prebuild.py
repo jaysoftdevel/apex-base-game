@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
@@ -159,6 +160,160 @@ class Cars(unittest.TestCase):
                 self.assertIsNone(bases[i])
         with self.assertRaisesRegex(ValueError, 'Cannot isolate wheel'):
             running_gear(p[:3], f[:1], {})
+
+    def test_zip_only_and_mixed_rebuild(self):
+        vehicles = self.root/'car-assets/assets/vehicles'
+        vehicles.mkdir(parents=True)
+        self.src = vehicles
+        self.a = vehicles/'road.glb'
+        archive = vehicles/'Sport collection.ZIP'
+        model = self.root/'template.glb'
+        fixture(model, 'two')
+
+        def write_pack(name):
+            with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+                z.write(model, 'Class A/Car.GLB')
+                z.writestr('Class A/Car.JSON', json.dumps({'id': 'one', 'name': name}))
+                z.write(model, 'Class B/Car.glb')
+                z.writestr('__MACOSX/._Car.glb', b'ignored')
+                z.writestr('study.blend', b'local only')
+
+        write_pack('First')
+        check_assets.check_source(self.root, 'car-assets')
+        initial = self.build()
+        self.assertEqual(list(initial), ['glb-one', 'glb-two'])
+        self.assertEqual(initial['glb-one']['name'], 'First')
+        self.assertEqual(initial['glb-one']['source'], 'Sport collection.ZIP!/Class A/Car.GLB')
+        self.assertEqual(list(vehicles.iterdir()), [archive])
+        self.assertFalse(any(self.out.glob('.cook-*')))
+        self.assertEqual(set(packages.vehicle_payload(self.out)),
+                         {'vehicles/glb-one.glb', 'vehicles/glb-two.glb'})
+        with patch.object(cars, 'convert', side_effect=AssertionError('unexpected conversion')), \
+                patch('vehicle_inputs.VehicleInput.stage', side_effect=AssertionError('unexpected extraction')):
+            self.assertEqual(self.build(), initial)
+        write_pack('Revised')
+        with patch.object(cars, 'convert', wraps=cars.convert) as cook:
+            self.assertEqual(self.build()['glb-one']['name'], 'Revised')
+            self.assertEqual(cook.call_count, 1)
+        out = self.out/'vehicles/glb-two.glb'
+        out.write_bytes(b'damaged')
+        self.assertEqual(self.build()['glb-two']['sha256'], initial['glb-two']['sha256'])
+        fixture(self.a, 'three')
+        self.assertEqual(len(self.build()), 3)
+        archive.unlink()
+        self.assertEqual(list(self.build()), ['glb-three'])
+        self.assertFalse(out.exists())
+        self.assertEqual(cars.read(self.ids, []), ['glb-one', 'glb-two', 'glb-three'])
+
+    def test_zip_failure_keeps_catalog(self):
+        fixture(self.a, 'stock')
+        self.build()
+        before = {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()}
+        archive = self.src/'bad.zip'
+        archive.write_bytes(b'broken')
+        with self.assertRaisesRegex(ValueError, 'bad.zip'):
+            self.build()
+        link = zipfile.ZipInfo('link.glb')
+        link.create_system = 3
+        link.external_attr = 0o120777 << 16
+        for member, error in (('../escape.glb', 'Unsafe'), ('C:/absolute.glb', 'Unsafe'),
+                              ('folder/../../escape.glb', 'Unsafe'), (link, 'Unsafe'),
+                              ('Readme.txt', 'No GLB'), ('a.glb', 'Duplicate vehicle ID')):
+            with self.subTest(member=member):
+                with zipfile.ZipFile(archive, 'w') as z:
+                    z.writestr(member, self.a.read_bytes())
+                with self.assertRaisesRegex(ValueError, error):
+                    self.build()
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('Car.GLB', self.a.read_bytes())
+            z.writestr('car.glb', self.a.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'Duplicate vehicle ZIP'):
+            self.build()
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('bad.glb', b'broken')
+        with self.assertRaisesRegex(ValueError, 'bad.zip!/bad.glb'):
+            self.build()
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('broken.glb', self.a.read_bytes())
+        raw = bytearray(archive.read_bytes())
+        raw[raw.index(b'glTF')+33] ^= 1
+        archive.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, 'CRC'):
+            self.build()
+        self.assertFalse((self.root/'escape.glb').exists())
+        self.assertEqual(before, {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()})
+        self.assertEqual(cars.read(self.ids, []), ['glb-stock'])
+
+    def test_clusters_and_split_install(self):
+        import cluster_vehicles as clusters
+        from vehicle_inputs import vehicle_inputs
+        fixture(self.a, 'Car')
+        sidecar = self.a.with_suffix('.json')
+        sidecar.write_text('{"name":"Street trim"}')
+        second = self.root/'sports.glb'
+        fixture(second, 'Sport')
+        archive = self.src/'old.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.write(second, 'Sports/Sport.glb')
+            z.writestr('license.txt', 'preserve in backup')
+        before = {p.name:p.read_bytes() for p in self.src.iterdir()}
+        expected = {id:row['sha256'] for id,row in self.build().items()}
+        clusters.cluster(self.src, 100000)
+        self.assertEqual(before, {p.name:p.read_bytes() for p in self.src.iterdir()})
+        clusters.cluster(self.src, 100000, output=self.root/'preview')
+        self.assertEqual(len(list((self.root/'preview').glob('*.zip'))), 1)
+        self.assertEqual(before, {p.name:p.read_bytes() for p in self.src.iterdir()})
+        mirror = self.src/'_github'
+        clusters.cluster(self.src, 200, publish=True)
+        self.assertTrue(all(f.stat().st_size <= 200 for f in mirror.glob('*.zip.*')))
+        self.assertEqual(len(vehicle_inputs(self.src)), 2)
+        for name, old in before.items():
+            self.assertEqual((self.src/name).read_bytes(), old)
+        self.assertTrue(all('_github/' not in m['source'] for m in self.build().values()))
+        first = {p.name:p.read_bytes() for p in mirror.iterdir()}
+        clusters.cluster(self.src, 200, publish=True)
+        self.assertEqual(first, {p.name:p.read_bytes() for p in mirror.iterdir()})
+        # Simulate the Git checkout with only cluster files.
+        for f in (self.a, sidecar, archive):
+            f.unlink()
+        check_assets.check_vehicle_fleet(self.src)
+        rows = self.build()
+        self.assertEqual(expected, {id:row['sha256'] for id,row in rows.items()})
+        self.assertEqual(rows['glb-car']['name'], 'Street trim')
+        volumes = sorted(mirror.glob('apex-cars-001.zip.*'))
+        self.assertGreaterEqual(len(volumes), 3)
+        data = volumes[1].read_bytes()
+        volumes[1].unlink()
+        with self.assertRaisesRegex(ValueError, 'Incomplete cluster set'):
+            self.build()
+        with self.assertRaisesRegex(ValueError, 'Incomplete split ZIP'):
+            vehicle_inputs(mirror)
+        volumes[1].write_bytes(data)
+        volumes[0].unlink()
+        with self.assertRaisesRegex(ValueError, 'Orphaned ZIP'):
+            vehicle_inputs(mirror)
+
+    def test_cluster_protect_existing_files(self):
+        import cluster_vehicles as clusters
+        fixture(self.a, 'Car')
+        other = self.src/'Two.glb'
+        fixture(other, 'Two')
+        original = self.a.read_bytes()
+        ignore = self.src/'.gitignore'
+        ignore.write_bytes(b'local-*.blend\n')
+        clusters.cluster(self.src, 100000, publish=True)
+        self.assertTrue(ignore.read_bytes().startswith(b'local-*.blend\n'))
+        other.unlink()
+        clusters.cluster(self.src, 100000, publish=True)
+        self.assertEqual(len(self.build()), 1)
+        mirror = self.src/'_github'
+        self.assertEqual(cars.read(mirror/'vehicles.json', {})['models'], 1)
+        f = mirror/'apex-cars-001.zip'
+        f.write_bytes(b'custom file')
+        with self.assertRaisesRegex(ValueError, 'edited output'):
+            clusters.cluster(self.src, 100000, publish=True)
+        self.assertEqual(self.a.read_bytes(), original)
+        self.assertEqual(f.read_bytes(), b'custom file')
 
     def test_batch_failure(self):
         fixture(self.a, 'A')

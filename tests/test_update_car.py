@@ -11,7 +11,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import update_car as cars
-from check_assets import calibrated_vehicle, vehicle_document, vehicle_files
+from check_assets import calibrated_vehicle, vehicle_document
+from vehicle_inputs import vehicle_inputs
 
 
 class UpdateCarTests(unittest.TestCase):
@@ -19,10 +20,11 @@ class UpdateCarTests(unittest.TestCase):
         folder = ROOT / "car-assets/assets/vehicles"
         if not folder.exists():
             self.skipTest("No car-assets checkout")
-        for path in vehicle_files(folder):
-            if calibrated_vehicle(path, vehicle_document(path)):
-                with self.subTest(path=path):
-                    cars.check_fit(path, path)
+        with tempfile.TemporaryDirectory() as scratch:
+            for item in vehicle_inputs(folder):
+                with self.subTest(path=item.label(folder)), item.stage(scratch) as path:
+                    if calibrated_vehicle(path, vehicle_document(path)):
+                        cars.check_fit(path, path)
 
     def test_missing_lamp_or_moved_wheel(self):
         path = Path("test-mounts.glb")
