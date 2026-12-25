@@ -156,7 +156,34 @@ def world_payload(cooker, work, compiled_facades=None):
     return files, raw_materials
 
 
-def pack_component(component, out, cooker=None, compiled_facades=None):
+def vehicle_payload(glb_cars):
+    # Both staging modes consume exactly the active generated inventory.
+    import hashlib
+    import re
+    files = {name: path for name, path in assets_in(VEHICLE_ASSETS) if audio_asset(name, path)}
+    manifest = json.loads((glb_cars/"manifest.json").read_text(encoding="utf-8"))
+    if not manifest:
+        raise ValueError("The compiled vehicle manifest is empty. Rebuild the game.")
+    for stem, row in manifest.items():
+        name = "vehicles/"+stem+".glb"
+        if not re.fullmatch("[a-z0-9][a-z0-9-]*", stem) or name in files:
+            raise ValueError(f"Invalid or duplicate vehicle asset {name}")
+        path = glb_cars/name
+        if hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+            raise ValueError(f"Damaged generated vehicle {name}. Reconfigure the build to regenerate it.")
+        files[name] = path
+    return files
+
+
+def loose_vehicles(out, glb_cars):
+    files = vehicle_payload(glb_cars)
+    for name, path in files.items():
+        target = out/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+
+
+def pack_component(component, out, cooker=None, compiled_facades=None, glb_cars=None):
     out = out.absolute()
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="relay-pack-", dir=out.parent) as temp:
@@ -168,8 +195,12 @@ def pack_component(component, out, cooker=None, compiled_facades=None):
             files, raw_materials = world_payload(cooker, work, compiled_facades)
         elif component == "vehicle":
             check_vehicles(VEHICLE_ASSETS)
-            files = {name: path for name, path in assets_in(VEHICLE_ASSETS)
-                     if (name.startswith("vehicles/") and path.suffix == ".glb") or audio_asset(name, path)}
+            if glb_cars is None:
+                # The standalone "cook" command has no CMake configure phase.
+                from prebuild_cars import build
+                glb_cars = work/"glb-cars"
+                build(VEHICLE_ASSETS/"vehicles", glb_cars, GAME/"car-assets/glb-slots.json")
+            files = vehicle_payload(glb_cars)
         else:
             check_game(GAME_ASSETS)
             files = {name: path for name, path in assets_in(GAME_ASSETS)
@@ -377,6 +408,10 @@ def main():
     component.add_argument("--out", type=Path, required=True)
     component.add_argument("--cooker", type=Path)
     component.add_argument("--compiled-facades", type=Path)
+    component.add_argument("--glb-cars", type=Path)
+    loose = commands.add_parser("loose-vehicles")
+    loose.add_argument("--out", type=Path, required=True)
+    loose.add_argument("--glb-cars", type=Path, required=True)
     player = commands.add_parser("stage")
     archive = commands.add_parser("release")
     for command in (player, archive):
@@ -391,7 +426,9 @@ def main():
     elif args.operation == "cook-facades":
         cook_facades(args.cooker, args.out)
     elif args.operation == "pack":
-        pack_component(args.component, args.out, args.cooker, args.compiled_facades)
+        pack_component(args.component, args.out, args.cooker, args.compiled_facades, args.glb_cars)
+    elif args.operation == "loose-vehicles":
+        loose_vehicles(args.out, args.glb_cars)
     elif args.operation == "stage":
         stage(args.game, args.sdl, args.engine, args.packs, args.out)
     else:

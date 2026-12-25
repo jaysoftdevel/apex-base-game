@@ -279,7 +279,8 @@ int runApexRelay(int argc,char** argv) {
         const std::vector<std::filesystem::path> packages{
             install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
         const auto assetRoot=install/"assets";
-        const bool looseVehicle=std::filesystem::is_regular_file(assetRoot/"vehicles"/"daybreak-20.glb");
+        const bool looseVehicle=std::filesystem::is_regular_file(
+            assetRoot/"vehicles"/(std::string(vehicleAssetStem(productionCar))+".glb"));
         if (!looseVehicle && std::any_of(packages.begin(),packages.end(),[](const auto& pack) {
                 return std::filesystem::exists(pack);
             })) {

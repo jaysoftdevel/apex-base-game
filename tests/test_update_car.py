@@ -1,5 +1,6 @@
 """Regression tests for the Apex car updater. Run with python3 tests/test_update_car.py."""
 import contextlib
+import copy
 import io
 from pathlib import Path
 import sys
@@ -10,20 +11,27 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import update_car as cars
-from check_assets import VEHICLES
+from check_assets import calibrated_vehicle, vehicle_document, vehicle_files
 
 
 class UpdateCarTests(unittest.TestCase):
     def test_all_shipped_mounts(self):
-        for slot in VEHICLES:
-            path = ROOT / "car-assets/assets/vehicles" / (slot + ".glb")
-            with self.subTest(slot=slot):
-                cars.check_fit(path, path)
+        folder = ROOT / "car-assets/assets/vehicles"
+        if not folder.exists():
+            self.skipTest("No car-assets checkout")
+        for path in vehicle_files(folder):
+            if calibrated_vehicle(path, vehicle_document(path)):
+                with self.subTest(path=path):
+                    cars.check_fit(path, path)
 
     def test_missing_lamp_or_moved_wheel(self):
-        path = ROOT / "car-assets/assets/vehicles/camaro-v8.glb"
+        path = Path("test-mounts.glb")
+        original = {f"LOD{i}/wheel{j}": {"translation": [0., 0., 0.], "mesh": 0}
+                    for i in range(3) for j in range(4)}
+        original.update({f"Optics/{i}/{key}": {"translation": [0., 0., 0.]}
+                         for i in range(3) for key in cars.OPTICS})
         for key in ("Optics/1/tail/neg", "LOD2/wheel0"):
-            original, candidate = cars.read_nodes(path), cars.read_nodes(path)
+            candidate = copy.deepcopy(original)
             if "tail" in key:
                 del candidate[key]
             else:

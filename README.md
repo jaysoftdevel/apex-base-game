@@ -475,12 +475,9 @@ The Garage saves the Daybreak 20’s performance tune and whole-car paint. Older
 
 The Daybreak 20 uses three detail levels with fitted factory panels, separate lamp housings and unmarked wheels.
 
-To bake an edited, calibrated Blender scene, use the generic exporter. The scene keeps its wheel pivots, panel tags and ride-height calibration.
+### Import a new car
 
-```bash
-blender -b /path/to/daybreak-20.blend --disable-autoexec --python-exit-code 1 \
-  --python apex-car-models/tools/export_vehicle.py -- car-assets/assets/vehicles/daybreak-20.glb
-```
+Put all vehicle GLBs in `car-assets/assets/vehicles/` and run the usual build. You can replace the entire fleet. The pre-build processor creates the vehicle catalog, stores the wheel mounts and prepares the meshes for both loose and packaged games. See [the vehicle input guide](VEHICLES.md) for requirements, optional calibration and incremental builds.
 
 ## Open world
 

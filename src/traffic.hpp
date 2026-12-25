@@ -51,9 +51,10 @@ class AmbientTraffic {
 public:
     static constexpr unsigned maxCars=56;
     static unsigned targetPopulation(bool motorway,float urbanDensity,float hours);
-    static constexpr std::array spawnModels{careerStarterCar,CarClass::GritlineCompact,CarClass::GritlineSedan,
-        CarClass::GritlineWagon,CarClass::GritlineRoadster,CarClass::GritlineVan,CarClass::GritlinePickup,
-        CarClass::GritlineLorry};
+    static constexpr std::array spawnModels{careerStarterCar,availableModel(CarClass::GritlineCompact),
+        availableModel(CarClass::GritlineSedan),availableModel(CarClass::GritlineWagon),
+        availableModel(CarClass::GritlineRoadster),availableModel(CarClass::GritlineVan),
+        availableModel(CarClass::GritlinePickup),availableModel(CarClass::GritlineLorry)};
     static CarClass modelFor(unsigned seed);
     static CarClass modelAt(unsigned seed,V3 position,bool carrierFits);
     static unsigned occupantsFor(CarClass model,unsigned seed);

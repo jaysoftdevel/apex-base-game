@@ -24,7 +24,7 @@ void Game::captureLoading(const std::filesystem::path& out) {
     style.options[unsigned(BodyPart::Rims)]=2;
     style.options[unsigned(BodyPart::Tint)]=2;
     style.options[unsigned(BodyPart::FrontBumper)]=2;
-    auto car=LoadingCar::selected(CarClass::SolsticeR,tune,style);
+    auto car=LoadingCar::selected(availableModel(CarClass::SolsticeR),tune,style);
     {
         scene_.loadingShot(car,0.f);
         renderer_.end();

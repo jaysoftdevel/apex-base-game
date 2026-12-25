@@ -35,7 +35,7 @@ inline std::optional<Weather> selectWeather(std::string_view text) {
 }
 
 struct Scenario {
-    CarClass model=CarClass::CalderaR;
+    CarClass model=availableModel(CarClass::CalderaR);
     Time time=Time::Route;
     Weather weather=Weather::HeavyRain;
 

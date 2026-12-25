@@ -11,7 +11,7 @@ std::array<GridEntry,fieldSize> classGrid(Venue venue,CarClass player,const Tune
     };
     for (const auto model:playableCars) consider(model);
     for (unsigned model=unsigned(CarClass::GritlineCompact);model<unsigned(CarClass::Portliner);++model)
-        consider(CarClass(model));
+        if (installedTraffic(CarClass(model))) consider(CarClass(model));
 
     // Include a same-model entry when a class has fewer alternatives than grid slots.
     if (opponents.size()<fieldSize-1u) {

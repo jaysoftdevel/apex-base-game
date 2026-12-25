@@ -99,6 +99,7 @@ Scene::Scene(gfx::Renderer& renderer,const OpenWorld& map)
     raceLineMeshData_.vertices.reserve(270);
 }
 VehicleArt& Scene::vehicleArt(CarClass model) {
+    model=availableModel(model);
     auto& art=vehicles_.at(unsigned(model));
     if (!art) art=std::make_unique<VehicleArt>(renderer_,model);
     return *art;
@@ -108,6 +109,7 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     // Only the player's finest LOD is made resident here; traffic still streams it near the camera.
     std::bitset<carModelCount> missingModels;
     const auto queue=[&](CarClass model) {
+        model=availableModel(model);
         const auto index=unsigned(model);
         if (!vehicles_.at(index)) missingModels.set(index);
     };
@@ -115,7 +117,7 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     if (race.openWorld() || (city_ && !city_->parkingBays.empty()))
         for (const auto model:AmbientTraffic::spawnModels) queue(model);
 
-    if (race.openWorld()) queue(CarClass::Portliner);
+    if (race.openWorld() && installedTraffic(CarClass::Portliner)) queue(CarClass::Portliner);
     const bool prepareTraffic=race.openWorld() && !trafficPrepared_;
     const bool preparePlayer=!race.racers.empty() && options_.geometry>0u;
     const auto total=missingModels.count()+std::size_t(prepareTraffic)+std::size_t(preparePlayer);

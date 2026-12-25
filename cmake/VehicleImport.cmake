@@ -1,0 +1,28 @@
+# The C++ fleet size is a compile-time constant. Finish the GLB batch at
+# configure time, before generating build rules or compiling any target.
+# Override obsolete 0.1.49 cache entries. Never union this folder with the old
+# sample directory, previous build outputs or a hard-coded asset roster.
+unset(APEX_CAR_INPUT CACHE)
+set(APEX_CAR_INPUT "${CMAKE_SOURCE_DIR}/car-assets/assets/vehicles")
+set(APEX_GLB_BUILD "${CMAKE_BINARY_DIR}/glb-cars")
+set(glb_registry "${CMAKE_SOURCE_DIR}/car-assets/glb-slots.json")
+set(glb_driver "${CMAKE_SOURCE_DIR}/tools/prebuild_cars.py")
+set(glb_converter "${CMAKE_SOURCE_DIR}/tools/glb_vehicle.py")
+file(GLOB_RECURSE glb_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false
+    "${APEX_CAR_INPUT}/*.[gG][lL][bB]" "${APEX_CAR_INPUT}/*.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${glb_driver}" "${glb_converter}" "${CMAKE_SOURCE_DIR}/tools/check_assets.py" ${glb_sources})
+if(NOT JSD_GUARD_PYTHON)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(JSD_GUARD_PYTHON "${Python3_EXECUTABLE}")
+endif()
+execute_process(COMMAND "${JSD_GUARD_PYTHON}" -B "${glb_driver}"
+    --input "${APEX_CAR_INPUT}" --output "${APEX_GLB_BUILD}" --registry "${glb_registry}"
+    COMMAND_ERROR_IS_FATAL ANY)
+if(EXISTS "${glb_registry}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${glb_registry}")
+endif()
+# A removed output triggers another configure, including in IDE builds.
+file(GLOB glb_runtime CONFIGURE_DEPENDS "${APEX_GLB_BUILD}/vehicles/*.glb"
+    "${APEX_GLB_BUILD}/include/apex_glb_catalog.hpp" "${APEX_GLB_BUILD}/manifest.json")
+include_directories("${APEX_GLB_BUILD}/include")

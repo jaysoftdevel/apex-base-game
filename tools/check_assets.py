@@ -167,56 +167,93 @@ def check_vehicle_opacity(path, document):
                 raise ValueError(f"{path} contains a transparent solid part at {node} ({material['name']})")
 
 
-def check_vehicle_fleet(folder):
-    expected = {f"{name}.glb" for name in VEHICLES}
-    actual = {path.name for path in folder.glob("*.glb") if path.is_file()}
-    if actual != expected:
-        details = [f"{folder} must contain exactly the current vehicle lineup"]
-        if missing := sorted(expected - actual):
-            details.append(f"Missing GLBs: {', '.join(missing)}")
-        if extra := sorted(actual - expected):
-            details.append(f"Unexpected GLBs: {', '.join(extra)}")
-        raise ValueError("\n".join(details))
-    for filename in sorted(expected):
-        path=folder/filename
-        with path.open('rb') as stream:
-            header=stream.read(20)
-            if len(header)!=20:
-                raise ValueError(f"Truncated vehicle GLB header {path}")
-            magic,version,size,length,kind=struct.unpack('<4sIII4s',header)
-            if (magic,version,size,kind)!=(b'glTF',2,path.stat().st_size,b'JSON') or not 0<length<8*1024*1024:
-                raise ValueError(f"Invalid vehicle GLB header {path}")
-            doc=json.loads(stream.read(length))
-            binary_header = stream.read(8)
-            if len(binary_header) != 8:
-                raise ValueError(f"Missing vehicle GLB data in {path}")
-            binary_length, binary_kind = struct.unpack("<I4s", binary_header)
-            if binary_kind != b"BIN\0" or stream.tell() + binary_length != size:
-                raise ValueError(f"Invalid vehicle GLB data in {path}")
+def vehicle_files(folder):
+    """The same sorted set is used for preflight, compilation and packaging."""
+    if not folder.is_dir():
+        raise ValueError(f"Missing car model folder {folder}")
+    paths = sorted((p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".glb"),
+                   key=lambda p: (p.relative_to(folder).as_posix().casefold(), p.as_posix()))
+    if not paths:
+        raise ValueError(f"No GLB models in {folder}. Add at least one playable car.")
+    return paths
+
+
+def vehicle_document(path):
+    with path.open('rb') as stream:
+        header = stream.read(20)
+        if len(header) != 20:
+            raise ValueError(f"Truncated vehicle GLB header {path}")
+        magic, version, size, length, kind = struct.unpack('<4sIII4s', header)
+        if ((magic, version, size, kind) != (b'glTF', 2, path.stat().st_size, b'JSON') or
+                not 0 < length < 8*1024*1024):
+            raise ValueError(f"Invalid vehicle GLB header {path}")
+        try:
+            doc = json.loads(stream.read(length))
+        except (UnicodeError, ValueError) as error:
+            raise ValueError(f"Invalid vehicle JSON in {path}") from error
+        binary_header = stream.read(8)
+        if len(binary_header) != 8:
+            raise ValueError(f"Missing vehicle GLB data in {path}")
+        binary_length, binary_kind = struct.unpack('<I4s', binary_header)
+        if binary_kind != b'BIN\0' or stream.tell() + binary_length != size:
+            raise ValueError(f"Invalid vehicle GLB data in {path}")
+        if (not isinstance(doc, dict) or not doc.get("meshes") or not doc.get("nodes")
+                or doc.get("asset", {}).get("version") != "2.0"):
+            raise ValueError(f"No glTF 2.0 vehicle geometry in {path}")
+        if calibrated_vehicle(path, doc):
             check_vehicle_maps(stream, path, doc, stream.tell(), binary_length)
-        detailed=path.stem in IMPORTED_VEHICLES or path.stem in GRITLINE_VEHICLES
-        check_vehicle_opacity(path, doc)
-        nodes={node.get("name",""): node for node in doc["nodes"]}
-        for lod in range(3):
-            prefix=f"LOD{lod}/"
-            core={prefix+"body", prefix+"steering", *(prefix+f"wheel{i}" for i in range(4))}
-            if detailed:
-                core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
-                    "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
-                    "signal_rear_neg", "signal_rear_pos"))
-            if path.stem == "solstice-r":
-                core.add(prefix+"wing")
-            if not core.issubset(nodes):
-                missing = ", ".join(sorted(core - nodes.keys()))
-                raise ValueError(f"{path} has incomplete LOD{lod} geometry ({missing})")
-            steering = nodes[prefix+"steering"]
-            position = steering.get("translation", ())
-            # Vehicles face +Z. Camera right is forward cross up, or -X.
-            if ("mesh" not in steering or len(position) != 3 or
-                    not math.isfinite(position[0]) or position[0] <= 0.):
-                raise ValueError(f"{path} must have a left-hand steering pivot at LOD{lod} (+X)")
-        if not any(material["name"]=="Grille inlet" for material in doc["materials"]):
-            raise ValueError(f"{path} has no authored front intake")
+            check_calibrated_vehicle(path, doc)
+    return doc
+
+
+def calibrated_vehicle(path, doc):
+    # These are legacy calibration keys, never a set of required files.
+    return path.stem in VEHICLES and any(
+        node.get("name", "").startswith(("LOD0/", "Optics/")) for node in doc["nodes"])
+
+
+def check_calibrated_vehicle(path, doc):
+    detailed=path.stem in IMPORTED_VEHICLES or path.stem in GRITLINE_VEHICLES
+    check_vehicle_opacity(path, doc)
+    nodes={node.get("name",""): node for node in doc["nodes"]}
+    for lod in range(3):
+        prefix=f"LOD{lod}/"
+        core={prefix+"body", prefix+"steering", *(prefix+f"wheel{i}" for i in range(4))}
+        if detailed:
+            core.update(prefix + part for part in ("cabin", "windshield", "headlamp_neg", "headlamp_pos",
+                "taillamp_neg", "taillamp_pos", "signal_front_neg", "signal_front_pos",
+                "signal_rear_neg", "signal_rear_pos"))
+        if path.stem == "solstice-r":
+            core.add(prefix+"wing")
+        if not core.issubset(nodes):
+            missing = ", ".join(sorted(core - nodes.keys()))
+            raise ValueError(f"{path} has incomplete LOD{lod} geometry ({missing})")
+        steering = nodes[prefix+"steering"]
+        position = steering.get("translation", ())
+        # Vehicles face +Z. Camera right is forward cross up, or -X.
+        if ("mesh" not in steering or len(position) != 3 or
+                not math.isfinite(position[0]) or position[0] <= 0.):
+            raise ValueError(f"{path} must have a left-hand steering pivot at LOD{lod} (+X)")
+    if not any(material["name"]=="Grille inlet" for material in doc["materials"]):
+        raise ValueError(f"{path} has no authored front intake")
+
+
+def check_vehicle_fleet(folder, *, runtime=False):
+    for path in vehicle_files(folder):
+        doc = vehicle_document(path)
+        if not runtime or calibrated_vehicle(path, doc):
+            continue
+        nodes = {node.get("name", ""): node for node in doc["nodes"]}
+        for level in range(3):
+            for part in ("body", "wheel0", "wheel1", "wheel2", "wheel3"):
+                name = f"LOD{level}/{part}"
+                if "mesh" not in nodes.get(name, {}):
+                    raise ValueError(f"Expected a compiled vehicle in {path}. Missing {name}")
+            for role in ("head", "tail", "reverse", "front_signal", "rear_signal"):
+                for side in ("neg", "pos"):
+                    name = f"Optics/{level}/{role}/{side}"
+                    if name not in nodes:
+                        raise ValueError(f"Missing {name} in {path}")
 
 
 def require_files(root, paths):
@@ -277,11 +314,13 @@ def check_engine_bank(directory):
         raise ValueError(f"Incomplete engine bank {profile}")
 
 
-def check_vehicles(assets):
-    require_files(assets, ("audio/engines/gritline-16/profile.txt",))
-    check_vehicle_fleet(assets / "vehicles")
-    for model in IMPORTED_VEHICLES:
-        check_engine_bank(assets/"audio"/"engines"/model)
+def check_vehicles(assets, *, runtime=False):
+    check_vehicle_fleet(assets / "vehicles", runtime=runtime)
+    # Audio profiles can be shared. Validate the installed banks without requiring
+    # a bank for a deleted model. The mixer handles missing recordings.
+    for profile in (assets / "audio/engines").glob("*/profile.txt"):
+        if profile.parent.name in IMPORTED_VEHICLES:
+            check_engine_bank(profile.parent)
 
 
 def check_game(assets):
@@ -298,15 +337,23 @@ def check_source(game, component="game"):
         check_vehicles(game / "car-assets/assets")
 
 
-def check_runtime(assets):
+def check_runtime(assets, build=None):
     check_world(assets)
-    check_vehicles(assets)
+    check_vehicles(assets, runtime=True)
+    if build is not None:
+        manifest = build / "glb-cars/manifest.json"
+        if not manifest.is_file():
+            raise ValueError("Missing compiled car inventory. Rebuild the game.")
+        expected = {stem + ".glb" for stem in json.loads(manifest.read_text(encoding="utf-8"))}
+        actual = {p.relative_to(assets/"vehicles").as_posix() for p in vehicle_files(assets/"vehicles")}
+        if actual != expected:
+            raise ValueError("Loose cars differ from the current build manifest. Restage the game.")
     check_game(assets)
 
 
 def prepare_runtime(game, build, configuration, assets):
     try:
-        check_runtime(assets)
+        check_runtime(assets, build)
         return
     except (OSError, ValueError):
         check_source(game)
@@ -325,7 +372,7 @@ def prepare_runtime(game, build, configuration, assets):
     print("Apex Relay: staging runtime assets from the asset submodules.", flush=True)
     subprocess.run([cmake, "--build", str(build), "--config", configuration, "--target", "relay-assets"],
                    check=True)
-    check_runtime(assets)
+    check_runtime(assets, build)
 
 
 if __name__ == '__main__':

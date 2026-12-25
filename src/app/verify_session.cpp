@@ -622,8 +622,9 @@ void Game::verifySession() {
     const auto seatedEye=rf::transformPoint(car.pose(1.f),scene_.vehicleArt(car.model).driverEye());
     require(rf::distance(driver.position,seatedEye)<.14f &&
         rf::dot(driver.direction,rf::transformVector(car.pose(1.f),{0,0,1}))>.94f,
-        "The Daybreak 20 cockpit camera missed the driver's seat");
+        "The selected cockpit camera missed the driver's seat");
     for (const auto model:{CarClass::SolsticeR,CarClass::ArgentX10,CarClass::QuarryRs,CarClass::GritlineLorry}) {
+        if (!playableCar(model) && !installedTraffic(model)) continue;
         const auto& cabin=scene_.vehicleArt(model).driverFit();
         require(bool(cabin.rim),"A cockpit is missing its steering rim");
         const auto crown=rf::normalized(rf::transformVector(cabin.rim->chassis,{0,1,0}));
@@ -901,10 +902,10 @@ void Game::verifySession() {
         career_=initial;
         std::cout<<"Career workshop grade, cash, score and numbered race gates verified\n";
     }
-    {
+    if (playableCars.size()>1u) {
         const auto& home=cityLayout().facility(Facility::Safehouse);
         const auto initialCareer=career_;
-        const auto secondCar=playableCars[1];
+        const auto secondCar=playableCars.front()==careerStarterCar?playableCars[1]:playableCars.front();
         for (unsigned win=0;win<512 && career_.funds()<carPrice(secondCar);++win)
             career_.finish(Venue::Westbank,{PerformanceClass::Street,DriverSkill::Rookie},0);
         require(career_.purchase(secondCar),"Could not prepare a second career safehouse car");

@@ -120,7 +120,8 @@ uint32_t mixBits(uint32_t value) {
 }
 float unit(unsigned seed) { return float(mixBits(seed)&0xffffu)/65535.f; }
 constexpr auto specialTrafficModels=[] {
-    std::array<CarClass,playableCars.size()-1u> models{};
+    std::array<CarClass,(playableCars.size()>1u?playableCars.size()-1u:1u)> models{};
+    models.front()=careerStarterCar;
     std::size_t next=0;
     for (const auto model:playableCars)
         if (model!=careerStarterCar) models[next++]=model;
@@ -631,7 +632,7 @@ CarClass AmbientTraffic::modelFor(unsigned seed) {
         if (slot<localTrafficWeights[i]) return spawnModels[i];
         slot-=localTrafficWeights[i];
     }
-    // One slot in twenty is reserved for the other eleven playable cars.
+    // One slot in twenty draws from the remaining active models.
     return specialTrafficModels[mixBits(seed^0x96a5731bu)%specialTrafficModels.size()];
 }
 
@@ -645,9 +646,9 @@ CarClass AmbientTraffic::modelAt(unsigned seed,V3 position,bool carrierFits) {
     }
     const float weight=1.f-distance/350.f;
     const float freight=unit(seed^0x96a20b7du);
-    if (carrierFits && freight<.28f*weight) return CarClass::Portliner;
-    if (freight<.46f*weight) return CarClass::GritlineLorry;
-    if (freight<.54f*weight) return CarClass::GritlineVan;
+    if (carrierFits && freight<.28f*weight) return availableModel(CarClass::Portliner);
+    if (freight<.46f*weight) return availableModel(CarClass::GritlineLorry);
+    if (freight<.54f*weight) return availableModel(CarClass::GritlineVan);
     return modelFor(seed);
 }
 

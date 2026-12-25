@@ -4,11 +4,11 @@ The full baseline initializer creates this collector and checks out all five com
 
 | Folder | Owns | Build dependencies |
 |---|---|---|
-| `game-engine/` | JSD 0.5.106, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
+| `game-engine/` | JSD 0.5.156, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
 | `apex-world/` | Glassport playfield, highways, tracks, terrain, navigation and scenery generation | `game-engine` |
-| `apex-car-models/` | Vehicle simulation, tires, drivetrain, damage, model loading and Blender export tools | `game-engine`, `apex-world` |
+| `apex-car-models/` | Vehicle simulation, tires, drivetrain, damage, model loading and GLB catalog integration | `game-engine`, `apex-world` |
 | `game-assets/` | Level art, textures, fonts, sound effects and music | The engine’s material cooker |
-| `car-assets/` | Ten playable cars and engine sound banks, the Daybreak 20 Blender source and five original Blender concepts | Python asset packer and the collector’s build tools |
+| `car-assets/` | All vehicle GLBs in `assets/vehicles/`, plus engine sounds in `assets/audio/` | Python with NumPy and SciPy for new cars |
 | Workspace root | Game rules, traffic, UI, save/load, benchmarks and release assembly | All five components |
 
 Run the following commands from `apex-base-game`.
@@ -39,18 +39,18 @@ Both scripts compile the shared CMake dependency graph, cook the three runtime p
 
 ## Build or clean one component
 
-Each component has `build.sh` and `clean.sh` for Linux, plus `build.bat` and `clean.bat` for Windows. For example, run `./apex-world/build.sh --jobs 8` or `apex-world\build.bat --jobs 8`. Code builds compile their dependencies. The world and car-model libraries build without their raw asset packages. Game-assets builds the world and game packs, and car-assets builds the vehicle pack.
+Each component has `build.sh` and `clean.sh` for Linux, plus `build.bat` and `clean.bat` for Windows. For example, run `./apex-world/build.sh --jobs 8` or `apex-world\build.bat --jobs 8`. Code builds compile their dependencies. The world library builds independently. The car library uses the GLBs to generate the catalog. Game-assets builds the world and game packs, and car-assets builds the vehicle pack.
 
 Each standalone component build uses its own build directory. The four Apex modules put their outputs in `build/components/`, and the engine’s SDK build uses `game-engine/build/`. Component clean scripts remove the outputs of that component’s standalone build. Use root `./clean.sh` or `clean.bat` for the integrated build and its release archives.
 
 ## Bring over changes from Apex Relay 0.100.31
 
-The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.106. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
+The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.156. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
 
 - Project-level files, race rules, UI and orchestration are at the root. Merge your local changes into the supplied files.
 - Use `SOURCE-MAP.tsv` to locate every previous C++ file. Road marking calculations formerly inside `src/traffic.cpp` moved to `apex-world/src/city/road_markings.cpp`.
 - Move changes under old `assets/glassport/` and other non-vehicle `assets/` paths into the equivalent locations under `game-assets/assets/`.
-- Move active vehicle geometry and engine recordings to `car-assets/assets/vehicles/` and `car-assets/assets/audio/engines/`. Export tool paths and Blender sources are listed in the module READMEs.
-- To build against an existing JSD 0.5.106 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
+- Put all vehicle GLBs in `car-assets/assets/vehicles/`. Keep the audio under `car-assets/assets/audio/`.
+- To build against an existing JSD 0.5.156 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
 
-The playable fleet includes the Daybreak 20 and nine imported cars. The five concept Blender projects are in `car-assets/authoring/concepts/`. Adding a concept to the playable fleet requires a vehicle calibration, compatible LOD exports and a slot in the vehicle catalog.
+The build imports GLB vehicles before compiling the game. Install NumPy and SciPy in the build Python environment. See the [vehicle input guide](VEHICLES.md). Local Blender projects remain editable and outside the build inputs.

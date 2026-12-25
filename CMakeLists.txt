@@ -64,6 +64,9 @@ function(relay_warnings target)
     endif()
 endfunction()
 
+if(RACE_COMPONENT MATCHES "^(game|vehicles|car-assets)$")
+    include(cmake/VehicleImport.cmake)
+endif()
 if(RACE_COMPONENT MATCHES "^(game-assets|car-assets)$")
     add_apex_component("${RACE_COMPONENT}")
     return()
@@ -262,7 +265,8 @@ add_custom_target(relay-assets
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/vehicles"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/audio/engines"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/game-assets/assets" "$<TARGET_FILE_DIR:apex-relay>/assets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/car-assets/assets" "$<TARGET_FILE_DIR:apex-relay>/assets"
+    COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" loose-vehicles
+        --glb-cars "${APEX_GLB_BUILD}" --out "$<TARGET_FILE_DIR:apex-relay>/assets"
     ${relay_stage_facades}
     VERBATIM)
 if(TARGET relay-facades)
@@ -316,8 +320,14 @@ if(BUILD_TESTING)
     target_include_directories(relay-inspection-tests PRIVATE "${RACE_ENGINE}/include")
     add_dependencies(relay-tests relay-inspection-tests)
     add_test(NAME benchmark-inspection COMMAND relay-inspection-tests)
+    add_executable(relay-glb-tests tests/glb_cars.cpp)
+    target_link_libraries(relay-glb-tests PRIVATE relay-simulation)
+    add_dependencies(relay-tests relay-glb-tests)
+    add_test(NAME relay-glb-cars COMMAND relay-glb-tests "${APEX_GLB_BUILD}")
+    add_test(NAME relay-glb-prebuild COMMAND "${JSD_GUARD_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_glb_prebuild.py")
     if(WIN32)
-        set_target_properties(relay-tests relay-audio-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${relay_output}")
+        set_target_properties(relay-tests relay-audio-tests relay-glb-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${relay_output}")
         add_dependencies(relay-tests relay-runtime)
         add_dependencies(relay-audio-tests relay-runtime)
     endif()

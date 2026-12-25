@@ -314,7 +314,10 @@ RacePayout Career::finish(Venue venue,RaceRules rules,unsigned place) {
     return {prize,payment,awarded,before,level()};
 }
 void Career::write(std::ostream& out) const {
-    const auto models=garage();
+    auto models=garage();
+    // Hidden cars retain their ownership and setup if the same asset returns.
+    for (unsigned id=0;id<cars_.size();++id)
+        if (cars_[id] && !playableCar(CarClass(id))) models.push_back(CarClass(id));
     out<<"APEX_CAREER 9\n"<<funds_<<' '<<debt_<<' '<<unsigned(active_)<<' '<<models.size()<<' '
        <<unsigned(character_)<<' '<<experience_<<'\n';
     for (const auto& record:records_) out<<record.finishes<<' '<<record.podiums<<' ';
@@ -407,7 +410,7 @@ Career Career::read(std::istream& in) {
         if (!readTune(in,car.tune,tuneFormat)) throw std::runtime_error("Invalid saved vehicle tune");
         for (auto& levels:std::span(car.workshop.owned).first(tunePartCount(tuneFormat)))
             if (!(in>>levels) || levels>15u || !(levels&1u)) throw std::runtime_error("Invalid saved performance parts");
-        if (!removed) car.workshop.includeInstalled(model,car.tune);
+        if (!removed && playableCar(model)) car.workshop.includeInstalled(model,car.tune);
         for (unsigned part=0;part<(format>=3?bodyPartCount:originalBodyPartCount);++part) {
             unsigned installed{},owned{};
             if (!(in>>installed>>owned) || installed>=bodyOptionCount || owned>=1u<<bodyOptionCount ||
@@ -429,13 +432,13 @@ Career Career::read(std::istream& in) {
         if (removed) {
             game.convertedConceptFleet_=true;
             game.funds_=std::min(moneyLimit,game.funds_+retiredVehicle(id).price);
-        } else if (format>=5 && playableCar(model)) game.cars_[unsigned(model)]=std::move(car);
+        } else if (format>=5 && unsigned(model)<carCount) game.cars_[unsigned(model)]=std::move(car);
     }
     if (!seen[active])
         throw std::runtime_error("Invalid career save contents");
     game.active_=format>=5 && game.owns(CarClass(active))?CarClass(active):productionCar;
-    if (format>=5 && retiredConcept(active)) {
-        // Keep the paid inventory. Prefer the starter when present, otherwise the first owned car.
+    if (format>=5 && !playableCar(CarClass(active))) {
+        // Use an owned car when possible. Grant the installed starter only if none are available.
         for (auto model:carsByPerformance()) if (game.owns(model)) { game.active_=model; break; }
         if (!game.owns(game.active_)) {
             game.active_=careerStarterCar;

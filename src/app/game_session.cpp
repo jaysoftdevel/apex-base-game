@@ -142,7 +142,7 @@ void Game::loadSession(bool manual) {
         std::optional<Career> profile;
         if (careerMode) {
             profile=Career::read(in);
-            if (retiredConcept(unsigned(savedCar))) car=profile->active();
+            if (!playableCar(savedCar)) car=profile->active();
         }
         if (savedCar!=car) {
             tune=profile?profile->car().tune:garageTuning_[unsigned(car)];
