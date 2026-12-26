@@ -44,8 +44,8 @@ ParkedTraffic populateParking(std::span<const ParkingBay> bays,jsd::PhysicsWorld
         const unsigned occupancy=airport::contains(bay.position)?(bay.sheltered?20u:28u):
             (bay.sheltered?56u:48u);
         if (roll%100u>=occupancy) continue;
-        const auto& models=AmbientTraffic::spawnModels;
-        const auto model=models[hash(roll)%(models.size()-1u)]; // Standard car bays are too short for the lorry.
+        const auto models=AmbientTraffic::parkingModels();
+        const auto model=models[hash(roll)%models.size()];
         const auto& spec=carSpec(model);
         if (spec.length+.34f>bay.length || spec.width+.13f>bay.width) continue;
 

@@ -31,6 +31,13 @@ set(JSD_BUILD_TESTS OFF CACHE BOOL "Build JSD tests")
 if(WIN32 AND JSD_NATIVE_D3D11)
     message(FATAL_ERROR "Apex Relay requires Direct3D 12. Reconfigure with JSD_NATIVE_D3D11=OFF.")
 endif()
+# Distribution builds vendor Python wheels. Source-only checkouts
+# use the existing interpreter selected by the engine or FindPython.
+set(APEX_PYTHON_ISOLATION)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/OfflinePython.cmake")
+    include(cmake/OfflinePython.cmake)
+    set(APEX_PYTHON_ISOLATION -E -s)
+endif()
 add_subdirectory("${RACE_ENGINE}" jsd EXCLUDE_FROM_ALL)
 include(cmake/Release.cmake)
 set(RACE_COMPONENT game CACHE STRING "Configure the game or an individual source component")
@@ -265,7 +272,7 @@ add_custom_target(relay-assets
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/vehicles"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "$<TARGET_FILE_DIR:apex-relay>/assets/audio/engines"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/game-assets/assets" "$<TARGET_FILE_DIR:apex-relay>/assets"
-    COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" loose-vehicles
+    COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B "${RELAY_PACK_TOOL}" loose-vehicles
         --glb-cars "${APEX_GLB_BUILD}" --out "$<TARGET_FILE_DIR:apex-relay>/assets"
     ${relay_stage_facades}
     VERBATIM)
@@ -320,23 +327,30 @@ if(BUILD_TESTING)
     target_include_directories(relay-inspection-tests PRIVATE "${RACE_ENGINE}/include")
     add_dependencies(relay-tests relay-inspection-tests)
     add_test(NAME benchmark-inspection COMMAND relay-inspection-tests)
+    add_executable(relay-transit-tests tests/transit_routes.cpp)
+    target_link_libraries(relay-transit-tests PRIVATE relay-simulation)
+    add_dependencies(relay-tests relay-transit-tests)
+    add_test(NAME relay-transit-routes COMMAND relay-transit-tests)
+
     add_executable(relay-glb-tests tests/glb_cars.cpp)
     target_link_libraries(relay-glb-tests PRIVATE relay-simulation)
     add_dependencies(relay-tests relay-glb-tests)
     add_test(NAME relay-glb-cars COMMAND relay-glb-tests "${APEX_GLB_BUILD}")
-    add_test(NAME relay-glb-prebuild COMMAND "${JSD_GUARD_PYTHON}" -B
+    add_test(NAME relay-glb-prebuild COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_glb_prebuild.py")
+    add_test(NAME relay-loose-vehicles COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_loose_vehicles.py")
     if(WIN32)
-        set_target_properties(relay-tests relay-audio-tests relay-glb-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${relay_output}")
+        set_target_properties(relay-tests relay-audio-tests relay-glb-tests relay-transit-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${relay_output}")
         add_dependencies(relay-tests relay-runtime)
         add_dependencies(relay-audio-tests relay-runtime)
     endif()
     add_test(NAME relay-simulation COMMAND relay-tests)
     add_test(NAME relay-audio COMMAND relay-audio-tests)
-    add_test(NAME relay-build-versions COMMAND "${JSD_GUARD_PYTHON}" -B
+    add_test(NAME relay-build-versions COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_versions.py" "${RACE_ENGINE}")
-    add_test(NAME relay-route-profile-comparison COMMAND "${JSD_GUARD_PYTHON}" -B
+    add_test(NAME relay-route-profile-comparison COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_route_profiles.py")
-    add_test(NAME relay-drive-report COMMAND "${JSD_GUARD_PYTHON}" -B
+    add_test(NAME relay-drive-report COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_drive_report.py")
 endif()

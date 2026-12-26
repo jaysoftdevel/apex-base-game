@@ -217,12 +217,12 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         panel({949,124,288,rearWing?211.f:182.f},ink,lime);
         label("POWERTRAIN",968,140,12,lime,Mono);
         right(spec.drivetrain,1217,141,11,muted,Mono);
-        const auto horsepower=number(kw/.745699872f);
+        const auto horsepower=number(units::power(kw,units_));
         label(horsepower,966,158,36,white,Display);
-        label("BHP",973+measure(horsepower,36,Display),177,12,muted,Mono);
-        right(number(kw/.73549875f)+" PS",1218,177,14,white,Mono);
+        label(units::powerSuffix(units_),970+measure(horsepower,36,Display),177,12,muted,Mono);
+        right(number(spec.powerRpm)+" RPM",1218,177,14,white,Mono);
         renderer_.rect(967,209,252,1,rule);
-        label(number(units::torque(setup.torque,units_))+units::torqueSuffix(units_),967,220,15,white,Mono);
+        label(number(units::torque(tunedPeakTorque(spec,setup),units_))+units::torqueSuffix(units_),967,220,15,white,Mono);
         right(number(units::mass(spec.mass,units_))+units::massSuffix(units_),1218,220,15,muted,Mono);
         const auto loads=aerodynamicLoads(spec,setup,{},{.speed=200.f/3.6f,.frontRideDelta=setup.rideOffset,
             .rearRideDelta=setup.rideOffset,.spoilerDeployment=1.f});
@@ -264,15 +264,23 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         footer("UP / DOWN  SELECT      ENTER  CONFIRM      ESC  BACK");
     } else if (screen==Screen::Settings) {
         header("PREFERENCES", "Settings");
-        panel({43,122,472,417},ink,lime);
+        panel({43,122,472,464},ink,lime);
         rows={{"Graphics",""},{"Audio",""},
               {"Units",units::imperial(m.units)?"IMPERIAL":"METRIC",true},
               {"Transmission",m.automaticTransmission?"AUTOMATIC":"MANUAL",true},
               {"Driving HUD",m.compactDrivingHud?"COMPACT":"TELEMETRY",true},
               {"FPS counter",m.showFps?"ON":"OFF"},
-              {"Screenshot format",screenshotLabel(m.screenshotFormat),true},{"Back",""}};
+              {"Screenshot format",screenshotLabel(m.screenshotFormat),true},{"Credits",""},{"Back",""}};
         list={59,148,440,40}; step=48;
         footer("UP / DOWN  SELECT    LEFT / RIGHT  ADJUST    ENTER  CONFIRM    ESC  BACK");
+    } else if (screen==Screen::Credits) {
+        header("SETTINGS","Credits");
+        panel({43,122,472,238},ink,lime);
+        label("APEX RELAY",65,148,24,white,Display);
+        label("JSD GAME ENGINE",65,187,15,muted,Mono);
+        rows={{"Music credits",""},{"Back",""}};
+        list={59,240,440,40}; step=48;
+        footer("UP / DOWN  SELECT    ENTER  OPEN    ESC  BACK");
     } else if (screen==Screen::Audio) {
         header("SETTINGS","Audio");
         panel({43,122,472,326},ink,lime);

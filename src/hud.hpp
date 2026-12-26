@@ -31,11 +31,12 @@ struct DriveReadout {
     unsigned stage=9;
     bool paused{};
     double simulationSeconds{};
+    bool layerToast{};
 };
 enum class CareerCharacter : unsigned char;
 enum class Screen { Title, Difficulty, Garage, Tuning, Tournament, Settings, Graphics,
     Audio, Controls, Race, Pause, Results, Career, Repair, CareerEvent, Dealer, PaintShop, Safehouse,
-    CareerRoster, CareerProgress, MusicCredits,
+    CareerRoster, CareerProgress, Credits, MusicCredits,
 #ifndef NDEBUG
     DebugWeather
 #endif
@@ -46,8 +47,8 @@ struct AudioLevels {
     bool operator==(const AudioLevels&) const=default;
 };
 enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, TitleControls,
-    TitleLoad, TitleCareer, TitleCredits, TitleExit };
-enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsScreenshot, SettingsBack };
+    TitleLoad, TitleCareer, TitleExit };
+enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsScreenshot, SettingsCredits, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
 enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };

@@ -343,8 +343,10 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
     }
     s.contrast=max?1.044f:1.034f;
     s.vignette=.019f;
-    s.bloomThreshold=max?1.48f:1.81f;
-    s.bloomStrength=max?.132f:.105f;
+    // Optical spread starts on lamp shoulders. A lower gain keeps adjacent
+    // lights legible after exposure adaptation and the ACES shoulder.
+    s.bloomThreshold=max?1.39f:1.65f;
+    s.bloomStrength=max?.125f:.098f;
     s.directLightSamples=max?32:12;
     s.subsurfaceScattering=max?Q::Ultra:Q::Medium;
     s.denoiser=max?gfx::Denoiser::ATrous:gfx::Denoiser::Basic;

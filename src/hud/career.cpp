@@ -86,8 +86,8 @@ Choice Interface::dealer(const GarageSite& site,CarClass model,const Tune& tune,
     const auto rating=careerCarRating(model,tune,look);
     label(ratingLine(rating),948,175,12,accent,Mono);
     label(spec.drivetrain,949,199,11,muted,Mono);
-    const auto power=std::to_string(std::lround(tunedPowerKw(spec,setupFor(spec,tune))/.745699872f));
-    label(power+" BHP   /   "+std::to_string(std::lround(units::mass(spec.mass,units_)))+units::massSuffix(units_),
+    const auto power=std::to_string(std::lround(units::power(tunedPowerKw(spec,setupFor(spec,tune)),units_)));
+    label(power+units::powerSuffix(units_)+"   /   "+std::to_string(std::lround(units::mass(spec.mass,units_)))+units::massSuffix(units_),
         949,232,13,white,Mono);
     label(owned?"OWNED":dollars(price),949,272,23,accent,Display);
     label("MAX CLASS "+std::to_string(rating.classLimit),949,308,11,muted,Mono);

@@ -166,6 +166,7 @@ void Game::beginDriving(Venue venue,CarClass car,Tune tune) {
     setMap(false);
     previousCountdown_=int(std::ceil(race_->countdown()));
     activeModel_=car; activeVenue_=venue; activeTune_=tune;
+    rememberCar(persistence_,car);
     if (race_->freeDrive()) {
         const auto& target=navigation_.target();
         if (target && !routeAvailable(*target)) navigation_.clear();

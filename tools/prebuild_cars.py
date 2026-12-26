@@ -10,7 +10,7 @@ import re
 import sys
 import shutil
 from vehicle_inputs import select_inputs, vehicle_inputs
-from check_assets import (vehicle_document, calibrated_vehicle, check_cooked_size,
+from check_assets import (vehicle_document, calibrated_vehicle, check_cooked_size, check_compiled_vehicle,
                           IMPORTED_VEHICLES, TRAFFIC_VARIANTS)
 import tempfile
 
@@ -67,7 +67,11 @@ def cpp(value):
 
 def catalog(slots, cars):
     native = {stem for stem, row in cars.items() if row['native']}
-    imported = [stem for stem in cars if stem not in native]
+    # Keep one renderer table, with a contiguous block of route-only buses at
+    # the end. Neither group consumes persistent player slots.
+    npc = sorted((stem for stem in cars if cars[stem].get('npc')),
+                 key=lambda stem: cars[stem].get('publicTransport', False))
+    imported = [stem for stem in cars if stem not in native and stem not in npc]
     existing = {CALIBRATION[key] for key in native if key in CALIBRATION}
     players = [slot for slot in LEGACY_ORDER if slot in existing]
     players.extend(56 + slots.index(key) for key in imported)
@@ -78,12 +82,16 @@ def catalog(slots, cars):
     lines = ['#pragma once', '#include <array>', '#include <string_view>', 'namespace relay::glb {',
              'struct SourceLamp { float r,g,b,gain; };', 'struct Entry {', '    std::string_view stem, name, selector;',
              '    float length, width, height, ride, wheelbase, overhang;',
-             '    float frontTrack, rearTrack, frontRadius, rearRadius, frontTread, rearTread;', '    std::array<SourceLamp,10> lamps;', '};',
+             '    float frontTrack, rearTrack, frontRadius, rearRadius, frontTread, rearTread;', '    std::array<SourceLamp,10> lamps;',
+             '    float massKg{}, powerKw{}, torqueNm{}; unsigned trafficSize{}; bool publicTransport{};', '};',
              'inline constexpr unsigned first=56u;', f'inline constexpr unsigned active={len(imported)}u;',
              f'inline constexpr std::array<unsigned,{len(players)}> players{{{player_ids}}};',
              f'inline constexpr std::array<bool,{len(TRAFFIC_VARIANTS)}> traffic{{{traffic}}};',
              f'inline constexpr std::array<Entry,{len(slots)}> entries{{{{']
-    for stem in slots:
+    for stem in [*slots, None, *npc]:
+        if stem is None:
+            lines.extend(['}};', f'inline constexpr std::array<Entry,{len(npc)}> npc{{{{'])
+            continue
         if stem not in cars:
             lines.append('    {},')
             continue
@@ -91,15 +99,19 @@ def catalog(slots, cars):
         floats = ','.join(f'{float(v):.7f}f' for v in row['spec'])
         lamps = '{{' + ','.join('{' + ','.join(f'{v:.7f}f' for v in sample) + '}'
                                   for sample in row['photometry']) + '}}'
-        fields = [cpp(stem), cpp(row['name']), cpp(row['name'].upper()), floats, lamps]
+        ratings = ','.join(f'{v:.7f}f' for v in row['ratings'])
+        fields = [cpp(stem), cpp(row['name']), cpp(row['name'].upper()), floats, lamps, ratings,
+                  str(row.get('trafficSize', 0))+'u', 'true' if row.get('publicTransport') else 'false']
         lines.append('    {'+','.join(fields)+'},')
     return '\n'.join(lines+['}};', '}', ''])
 
 
-def convert(path, tmp, relative):
+def convert(path, tmp, relative, *, role='player'):
     try:
+        if role not in ('player', 'npc', 'pt'):
+            raise ValueError(f'Unsupported vehicle role {role!r}')
         doc = vehicle_document(path)
-        native = calibrated_vehicle(path, doc)
+        native = role == 'player' and calibrated_vehicle(path, doc)
         if native:
             check_cooked_size(path.stat().st_size, path.name)
             stem = path.stem
@@ -111,8 +123,14 @@ def convert(path, tmp, relative):
             except ImportError as exc:
                 raise RuntimeError(f'Install GLB build dependencies with "{sys.executable}" -m pip install numpy scipy') from exc
             print(f'Converting {relative}', flush=True)
-            row = cook(path, tmp)
-            stem = slug(row['id'])
+            if role == 'pt':
+                row = cook(path, tmp, npc=True, public_transport=True)
+            elif role == 'npc':
+                row = cook(path, tmp, npc=True)
+            else:
+                row = cook(path, tmp)
+            stem = (role+'-' if role != 'player' else '') + slug(row['id'])
+            check_compiled_vehicle(tmp)
     except Exception as exc:
         raise ValueError(f'{relative}: {exc}') from exc
     return stem, row, native
@@ -135,10 +153,13 @@ def fix_for(stage, message):
         return 'Set a distinct id in each matching .json sidecar. IDs must remain unique after case and punctuation normalization.'
     if 'sidecar' in text and 'wheel' not in text:
         return 'Validate the matching .json as a UTF-8 JSON object and correct the reported field or syntax.'
+    if 'extra axle' in text:
+        return 'Use a rigid two-axle bus. Twin rear tyres on a shared axle are supported, independent additional axles are not.'
     if 'wheel' in text or 'tyre' in text or 'axle' in text:
-        return ('Check metersPerUnit, upAxis and forwardAxis. Verify four tyres at ground level. '
+        return ('Check metersPerUnit, upAxis and forwardAxis. Verify four wheel groups at ground level. '
                 'Export separate wheels or supply measured wheels in the matching .json file. '
                 'Use [hubX, hubY, hubZ, radius, treadWidth] in metres, ordered front -X, front +X, rear -X, rear +X. '
+                'For twin rear bus tyres use their combined envelope per side. '
                 'See VEHICLES.md for the coordinate origin.')
     if 'axes' in text or 'axis' in text or 'scale' in text or 'units' in text:
         return 'Check metersPerUnit and orthogonal upAxis and forwardAxis in the sidecar. Defaults are 1, +Y and +Z.'
@@ -179,6 +200,7 @@ class BatchReport:
 
     def success(self, source, status, row, size):
         self.models.append(dict(source=source, status=status, name=row['name'],
+                                role=row['role'], dimensionsMetres=row.get('spec', [])[:3],
                                 cookedBytes=size, triangles=row.get('triangles'),
                                 fittedWheels=row.get('fittedWheels', [])))
 
@@ -194,13 +216,14 @@ class BatchReport:
                           '   Error  ' + issue['error'], '   Fix    ' + issue['fix']])
         text = self.output/'vehicle-report.txt'
         diagnostics = '\n'.join(lines)
-        lines.extend(['', 'Processed models'])
+        roles = {role: sum(m['role'] == role for m in self.models) for role in ('player', 'npc', 'pt')}
+        lines.extend(['', 'Processed models  ' + ', '.join(f'{v} {k}' for k, v in roles.items())])
         for m in self.models:
             lod = ' / '.join(map(str, m['triangles'])) if m['triangles'] else 'prebuilt'
-            lines.append(f"{m['status']:8}  {m['source']}  {m['cookedBytes']/2**20:.2f} MiB  {lod}")
+            lines.append(f"{m['status']:8}  [{m['role']}]  {m['source']}  {m['cookedBytes']/2**20:.2f} MiB  {lod}")
         put(text, '\n'.join(lines)+'\n')
         put(text.with_suffix('.json'), json.dumps(dict(status=result, counts=counts, errors=self.errors,
-                 models=self.models), indent=2, allow_nan=False)+'\n')
+                 models=self.models, roles=roles), indent=2, allow_nan=False)+'\n')
         print(f'Vehicle report  {text}', flush=True)
         if self.errors:
             raise ValueError(diagnostics + f'\nFull report  {text}')
@@ -237,6 +260,15 @@ def build(source, output, registry):
 
 def process_batch(source, output, registry, report):
     inputs = vehicle_inputs(source, include_copies=True, on_error=report.fail)
+    traffic = source.parent/'NPC-vehicles'
+    extra = vehicle_inputs(traffic, include_copies=True, optional=True,
+              on_error=lambda name, step, exc: report.fail('NPC-vehicles/'+name, step, exc)) if traffic.is_dir() else []
+    npc_set = set(extra)
+    def label(item):
+        if item in npc_set:
+            return 'NPC-vehicles/'+item.label(traffic)
+        name = item.label(source)
+        return 'vehicles/'+name if name.startswith('NPC-vehicles/') else name
     slots = read(registry, [])
     if not isinstance(slots, list) or not all(isinstance(s, str) and re.fullmatch('glb-[a-z0-9-]+', s)
                                              for s in slots) or len(set(slots)) != len(slots):
@@ -251,26 +283,27 @@ def process_batch(source, output, registry, report):
         # Complete every extraction (including CRC checks) before starting
         # conversion. Identical basenames never share a staging directory.
         paths = {}
-        for item in inputs:
+        for item in inputs + extra:
             if item.member:
-                print(f'Extracting {item.label(source)}', flush=True)
+                print(f'Extracting {label(item)}', flush=True)
             try:
                 paths[item] = stage.enter_context(item.stage(scratch))
             except (OSError, ValueError, RuntimeError) as exc:
-                report.fail(item.label(source), 'extract', exc)
-        files = select_inputs(list(paths), source)
+                report.fail(label(item), 'extract', exc)
+        files = select_inputs([item for item in inputs if item in paths], source)
+        files += select_inputs([item for item in extra if item in paths], traffic)
         print(f'Apex vehicle extraction complete. {len(files)} model(s) ready.', flush=True)
         by_source = {r['source']: (key, r) for key, r in previous.items()
                      if re.fullmatch('[a-z0-9][a-z0-9-]*', key)}
         cache = output/'.retry'
         for i, item in enumerate(files):
             path = paths[item]
-            relative = item.label(source)
+            relative = label(item)
             step = 'read'
             try:
                 opt = path.with_suffix('.json')
                 fingerprint = hashlib.sha256((version+digest(path)+(digest(opt) if opt.exists() else '')
-                                              +relative).encode()).hexdigest()
+                                              +item.role+'\0'+relative).encode()).hexdigest()
                 stem, row = by_source.get(relative, (None, {}))
                 compiled = destination/(stem+'.glb') if stem else None
                 if (compiled and row['input'] == fingerprint and compiled.is_file()
@@ -282,8 +315,12 @@ def process_batch(source, output, registry, report):
                 else:
                     step = 'convert'
                     compiled = scratch/f'{i}.glb'
-                    stem, row, native = convert(path, compiled, relative)
-                    row.update(input=fingerprint, sha256=digest(compiled), native=native, source=relative)
+                    stem, row, native = convert(path, compiled, relative, role=item.role)
+                    # The original root-level calibrated traffic uses glb::traffic,
+                    # not a second copy in the imported glb::npc table.
+                    role = 'npc' if native and stem in TRAFFIC_VARIANTS else item.role
+                    row.update(role=role, npc=item.role != 'player', publicTransport=role == 'pt',
+                               input=fingerprint, sha256=digest(compiled), native=native, source=relative)
                     status = 'prepared'
                 step = 'catalog'
                 if stem in cars:
@@ -295,7 +332,7 @@ def process_batch(source, output, registry, report):
                 if status != 'cached':
                     pending[stem] = compiled
                 cars[stem] = row
-                if not row['native'] and stem not in slots:
+                if not row['native'] and not row.get('npc') and stem not in slots:
                     slots.append(stem)
                 report.success(relative, status, row, size)
             except (ValueError, RuntimeError, OSError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
@@ -329,8 +366,9 @@ def process_batch(source, output, registry, report):
             for old in cache.iterdir():
                 if re.fullmatch(r'[a-f0-9]{64}\.(glb|json)', old.name) and old.is_file():
                     old.unlink()
-    players = sum(stem not in TRAFFIC_VARIANTS for stem in cars)
-    print(f'Apex GLB cars: {players} playable, {len(cars)-players} traffic')
+    players = sum(row['role'] == 'player' for row in cars.values())
+    buses = sum(row['role'] == 'pt' for row in cars.values())
+    print(f'Apex GLB cars: {players} playable, {len(cars)-players-buses} NPC, {buses} public transport')
     return cars
 
 

@@ -244,6 +244,9 @@ void Game::verifySession() {
     require(!mouse.poll(canOrbit(),false,false).orbit.panning,"The preview kept panning after release");
     require(menu_.carModelSelection() && focus_==0,"Garage did not open on the car selector");
     act({GarageEngineMap});
+    require(std::lround(units::power(100.f,UnitSystem::Metric))==136 &&
+            std::lround(units::power(100.f,UnitSystem::Imperial))==134,
+            "Incorrect garage power conversion");
     const auto& orderedCars=carsByPerformance();
     const auto startingIndex=std::size_t(std::ranges::find(orderedCars,selected)-orderedCars.begin());
     for (std::size_t i=1;i<=orderedCars.size();++i) {
@@ -253,6 +256,9 @@ void Game::verifySession() {
             render(1.f/60.f,next,false);
         } else act({GarageModel});
         require(menu_.model==orderedCars[(startingIndex+i)%orderedCars.size()],"The garage skipped a playable car");
+        if (orderedCars.size()>1u)
+            require(benchmarkCar(persistence_,{},CarClass::Count)==menu_.model,
+                    "Benchmark did not remember the selected garage model");
     }
     require(menu_.tune.power==1u,"Selecting other models discarded their saved tuning");
     Input previousCar;
@@ -630,7 +636,7 @@ void Game::verifySession() {
     FramePhases trafficArt;
     {
         const FrameMeasurement measure(trafficArt);
-        for (const auto model:AmbientTraffic::spawnModels) scene_.vehicleArt(model);
+        for (const auto model:AmbientTraffic::parkingModels()) scene_.vehicleArt(model);
     }
     require(trafficArt.assets.reads==0,"First use of traffic vehicle art read from an asset package");
     auto& car=race_->racers.front().vehicle;

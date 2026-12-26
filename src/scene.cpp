@@ -115,9 +115,12 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     };
     for (const auto& racer:race.racers) queue(racer.vehicle.model);
     if (race.openWorld() || (city_ && !city_->parkingBays.empty()))
-        for (const auto model:AmbientTraffic::spawnModels) queue(model);
+        for (const auto model:AmbientTraffic::parkingModels()) queue(model);
 
-    if (race.openWorld() && installedTraffic(CarClass::Portliner)) queue(CarClass::Portliner);
+    if (race.openWorld()) {
+        for (unsigned i=unsigned(CarClass::GritlineLorry);i<carModelCount;++i)
+            if (installedTraffic(CarClass(i))) queue(CarClass(i));
+    }
     const bool prepareTraffic=race.openWorld() && !trafficPrepared_;
     const bool preparePlayer=!race.racers.empty() && options_.geometry>0u;
     const auto total=missingModels.count()+std::size_t(prepareTraffic)+std::size_t(preparePlayer);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <deque>
 #include <utility>
 #include <vector>
@@ -38,6 +39,17 @@ inline double nextFixed(double current,unsigned ticks,unsigned hz) {
     constexpr unsigned units=1200;
     return (std::round(current*units)+double(ticks)*(units/hz))/units;
 }
+// Wall time is independent of pause, time stepping and timeline jumps.
+// Track the last presentation so an idle pause only redraws once at expiry.
+struct LayerToast {
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point deadline{};
+    bool onScreen{};
+    void show(Clock::time_point now) { deadline=now+std::chrono::seconds(3); }
+    bool present(Clock::time_point now) { return onScreen=now<deadline; }
+    bool needsClear(Clock::time_point now) const { return onScreen && now>=deadline; }
+};
+
 struct Inspection {
     Stage stage=Stage::Full;
     bool paused{};

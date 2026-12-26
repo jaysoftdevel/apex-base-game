@@ -1,5 +1,5 @@
 """Discover loose and packaged vehicle sources without changing car-assets."""
-from zip_vehicles import JoinedZip, volumes
+from zip_vehicles import JoinedZip, MARK, folder_role, vehicle_role
 from contextlib import contextmanager
 import io
 import re
@@ -29,6 +29,7 @@ class VehicleInput:
     path: Path
     member: str = ''
     sidecar: str = ''
+    role: str = 'player'
 
     def label(self, folder):
         name = self.path.relative_to(folder).as_posix()
@@ -46,12 +47,19 @@ class VehicleInput:
 
     @contextmanager
     def stage(self, directory):
-        if not self.member:
+        if not self.member and not self.sidecar:
             yield self.path
             return
         # A private directory per model keeps identical basenames in distinct
         # folders separate. Never pass an archive path to extract/extractall.
         with tempfile.TemporaryDirectory(dir=directory, prefix='zip-') as tmp:
+            if not self.member:
+                # The converter expects the exact .json sibling on Linux, too.
+                model = Path(tmp)/self.path.name
+                shutil.copyfile(self.path, model)
+                shutil.copyfile(self.path.with_name(self.sidecar), model.with_suffix('.json'))
+                yield model
+                return
             model = Path(tmp) / PurePosixPath(self.member).name
             with archive(self.path) as z:
                 for key, dst in ((self.member, model), (self.sidecar, model.with_suffix('.json'))):
@@ -70,9 +78,16 @@ def reserved_filename(name):
     return PureWindowsPath(name).is_reserved()
 
 
-def archived_models(path):
+def archived_models(path, folders=()):
     members = {}
     with archive(path) as z:
+        # A manually supplied PT.zip can contain untagged buses. For generated
+        # ZIPs, preserve the role of the original path even for a car named PT.glb.
+        managed = z.comment.startswith(MARK)
+        bundle = '' if managed else re.sub(r'\.zip(?:\.\d{3})?$', '', path.name, flags=re.I)
+        # A managed per-model ZIP can be moved to another fleet without
+        # unpacking. Its old inner path describes the original source folder.
+        use_outer_role = managed and any(folder_role(f) for f in folders)
         for info in z.infolist():
             name = info.orig_filename
             part = PurePosixPath(name)
@@ -95,33 +110,52 @@ def archived_models(path):
             if key in members:
                 raise ValueError(f'Duplicate vehicle ZIP entry {path}!/{name}')
             members[key] = name
-    models = [VehicleInput(path, name, members.get(key[:-4]+'.json', ''))
-              for key, name in members.items() if key.endswith('.glb')]
+    models = []
+    for key, name in members.items():
+        if key.endswith('.glb'):
+            member = PurePosixPath(name)
+            groups = folders if use_outer_role else (*folders, *member.parts[:-1])
+            role = vehicle_role(groups, member.name, bundle)
+            models.append(VehicleInput(path, name, members.get(key[:-4]+'.json', ''), role))
     if not models:
         raise ValueError(f'No GLB models in vehicle ZIP {path}')
     return models
 
 
-def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_error=None):
+def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_error=None, optional=False,
+                   role=None):
     if not folder.is_dir():
         raise ValueError(f'Missing car model folder {folder}')
     files = []
     packed = folder/'_github'
     broken = False
-    for path in sorted(folder.rglob('*')):
-        if packed in path.parents or not path.is_file():
+    paths = [p for p in sorted(folder.rglob('*')) if packed not in p.parents and p.is_file()
+             and not p.name.startswith('._') and '__MACOSX' not in p.relative_to(folder).parts]
+    sidecars = {}
+    for path in paths:
+        if path.suffix.lower() == '.json':
+            sidecars.setdefault((path.parent, path.stem.casefold()), []).append(path)
+    for path in paths:
+        if path.suffix.lower() not in ('.glb', '.zip') and not re.search(r'\.zip\.[0-9]{3}$', path.name, re.I):
             continue
         try:
+            if path.is_symlink():
+                raise ValueError(f'Unsafe symbolic link in vehicle sources: {path}')
+            folders = (role or folder.name, *path.relative_to(folder).parts[:-1])
             if path.suffix.lower() == '.glb':
-                files.append(VehicleInput(path))
-            elif re.search(r'\.zip\.[0-9]{3}$', path.name, re.I):
+                matches = sidecars.get((path.parent, path.stem.casefold()), [])
+                if len(matches) > 1 or (matches and matches[0].is_symlink()):
+                    raise ValueError(f'Use one regular JSON sidecar for {path}')
+                side = matches[0].name if matches and matches[0] != path.with_suffix('.json') else ''
+                files.append(VehicleInput(path, sidecar=side, role=vehicle_role(folders, path.name)))
+            elif path.suffix.lower() == '.zip':
+                files.extend(archived_models(path, folders))
+            else:
                 first = path.with_suffix('.001')
                 if not first.is_file():
                     raise ValueError(f'Orphaned ZIP part {path}. Restore {first.name}.')
                 if path == first:
-                    files.extend(archived_models(path))
-            elif path.suffix.lower() == '.zip':
-                files.extend(archived_models(path))
+                    files.extend(archived_models(path, folders))
         except (ValueError, OSError) as exc:
             if on_error is None:
                 raise
@@ -135,10 +169,10 @@ def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_err
         present = {p.name for p in packed.iterdir() if p.name != 'vehicles.json' and p.is_file()}
         if manifest.get('format') != 'Apex vehicle ZIPs 1' or present != set(manifest['files']):
             raise ValueError(f'Incomplete cluster set in {packed}. Check out all parts together.')
-        files = vehicle_inputs(packed, originals_only=True)
+        files = vehicle_inputs(packed, originals_only=True, role=role or folder_role(folder.name))
         if len(files) != manifest['models']:
             raise ValueError(f'Vehicle count differs from {packed}/vehicles.json')
-    if not files and not broken:
+    if not files and not broken and not optional:
         raise ValueError(f'No GLB models in {folder}. Add at least one original GLB or vehicle ZIP.')
     # Changing the archive grouping should not reorder equally laid-out fleets.
     def order(item):
@@ -152,6 +186,12 @@ def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_err
 def select_inputs(files, folder):
     # A packed copy of a loose GLB has the same relative member path.
     # Preserve the editable original, while retaining ZIP-only models.
-    loose = {f.label(folder).casefold() for f in files if not f.member}
-    return [f for f in files if not f.member or f.member.casefold() not in loose]
+    def key(item):
+        path = PurePosixPath(item.member or item.label(folder))
+        # A group folder may surround the ZIP or be inside it. Keep the
+        # remaining subfolders and the role so equal names in other groups survive.
+        relative = tuple(part.casefold() for part in path.parts[:-1] if not folder_role(part))
+        return item.role, relative, path.name.casefold()
+    loose = {key(f) for f in files if not f.member}
+    return [f for f in files if not f.member or key(f) not in loose]
 

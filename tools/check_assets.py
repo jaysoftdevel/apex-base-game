@@ -254,27 +254,35 @@ def check_calibrated_vehicle(path, doc):
         raise ValueError(f"{path} has no authored front intake")
 
 
+def check_compiled_vehicle(path):
+    check_cooked_size(path.stat().st_size, path.name)
+    doc = vehicle_document(path)
+    if calibrated_vehicle(path, doc):
+        return
+    nodes = {node.get("name", ""): node for node in doc["nodes"]}
+    for level in range(3):
+        for part in ("body", "wheel0", "wheel1", "wheel2", "wheel3"):
+            name = f"LOD{level}/{part}"
+            if "mesh" not in nodes.get(name, {}):
+                raise ValueError(f"Expected a compiled vehicle in {path}. Missing {name}")
+        for role in ("head", "tail", "reverse", "front_signal", "rear_signal"):
+            for side in ("neg", "pos"):
+                name = f"Optics/{level}/{role}/{side}"
+                if name not in nodes:
+                    raise ValueError(f"Missing {name} in {path}")
+
+
 def check_vehicle_fleet(folder, *, runtime=False):
     if not runtime:
         for source in vehicle_inputs(folder):
             source_document(source)
+        legacy = folder.parent / "NPC-vehicles"
+        if legacy.is_dir() and legacy != folder:
+            for source in vehicle_inputs(legacy, optional=True):
+                source_document(source)
         return
     for path in vehicle_files(folder):
-        check_cooked_size(path.stat().st_size, path.name)
-        doc = vehicle_document(path)
-        if calibrated_vehicle(path, doc):
-            continue
-        nodes = {node.get("name", ""): node for node in doc["nodes"]}
-        for level in range(3):
-            for part in ("body", "wheel0", "wheel1", "wheel2", "wheel3"):
-                name = f"LOD{level}/{part}"
-                if "mesh" not in nodes.get(name, {}):
-                    raise ValueError(f"Expected a compiled vehicle in {path}. Missing {name}")
-            for role in ("head", "tail", "reverse", "front_signal", "rear_signal"):
-                for side in ("neg", "pos"):
-                    name = f"Optics/{level}/{role}/{side}"
-                    if name not in nodes:
-                        raise ValueError(f"Missing {name} in {path}")
+        check_compiled_vehicle(path)
 
 
 def require_files(root, paths):

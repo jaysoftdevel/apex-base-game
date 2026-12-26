@@ -190,16 +190,17 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     const auto& caps=renderer_.capabilities();
     const bool capturesReflectionViews=!caps.nativeDirect3D12 && !caps.nativeDirect3D11;
     bool planarWater=false;
-    if ((capturesReflectionViews || graphics.shadows!=gfx::Quality::Off) && graphics.reflections>=gfx::Quality::Medium &&
+    // Cover the complete reflection fade range, even with sun shadows disabled.
+    if (graphics.reflections>=gfx::Quality::Medium &&
         streetReflections(options_,graphics)==StreetReflections::Hybrid &&
-        cityLayout().waterDistance(camera.position.x,camera.position.z)<78.f) {
+        layout.waterDistance(camera.position.x,camera.position.z)<185.f) {
         // The extra margin preserves the reflection through wave displacement and camera jitter.
         planarWater=std::ranges::any_of(world.planarWaterBatches,[&](unsigned index) {
             const auto& water=world.batches[index];
             return view.sees(water.center,water.halfExtent,graphics.viewDistance,1.25f);
         });
     }
-    if (capturesReflectionViews && planarWater) environment.reflectionPlaneHeight=CityLayout::waterLevel;
+    if (planarWater && (capturesReflectionViews || caps.nativeDirect3D12)) environment.reflectionPlaneHeight=CityLayout::waterLevel;
     // Both backends bound their sun maps even when the horizon extends much farther.
     const float shadowDistance=environment.sunIntensity>(capturesReflectionViews?0.f:.005f)?
         std::min(environment.shadowDistance,250.f):0.f;

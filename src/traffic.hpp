@@ -24,6 +24,8 @@ struct TrafficCar {
     float impactCooldown{},scrapeCooldown{};
     // Includes stopped followers, propagated from the head of the queue.
     bool waitingAtSignal() const { return redQueue; }
+    bool inService() const { return serviceLine!=~0u; }
+    bool atBusStop() const { return serviceDwell>0.f; }
     void respondToImpact(float severity);
     void requestHorn(bool impact=true);
 private:
@@ -32,6 +34,9 @@ private:
     void updatePlayerHorn(float dt);
     unsigned lane{},next{};
     unsigned hornSequence{};
+    unsigned serviceLine=~0u,serviceSegment{};
+    float serviceDwell{};
+    bool stopServed{};
     float station{},wait{},targetSpeed{},hornCooldown{},recovering{},laneError{};
     float stuckSeconds{},progressMark{},laneChangeSeconds{},queueSeconds{},changeCooldown{};
     float playerWait{},playerHornTime{};
@@ -51,10 +56,7 @@ class AmbientTraffic {
 public:
     static constexpr unsigned maxCars=56;
     static unsigned targetPopulation(bool motorway,float urbanDensity,float hours);
-    static constexpr std::array spawnModels{careerStarterCar,availableModel(CarClass::GritlineCompact),
-        availableModel(CarClass::GritlineSedan),availableModel(CarClass::GritlineWagon),
-        availableModel(CarClass::GritlineRoadster),availableModel(CarClass::GritlineVan),
-        availableModel(CarClass::GritlinePickup),availableModel(CarClass::GritlineLorry)};
+    static std::span<const CarClass> parkingModels();
     static CarClass modelFor(unsigned seed);
     static CarClass modelAt(unsigned seed,V3 position,bool carrierFits);
     static unsigned occupantsFor(CarClass model,unsigned seed);
@@ -64,9 +66,10 @@ public:
         return std::min(posted,50.f/3.6f)*(.90f+.10f*driverFactor);
     }
     static constexpr float motorwayLimit(CarClass model) {
-        return (model==CarClass::GritlineLorry || model==CarClass::Portliner?80.f:100.f)/3.6f;
+        return (truckSize(model)?80.f:100.f)/3.6f;
     }
     static void prepareNetwork();
+    static unsigned publicTransportRoutes(CarClass);
     void clear(jsd::PhysicsWorld&);
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt,
                std::span<const V3> reservedLane={});

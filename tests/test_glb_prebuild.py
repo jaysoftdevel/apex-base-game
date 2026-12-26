@@ -15,11 +15,17 @@ import prebuild_cars as cars
 import package_runtime as packages
 
 
-def fixture(path, vehicle_id, tyre_height=.66):
-    # Five disconnected cuboids in one unindexed primitive, nested and scaled.
+def fixture(path, vehicle_id, tyre_height=.66, body_length=4.6):
+    parts = [(0, .86, 0, 1.8, 1.18, body_length)] + [
+        (x, tyre_height/2, z, .21, tyre_height, .66)
+        for x in (-.77, .77) for z in (-1.36*body_length/4.6, 1.36*body_length/4.6)]
+    box_model(path, vehicle_id, parts)
+
+
+def box_model(path, vehicle_id, parts):
+    # Disconnected cuboids in one unindexed primitive, nested and scaled.
     data = bytearray()
-    for x, y, z, w, h, length in [(0, .86, 0, 1.8, 1.18, 4.6)] + [
-            (x, tyre_height/2, z, .21, tyre_height, .66) for x in (-.77, .77) for z in (-1.36, 1.36)]:
+    for x, y, z, w, h, length in parts:
         for i in (0,1,3,0,3,2,4,6,7,4,7,5,0,4,5,0,5,1,2,3,7,2,7,6,0,2,6,0,6,4,1,5,7,1,7,3):
             data.extend(struct.pack('<fff', (x+(.5 if i&1 else -.5)*w)/2,
                                     (y+(.5 if i&2 else -.5)*h)/2,
@@ -58,6 +64,73 @@ class Cars(unittest.TestCase):
     def published(self):
         return {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()
                 and '.retry' not in p.parts and not p.name.startswith('vehicle-report.')}
+
+    def test_public_transport_fleet(self):
+        for role in ('player', 'NPC', 'PT'):
+            (self.src/role).mkdir()
+        for role in ('player', 'NPC'):
+            fixture(self.src/role/'city.glb', 'city')
+        bus = self.src/'PT/city.glb'
+        parts = [(0, 1.9, 0, 2.55, 3.2, 12)] + [
+            (x*side, .5, z, .24, 1, 1)
+            for x, z in ((1.1, 3), (1.1, -3), (.82, -3)) for side in (-1, 1)]
+        box_model(bus, 'city', parts)
+        fleet = self.build()
+        self.assertEqual({key: row['role'] for key, row in fleet.items()},
+                         {'glb-city': 'player', 'npc-glb-city': 'npc', 'pt-glb-city': 'pt'})
+        self.assertEqual(json.loads(self.ids.read_text()), ['glb-city'])
+        self.assertEqual(fleet['pt-glb-city']['trafficSize'], 2)
+        self.assertTrue(fleet['pt-glb-city']['publicTransport'])
+        self.assertAlmostEqual(fleet['pt-glb-city']['spec'][-1], .52, places=4)
+        self.assertEqual({name for name in packages.vehicle_payload(self.out) if name.startswith('vehicles/')},
+                         {f'vehicles/{stem}.glb' for stem in fleet})
+        prior = self.published()
+        # A third axle must fail without replacing the last good fleet.
+        box_model(bus, 'city', parts+[(x, .5, -4.25, .24, 1, 1) for x in (-1.1, 1.1)])
+        with self.assertRaisesRegex(ValueError, 'extra axle'):
+            self.build()
+        self.assertEqual(self.published(), prior)
+
+    def test_separate_npc_fleet(self):
+        fixture(self.a, 'stock')
+        self.build()
+        slots = self.ids.read_bytes()
+        npc = self.src.parent/'NPC-vehicles'
+        npc.mkdir()
+        fixture(npc/'original.glb', 'stock')
+        (npc/'original.json').write_text('{"trafficClass":"large"}')
+        with zipfile.ZipFile(npc/'fleet.zip', 'w') as archive:
+            archive.writestr('van.glb', self.a.read_bytes().replace(b'stock', b'cargo'))
+        rows = self.build()
+        self.assertEqual(set(rows), {'glb-stock', 'npc-glb-stock', 'npc-glb-cargo'})
+        self.assertEqual(rows['npc-glb-stock']['trafficSize'], 1)
+        self.assertEqual(rows['npc-glb-cargo']['trafficSize'], 0)
+        self.assertEqual(slots, self.ids.read_bytes())
+        for path in npc.iterdir():
+            path.unlink()
+        self.assertEqual(set(self.build()), {'glb-stock'})
+        self.assertEqual(slots, self.ids.read_bytes())
+
+    def test_npc_truck_dimensions(self):
+        fixture(self.a, 'stock')
+        npc = self.src.parent/'NPC-vehicles'
+        npc.mkdir()
+        fixture(npc/'box.glb', 'box', body_length=7.2)
+        fixture(npc/'rig.glb', 'rig', body_length=12.4)
+        rows = self.build()
+        self.assertEqual(rows['npc-glb-box']['trafficSize'], 1)
+        self.assertEqual(rows['npc-glb-rig']['trafficSize'], 2)
+
+    def test_vehicle_ratings(self):
+        fixture(self.a, 'stock')
+        self.assertEqual(self.build()['glb-stock']['ratings'], [0, 0, 0])
+        data = self.a.with_suffix('.json')
+        data.write_text('{"massKg": 1270, "powerKw": 193.5, "torqueNm": 321}')
+        self.assertEqual(self.build()['glb-stock']['ratings'], [1270, 193.5, 321])
+        self.assertIn('1270.0000000f,193.5000000f,321.0000000f', (self.out/'include/apex_glb_catalog.hpp').read_text())
+        data.write_text('{"powerKw": -100}')
+        with self.assertRaisesRegex(ValueError, 'Invalid vehicle powerKw'):
+            self.build()
 
     def test_batch_diagnostics_and_retry(self):
         fixture(self.a, 'stock')

@@ -1,0 +1,33 @@
+#include "traffic.hpp"
+#include <iostream>
+#include <stdexcept>
+
+int main() try {
+    using namespace relay;
+    AmbientTraffic::prepareNetwork();
+    unsigned failures=0;
+    for (unsigned i=0;i<carModelCount;++i) {
+        const auto model=CarClass(i);
+        const auto routes=AmbientTraffic::publicTransportRoutes(model);
+        if (!publicTransport(model)) {
+            if (routes) throw std::runtime_error("Non-transit model assigned to scheduled service");
+            continue;
+        }
+        if (playableCar(model) || !installedTraffic(model))
+            throw std::runtime_error("Incorrect public transport catalog membership");
+        const auto& spec=carSpec(model);
+        std::cout<<spec.name<<" ("<<spec.length<<" x "<<spec.width<<" x "<<spec.height
+                 <<" m)  "<<routes<<" compatible loops\n";
+        if (!routes) ++failures;
+    }
+    for (auto model:AmbientTraffic::parkingModels())
+        if (publicTransport(model)) throw std::runtime_error("Bus assigned to ambient parking");
+    for (unsigned seed=0;seed<8192;++seed)
+        if (publicTransport(AmbientTraffic::modelFor(seed)) ||
+            publicTransport(AmbientTraffic::modelAt(seed,{},true)))
+            throw std::runtime_error("Bus assigned to ordinary traffic");
+    return failures?1:0;
+} catch (const std::exception& error) {
+    std::cerr<<error.what()<<'\n';
+    return 1;
+}

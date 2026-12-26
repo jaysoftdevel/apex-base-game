@@ -548,7 +548,7 @@ def main():
     parser = argparse.ArgumentParser(description="Drive Glassport live on the desktop with traffic, HUD and audio.")
     parser.add_argument("--list-cars", action="store_true", help="List playable IDs and showroom names, then exit.")
     parser.add_argument("--car", type=scenario_key, metavar="MODEL",
-                        help='Playable ID or quoted showroom name, e.g. "Camaro V8". Default caldera-r.')
+                        help='Playable ID or quoted showroom name, e.g. "Camaro V8". Defaults to the last car selected in the game.')
     clock = parser.add_mutually_exclusive_group()
     clock.add_argument("--time", "--time-of-day", type=scenario_key, choices=("route","day","night"),
                        help="Route clock (default 16:00 to 22:00), fixed noon or fixed midnight.")

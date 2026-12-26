@@ -31,7 +31,8 @@ void Game::openPaintShop(Screen returnTo) {
 void Game::goBack() {
     switch (screen_) {
     case Screen::Title: break;
-    case Screen::MusicCredits: show(Screen::Title); focus_=TitleCredits; break;
+    case Screen::MusicCredits: show(Screen::Credits); break;
+    case Screen::Credits: show(Screen::Settings); focus_=SettingsCredits; break;
     case Screen::Race:
         if (mapOpen_) setMap(false);
         else show(Screen::Pause);
@@ -91,8 +92,11 @@ void Game::act(Choice choice) {
             if (careerSaveReady_) chooseDifficulty(StartMode::Career);
             else chooseCareerCharacter();
         }
-        if (row==TitleCredits) show(Screen::MusicCredits);
         if (row==TitleExit) quit_=true;
+        break;
+    case Screen::Credits:
+        if (row==0) show(Screen::MusicCredits);
+        else goBack();
         break;
     case Screen::MusicCredits:
         goBack();
@@ -130,6 +134,7 @@ void Game::act(Choice choice) {
                 const auto current=std::ranges::find(owned,career_.active());
                 const auto next=cycle(unsigned(current-owned.begin()),choice.direction,unsigned(owned.size()));
                 career_.select(owned[next]);
+                rememberCar(persistence_,career_.active());
                 menu_.model=career_.active();
                 menu_.tune=career_.car().tune;
                 menu_.status.clear();
@@ -178,7 +183,10 @@ void Game::act(Choice choice) {
         if (row==GarageModel) {
             // The garage renderer invalidates its history on a model change.
             // Keep the player's orbit and zoom while comparing the cars.
-            if (menu_.stepGarageModel(choice.direction,garageTuning_)) savePrefs();
+            if (menu_.stepGarageModel(choice.direction,garageTuning_)) {
+                rememberCar(persistence_,menu_.model);
+                savePrefs();
+            }
             break;
         }
         if (row==GarageEngineMap) menu_.tune.power=cycle(menu_.tune.power,choice.direction,3);
@@ -320,6 +328,7 @@ void Game::act(Choice choice) {
             if (loadingScreen_) loadingScreen_->screenshots().setFormat(menu_.screenshotFormat);
             savePrefs();
         }
+        if (row==SettingsCredits) show(Screen::Credits);
         if (row==SettingsBack) goBack();
         break;
     case Screen::Audio: {

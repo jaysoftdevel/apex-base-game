@@ -10,7 +10,7 @@ using namespace hud_detail;
 void Interface::loadingStrip(const LoadingCar& car,std::string_view phase,float completion,
                              float seconds,bool cancelable) {
     const auto& spec=carSpec(car.model);
-    const auto power=std::to_string(int(std::lround(tunedPowerKw(spec,car.setup))))+" kW";
+    const auto power=std::to_string(std::lround(units::power(tunedPowerKw(spec,car.setup),units_)))+units::powerSuffix(units_);
     const auto value=rf::clamp(completion);
     const auto percent=std::to_string(value>=1.f?100:int(value*100.f))+"%";
     constexpr Color matte{.011f,.021f,.029f,.96f};
@@ -148,8 +148,7 @@ Choice Interface::titleMenu(const MenuState& state,const UiInput& input,int& foc
         {TitleLoad,{269,348,212,57},"Load game","Manual save",state.hasManualSave},
         {TitleSettings,{43,419,212,48},"Settings"},
         {TitleControls,{269,419,212,48},"Controls"},
-        {TitleCredits,{43,481,212,48},"Music credits"},
-        {TitleExit,{269,481,212,48},"Exit"}
+        {TitleExit,{43,481,438,48},"Exit"}
     }};
     const auto& car=carSpec(state.model);
     constexpr Rect plate{933,557,305,85};

@@ -1321,7 +1321,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         return view.frustum.intersects({bounds.center+travel*.5f,bounds.halfExtent+sweep});
     };
     std::optional<ViewBounds> mirror;
-    if (outdoor && outdoor->planarWater) {
+    if (capturesReflectionViews && outdoor && outdoor->planarWater) {
         auto reflected=camera;
         reflected.position.y=2.f*CityLayout::waterLevel-eye.y;
         reflected.direction.y=-reflected.direction.y;
@@ -1329,7 +1329,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     }
     const CityProbeCoverage probes{active,maximum && active.front()};
     const auto inMirror=[&](const rf::VisibilityBounds& bounds,float squared) {
-        return mirror && squared<95.f*95.f && bounds.center.y+bounds.halfExtent.y>=CityLayout::waterLevel-.08f &&
+        return mirror && squared<190.f*190.f && bounds.center.y+bounds.halfExtent.y>=CityLayout::waterLevel-.08f &&
             mirror->frustum.intersects(bounds);
     };
     const float furnitureRange=streetFurnitureRange(camera.fovDegrees,viewportHeight_);
@@ -1370,6 +1370,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     // Open galleries expose the back rows even at street level. Individual
     // chairs disappear only when the permanent stepped decks represent them.
     const auto toStands=eye-stadium::origin;
+    const float bowlDistance=std::sqrt(rf::dot(toStands,toStands))/std::max(.65f,screenScale);
     const float chairRange=stadium::roofX+std::array{240.f,340.f,460.f,590.f}[options_.geometry];
     const bool hideSeats=outdoor && rf::dot(toStands,toStands)>chairRange*chairRange;
     const auto selectBatch=[&](CityPreparation::Selection& selected,unsigned i,CameraMasks masks,
@@ -1589,7 +1590,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         if (skyline) {
             auto material=batch.material;
-            const float contrast=rf::mix(.79f,.70f,smooth(170.f,1400.f,distance));
+            // Reduce subpixel window contrast continuously as projection
+            // shrinks. Keep the same lit windows and the same night phase.
+            const float contrast=rf::mix(.79f,.57f,smooth(200.f,1750.f,distance/std::max(.65f,screenScale)));
             resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast),true);
             submit(material);
             return;
@@ -1658,8 +1661,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         // The ridge landmark reads as pale enamel at distance. Raise the
         // floodlit channel faces gradually as the player reaches the viewpoint.
-        if (batch.layer==SceneryLayer::Ridge && batch.lampDiffuser && outdoor && !displaced)
-            material.emissive=colored(material.emissive,rf::mix(1.06f,.093f,smooth(215.f,935.f,distance)));
+        if (batch.layer==SceneryLayer::Ridge && batch.lampDiffuser && outdoor && !displaced) {
+            // Adjacent roof sectors must agree even if their batch centres
+            // are different distances from the camera. Use one bowl-wide
+            // exposure curve and soften the subpixel highlights gradually.
+            const bool bowl=rf::flatDistance(batch.center,stadium::origin)<stadium::roofX+16.f;
+            const float intensity=bowl?rf::mix(1.f,.23f,smooth(290.f,1420.f,bowlDistance)):
+                rf::mix(1.06f,.093f,smooth(215.f,935.f,distance));
+            material.emissive=colored(material.emissive,intensity);
+        }
         if (outdoor && batch.windowEmission) {
             const float contrast=rf::mix(.89f,.65f,smooth(73.f,342.f,finishDistance));
             resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast),batch.facadeAtlas);
@@ -1687,7 +1697,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             material.wetness*=wet.soil;
             material.normalScale*=1.f-.12f*wet.soil;
         }
-        if (capturesReflectionViews && outdoor && outdoor->planarWater && batch.reflection==ReflectiveSurface::Waterway &&
+        if (outdoor && outdoor->planarWater && batch.reflection==ReflectiveSurface::Waterway &&
             std::abs(batch.center.y-CityLayout::waterLevel)<.18f)
             material.planarReflection=true;
         material.interiorDepthMetres*=options_.materialDetail<2?0.f:

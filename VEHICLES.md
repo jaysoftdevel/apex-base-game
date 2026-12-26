@@ -4,13 +4,37 @@
 
 1. Place ZIP archives or loose GLBs in `car-assets/assets/vehicles/`. Use one self-contained car per GLB. The build searches subdirectories, accepts mixed-case extensions and spaces, and allows gaps in numbered filenames. Keep at least one playable car.
 2. Run `python3 -B tools/update_car.py --list` from the checkout root to see the inputs. On Windows use `py -3` in place of `python3`.
-3. Install NumPy and SciPy in the Python environment that CMake uses for new cars. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
+3. With the offline Python package, the build creates build/.venv from bundled wheels. On earlier setups, use the Python interpreter with NumPy and SciPy in place of build/.venv/bin/python throughout this guide. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
 
 In free play, open **Garage → Car model** or enter a workshop. Use Left and Right or the on-screen arrows to cycle through the playable fleet. The counter shows your position in performance order. Each model retains its own setup. Career uses its existing ownership rules. Traffic-only models stay in traffic.
 
 The entire lineup can be replaced. The build ignores the earlier sample folder `car-assets/input/`, any old `APEX_CAR_INPUT` cache entry and Blender projects. If you have an earlier sample you still want, copy it once into the vehicle folder. Keep backups outside that folder. Existing calibrated player and traffic GLBs are optional and retain their original settings when present.
 
 If the usual starter or default vehicle is missing, the game uses the first installed player car. For new imports the order follows the relative filename. When dedicated traffic models are missing, traffic uses installed player cars. A career with an unavailable active car uses another owned car or receives the installed starter. Unavailable vehicles stay hidden, and the career keeps their ownership records for when they return.
+
+## Vehicle roles and bus routes in 0.1.63
+
+Use one vehicle per GLB. The input folder is `car-assets/assets/vehicles/`. Role names are case insensitive. Subfolders, ZIP members, split ZIPs and adjacent JSON overrides are supported.
+
+| Relative folder | Other accepted examples | Used for |
+| --- | --- | --- |
+| `player/` | `player-cars/`, untagged loose files | Garage, driving and occasional ambient appearances |
+| `NPC/` | `NPC cars/`, `NPC-vehicles/` | Traffic subject to truck size and road restrictions |
+| `PT/` | `public transport/`, `PT-vehicles/` | Rigid buses on approved routes only |
+
+For a flat collection use prefixes such as `NPC-van.glb` and `PT_city.glb`. Explicit folders take precedence. Hand-authored archives such as `PT.zip` can contain untagged files. A mixed archive can contain all three folders. Avoid conflicting group names along one path. For a generated per-vehicle ZIP moved into a new explicit group, the outer folder overrides the old group stored in that ZIP. The previous sibling folder `car-assets/assets/NPC-vehicles/` is also read by the build for compatibility. Avoid keeping duplicate copies there.
+
+Keep one or more player vehicles. Only player imports use persistent garage slots. A model ID can appear once in each group. The compiler stores ordinary traffic and buses under separate `npc-glb-` and `pt-glb-` names. Existing calibrated traffic slots keep their dedicated traffic assignment. Every successful batch publishes all three groups to the same runtime manifest. The build reports each source, role, size and triangle counts under `<build>/glb-cars/vehicle-report.txt` and `vehicle-report.json`.
+
+Run `python3 -B tools/zip_vehicles.py` from the checkout root to package the editable models. An archive-only checkout is verified in place. Run the normal game build for automatic validation, conversion and installation. To run the conversion before compiling, pass `--cook build/release` on Linux or `--cook build/win` on Windows. Use the same build folder when compiling for cache reuse. A custom input folder uses a separate trial registry in that build folder. Do not mix trial and production build folders.
+
+### Buses
+
+Export a rigid two-axle model with four wheel groups. Rear dual tyres are supported in a single rotating group per side. The maximum combined rear tread is 0.82 m. Models with a detected additional axle require a different rig. Use the actual dimensions and wheel locations. A bus must fit both the importer limits and the road network. No automatic resizing is performed. Keep articulated and independently steered extra axles out of this group.
+
+At traffic warmup the game finds connected public curb lanes and tests the measured chassis, axle positions, steering radius, slope, junction arcs, median, curb, rail and overhead clearance. Loops are at least 500 m with at least two sidewalk stops spaced at least 150 m apart. Service vehicles follow the approved turns, observe signals, approach stops under braking and wait 4–6 seconds. They share the normal NPC cap, with at most two local buses. Enable NPC traffic for service. There are no random detours onto unsuitable streets.
+
+With tests enabled, run `ctest --test-dir build/release -R "relay-(glb|transit|loose)" -V`. On Windows use `ctest --test-dir build/win -C Release -R "relay-(glb|transit|loose)" -V`. The `relay-transit-routes` test prints route counts per bus and fails for a model with no safe route. The game logs its dimensions and keeps that model out of service. Check units, width, length, height and axle positions if this occurs.
 
 ## One ZIP per vehicle
 
@@ -20,7 +44,7 @@ From the checkout root, run the following command after editing your cars.
 python3 -B tools/zip_vehicles.py car-assets/assets/vehicles
 ```
 
-On Windows use `py -3 tools\zip_vehicles.py car-assets\assets\vehicles`. The script is standalone and uses only the Python standard library. The normal game build still requires its usual dependencies.
+On Windows use `py -3 tools\zip_vehicles.py car-assets\assets\vehicles`. Packing loose files uses only the Python standard library. Archive verification and conversion use the other game tools. The normal game build still requires its usual dependencies.
 
 - The script scans subdirectories for loose GLBs and writes individual ZIPs under `vehicle-zips/` in the input directory. It preserves relative folders and includes the matching JSON sidecar if present. It leaves the original files untouched.
 - Each GLB is independent. A fingerprint in that model's ZIP comment covers its path, GLB and sidecar. Unchanged archives are verified and left untouched. There is no shared fleet archive or shared index.
@@ -32,7 +56,7 @@ On Windows use `py -3 tools\zip_vehicles.py car-assets\assets\vehicles`. The scr
 
 Run `./build.sh` or `build.bat`. During configuration, the importer reads each normal or multipart ZIP and extracts its models and matching JSON files into isolated temporary folders under the build tree. It finishes all extractions and CRC checks before starting the first conversion. An unreadable archive or missing part stops the batch. Extracted inputs are removed afterward. Conversion caching remains active.
 
-The build uses a loose GLB when its relative path matches an archived member. Other archive-only cars are included. Keep vehicle IDs unique across different paths. The old v0.1.53 `_github` directory remains a fallback for checkouts that contain only that legacy mirror. If migrating an old collection, restore all desired GLBs before replacing that mirror with per-car ZIPs.
+The build uses a loose GLB when its relative path matches an archived member. Other archive-only cars are included. Keep vehicle IDs unique within each role. The old v0.1.53 `_github` directory remains a fallback for checkouts that contain only that legacy mirror. If migrating an old collection, restore all desired GLBs before replacing that mirror with per-car ZIPs.
 
 The standalone tool makes no Git changes. To also stage per-car archives in the game submodule, run `python3 -B tools/cluster_vehicles.py --stage` from the checkout root. This compatibility command now uses the same one-model packer. It stages the generated files, adds ignore rules and removes previously tracked raw GLBs from the index while keeping the local files. It does not commit or push. Review old grouped ZIPs and remove obsolete ones from the repository separately. Use `--preview` for a temporary packaging test or `--audit --base origin/main` for the local Git history check.
 
@@ -91,7 +115,7 @@ GitHub's [file limit](https://docs.github.com/en/repositories/working-with-files
 
 ## ZIP archives
 
-Leave the original ZIPs in the vehicle folder. A ZIP can contain multiple cars in nested folders. To override settings for a model inside an archive, include the matching JSON beside it in that archive. For example, `City.zip!/Cars/Urban.glb` uses `City.zip!/Cars/Urban.json`. The build lists archive members using `!/`. Keep a single copy of each vehicle ID across all ZIPs and loose files.
+Leave the original ZIPs in the vehicle folder. A ZIP can contain multiple cars in nested folders. To override settings for a model inside an archive, include the matching JSON beside it in that archive. For example, `City.zip!/Cars/Urban.glb` uses `City.zip!/Cars/Urban.json`. The build lists archive members using `!/`. Keep one source per ID within a role, plus its generated ZIP if needed.
 
 Use unencrypted Stored or Deflate ZIPs with standard forward-slash paths. The importer accepts archived GLBs up to 1 GiB and JSON files up to 8 MiB each. Runtime size limits still apply. It ignores Blender projects, macOS resource forks and other unrelated files. It does not open ZIPs within ZIPs. Every source ZIP needs at least one GLB. Absolute paths, parent traversal, symbolic links, duplicate member paths and damaged data stop the build.
 
@@ -101,7 +125,7 @@ Each configuration extracts the archived inputs before conversion. Unchanged mod
 
 See [GLB-MODEL-FIXES.md](GLB-MODEL-FIXES.md) in the repository root for the latest list of vehicle issues. The normal CMake build refreshes the marked section after vehicle import, even when a model fails. The most recent configuration wins. A successful import clears the list. Keep manual notes outside the generated section. If a standalone import was run with the default output path, refresh the list with `python3 -B tools/vehicle_checklist.py build/glb-cars/vehicle-report.json`.
 
-For a normal Linux release build, check `build/release/glb-cars/vehicle-report.txt` or `build/release/glb-cars/vehicle-report.json`. Every CMake configuration writes under its own `glb-cars` directory. The console prints the path. Running `python3 -B tools/prebuild_cars.py` directly uses `build/glb-cars` unless you pass `--output`.
+For a normal Linux release build, check `build/release/glb-cars/vehicle-report.txt` or `build/release/glb-cars/vehicle-report.json`. Every CMake configuration writes under its own `glb-cars` directory. The console prints the path. Running `build/.venv/bin/python -B tools/prebuild_cars.py` directly uses `build/glb-cars` unless you pass `--output`.
 
 The importer checks readable archives and loose GLBs, records the source path and failing stage, and suggests a fix. An unreadable archive is reported as a unit. Independent models continue through conversion. The report lists each successful model, its cooked size and the triangle count at each generated detail level. The JSON also includes automatically fitted wheel numbers. Each run replaces the previous report.
 
@@ -115,9 +139,9 @@ CMake calls `tools/prebuild_cars.py` before compiling the game, vehicle library 
 
 The pre-build validates the batch and writes a header, manifest and vehicle GLBs under `<build>/glb-cars/`. The manifest records source and output fingerprints and, for new conversions, dimensions, triangle counts, lights and image counts. Only changed inputs or damaged outputs need a new conversion. The loose build and release pack read the same manifest. A failed conversion stops configuration before publishing any car from that batch.
 
-Imported car identities come from the node's `extras.vehicle.id` or the file stem. IDs are normalized to lowercase ASCII slugs and prefixed with `glb-`. Names come from the vehicle node or file stem. Keep IDs unique and stable when changing artwork. The append-only `car-assets/glb-slots.json` keeps existing player IDs stable across reordering and renames that retain the same ID. Keep it with the source files, including across clean builds. Removing an input retires its slot from selection. Restore the same ID to reuse the slot. Back up saves before retiring a vehicle you own. Run one configure at a time when adding models to this shared registry.
+Imported car identities come from the node's `extras.vehicle.id` or the file stem. Player IDs are normalized to lowercase ASCII slugs and prefixed with `glb-`. Names come from the vehicle node or file stem. Keep IDs unique and stable when changing artwork. The append-only `car-assets/glb-slots.json` keeps existing player IDs stable across reordering and renames that retain the same ID. Keep it with the source files, including across clean builds. Removing an input retires its slot from selection. Restore the same ID to reuse the slot. Back up saves before retiring a vehicle you own. Run one configure at a time when adding models to this shared registry.
 
-To check the batch without compiling, run `python3 -B tools/prebuild_cars.py`. The default output is `build/glb-cars/`. CMake uses its own build directory. Use `python3 -B tests/test_glb_prebuild.py` for fixture tests. With tests enabled, the CTest cases are `relay-glb-prebuild` and `relay-glb-cars`. The latter loads each model through JSD and exercises fitted lights, wheels, registration and shadow casters.
+On Windows substitute build/.venv/Scripts/python.exe for build/.venv/bin/python. To check the batch without compiling, run `build/.venv/bin/python -B tools/prebuild_cars.py`. The default output is `build/glb-cars/`. CMake uses its own build directory. Use `build/.venv/bin/python -B tests/test_glb_prebuild.py` for fixture tests. With tests enabled, the CTest cases are `relay-glb-prebuild` and `relay-glb-cars`. The latter loads each model through JSD and exercises fitted lights, wheels, registration and shadow casters.
 
 ## Source requirements
 
@@ -141,7 +165,19 @@ If there is too little exposed tread for a reliable fit, export separate wheels 
 
 The near level keeps all source triangles. Medium and far models cluster vertices with UV-aware grouping. The compiler extracts hub-local wheels for steering and suspension. It retains the punctual lights and their metadata and maps recognized head, tail, reverse and signal nodes to the game's circuits. For reliable mapping, use `extras.vehicleLight.role` with `headlight`, `taillight`, `reverse` or `indicator`, plus `end` with `front` or `rear`. Optional `onIntensityCd` sets the reference output. The runtime fits emitting patches to the body, normalizes brightness to the game's exposure and uses its own beam profiles. It estimates missing light positions, including reverse lamps on the Notchback.
 
-Geometry provides dimensions, axles, tread and ride height. Imported cars reuse Quarry RS drivetrain, audio, tuning and price defaults with scaled aerodynamics. A visual GLB cannot establish real engine performance. Single-atlas vehicles keep their baked colors and share a body mesh. They do not gain individually authored doors, interior instruments or separate paint masks through conversion.
+Geometry provides dimensions, axles, tread and ride height. Single-atlas vehicles keep their baked colors and share a body mesh. They do not gain individually authored doors, interior instruments or separate paint masks through conversion.
+
+## Vehicle performance and benchmark selection
+
+Apex Relay reads optional factory ratings for new GLB imports from the vehicle node's `extras.vehicle` or the matching JSON sidecar. Sidecar fields override embedded ones. Supply numbers in kilograms, kilowatts and newton metres. For example, a sidecar can contain
+
+```json
+{"massKg": 1270, "powerKw": 193.5, "torqueNm": 321}
+```
+
+Omit unknown fields. If only power or torque is specified, the other scales with the base engine curve. The numbered fleet has game profiles selected by export ID or model name. Other cars use a stock profile based on body dimensions. Geometry alone cannot establish real power or torque. Prices are unchanged. Rebuild to refresh the catalog. The garage uses the same tuned ratings as the simulation. Metric PS and imperial HPS represent metric and mechanical horsepower respectively.
+
+The benchmark reads `last-car.txt` in the user profile. This records the playable asset ID on garage selection or entering a drive, keeping career and free play setups independent. The benchmark uses the selected model with its stock setup. Use `--list-cars` to see the choices or `--car MODEL` to override the saved selection for one run.
 
 ## Complex vehicles in Apex Relay 0.1.59
 

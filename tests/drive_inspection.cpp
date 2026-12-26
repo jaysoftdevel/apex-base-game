@@ -13,6 +13,15 @@ void keysAndClock() {
     require(benchmarkKey(54,0)==Action::Less && benchmarkKey(55,0)==Action::More);
     require(benchmarkKey(0,',')==Action::Less && benchmarkKey(0,'.')==Action::More);
     require(!benchmarkKey(69,0));
+    LayerToast toast;
+    using namespace std::chrono_literals;
+    const auto start=LayerToast::Clock::time_point{}+10s;
+    require(!toast.present(start));
+    toast.show(start);
+    require(toast.present(start+2999ms) && !toast.needsClear(start+2999ms));
+    toast.show(start+2999ms);
+    require(toast.present(start+3s) && toast.needsClear(start+5999ms));
+    require(!toast.present(start+5999ms) && !toast.needsClear(start+6s));
     Inspection s;
     double t=0.;
     const auto press=[&](Action a){t=s.press(a,t,0.).value_or(t);};

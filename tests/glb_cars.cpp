@@ -78,16 +78,28 @@ int main(int argc,char** argv) try {
     };
     for (unsigned i=unsigned(CarClass::GritlineCompact);i<carModelCount;++i)
         requireAsset(availableModel(CarClass(i)));
-    for (const auto model:playableCars) {
+    std::vector<CarClass> fleet(playableCars.begin(),playableCars.end());
+    for (unsigned i=firstNpc;i<carModelCount;++i) {
+        if (playableCar(CarClass(i)) || !installedTraffic(CarClass(i)))
+            throw std::runtime_error("NPC vehicle leaked into player slots");
+        fleet.push_back(CarClass(i));
+    }
+    for (const auto model:fleet) {
         const auto stem=requireAsset(model);
         if (!stems.insert(stem).second) throw std::runtime_error("Duplicate car "+stem);
         const auto& spec=carSpec(model);
         if (!activeGlbCar(model)) continue;
+        const auto& row=vehicleEntry(model);
+        if (!(spec.mass>0.f && spec.torque>0.f && spec.powerKw>0.f) ||
+            (row.massKg>0.f && row.massKg!=spec.mass) ||
+            (row.torqueNm>0.f && row.torqueNm!=spec.torque) ||
+            (row.powerKw>0.f && row.powerKw!=spec.powerKw))
+            throw std::runtime_error("Incorrect vehicle ratings for "+stem);
         std::cout<<"Loading "<<stem<<'\n';
         auto asset=jsd::loadGltf(root/"vehicles"/(stem+".glb"),{},jsd::MeshStorage::Indexed,jsd::GltfBudget::LargeIndexedGlb);
         scene_detail::finishRegistration(asset,30);
         const VehicleFitment fit(model,asset);
-        if (!fit.body().valid || !importedCarPrice(model)) throw std::runtime_error("Missing body or price");
+        if (!fit.body().valid || (!npcGlb(model) && !importedCarPrice(model))) throw std::runtime_error("Missing body or price");
         const auto lamps=readVehicleLamps(asset,spec.massCenter());
         const auto brakes=readBrakeLenses(asset,spec.massCenter());
         for (unsigned i=0;i<4;++i)
@@ -109,7 +121,7 @@ int main(int argc,char** argv) try {
             for (const auto index:node.meshes) checkBatches(shadow.meshes.at(index));
         ++tested;
     }
-    if (tested!=glb::active) throw std::runtime_error("Catalog mismatch");
+    if (tested!=glb::active+glb::npc.size()) throw std::runtime_error("Catalog mismatch");
     std::cout<<tested<<" GLB vehicles passed\n";
     return 0;
 } catch (const std::exception& e) {

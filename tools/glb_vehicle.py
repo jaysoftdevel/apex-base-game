@@ -122,7 +122,7 @@ class Scene:
         arr = arr.astype(float)
         return np.maximum(-1, arr/np.iinfo(d).max) if a.get('normalized') else arr
 
-    def geometry(self):
+    def geometry(self, npc=False):
         points, normals, texcoords, colors, faces, materials = [], [], [], [], [], []
         base = 0
         meta = self.meta
@@ -170,7 +170,7 @@ class Scene:
         p, normal, uv, color, f, mat = map(np.concatenate, (points, normals, texcoords, colors, faces, materials))
         lo, hi = p.min(0), p.max(0)
         width, height, length = hi-lo
-        require(1 < width < 3.6 and .7 < height < 4 and width < length < 9,
+        require(1 < width < 3.6 and .7 < height < (5.0 if npc else 4) and width < length < (20 if npc else 9),
                 f'Check scale and axes. Measured {width:.2f} x {height:.2f} x {length:.2f} m (width, height, length)')
         origin = (lo+hi)*.5
         origin[1] = lo[1]
@@ -241,7 +241,7 @@ def fit_joined_wheel(p, sx, sz, width, length):
     return center, radius, tread, basis
 
 
-def running_gear(p, f, meta):
+def running_gear(p, f, meta, *, public_transport=False):
     # Weld the analysis graph only. Original UV, normal and material seams remain split.
     _, welded = np.unique(np.rint(p*100000).astype(np.int32), axis=0, return_inverse=True)
     welded = welded.ravel()
@@ -256,8 +256,20 @@ def running_gear(p, f, meta):
     mid, size = (low+high)*.5, high-low
     width, _, length = np.ptp(p, axis=0)
     x, y, z = size.T
-    round_tire = ((low[:, 1] < .11) & (x > .055) & (x < .65) & (y > .30) & (y < 1.45)
+    round_tire = ((low[:, 1] < .11) & (x > .055) & (x < (.82 if public_transport else .65))
+                  & (y > .30) & (y < 1.45)
                   & (z > .72*y) & (z < 1.32*y))
+    if public_transport:
+        # Count paired tyre-sized ground contacts before assigning hubs. A
+        # tandem axle could otherwise select different wheels on each side.
+        tyres = round_tire & (np.abs(mid[:, 0]) > .18*width)
+        tyres &= y > .75*y[tyres].max(initial=0.)
+        contacts = mid[tyres]
+        contacts = contacts[np.argsort(contacts[:, 2])]
+        breaks = np.flatnonzero(np.diff(contacts[:, 2]) > .10) + 1
+        axles = sum((group[:, 0] < 0).any() and (group[:, 0] > 0).any()
+                    for group in np.split(contacts, breaks))
+        require(axles <= 2, 'Unsupported extra axle on public transport vehicle')
     corner = np.full(len(f), -1, np.int8)
     hubs, bases, fitted = [], [], []
     centroids = None
@@ -278,7 +290,16 @@ def running_gear(p, f, meta):
             center = np.array([cx, cy, cz])
         elif len(candidates):
             k = candidates[np.argmax(y[candidates])]
-            center, radius, tread = mid[k], y[k]/2, x[k]
+            center, radius, tread = mid[k].copy(), y[k]/2, x[k]
+            if public_transport and sz < 0:
+                # Twin rear tyres share an axle, so animate their complete
+                # envelope about a common hub without dropping either mesh.
+                twins = candidates[(np.abs(mid[candidates, 2]-center[2]) < .02)
+                                   & (np.abs(mid[candidates, 1]-center[1]) < .02)
+                                   & (np.abs(y[candidates]-y[k]) < .035)
+                                   & (np.abs(z[candidates]-z[k]) < .035)]
+                left, right = low[twins, 0].min(), high[twins, 0].max()
+                center[0], tread = (left+right)*.5, right-left
         else:
             try:
                 center, radius, tread, basis = fit_joined_wheel(p, sx, sz, width, length)
@@ -289,7 +310,8 @@ def running_gear(p, f, meta):
                 continue
             fitted.append(i)
         bases.append(basis)
-        require(.14 < radius < .75 and .05 < tread < .65 and center[0]*sx > .15*width and center[2]*sz > 0
+        max_tread = .82 if public_transport and sz < 0 else .65
+        require(.14 < radius < .75 and .05 < tread < max_tread and center[0]*sx > .15*width and center[2]*sz > 0
                 and abs(center[1]-radius)<.12, f'Invalid wheel fit for wheel {i}, radius {radius:.4f} m, tread {tread:.4f} m')
         # Include all disconnected rim/tyre parts inside each wheel envelope.
         bounds = np.array([tread*.5+.022, radius+.022, radius+.022])
@@ -325,6 +347,11 @@ def running_gear(p, f, meta):
     hubs = np.array(hubs)
     for left, right in hubs.reshape(2, 2, 5):
         require(abs(left[2]-right[2]) < .10 and abs(left[3]-right[3]) < .045, 'Asymmetric wheel pair')
+    if public_transport:
+        # An undersized manual envelope can leave a disconnected inner
+        # rear tyre motionless even when both outside wheels were extracted.
+        require(not tyres[label[f[corner == -1, 0]]].any(),
+                'Stationary bus tyre detected. Check the combined tread width of twin rear wheels.')
     return corner, hubs, bases, fitted
 
 
@@ -496,10 +523,27 @@ class Writer:
             out.write(self.data)
 
 
-def cook(path, target):
+def vehicle_ratings(meta):
+    # glTF geometry has no standard engine rating. Optional SI vehicle extras
+    # (or matching sidecar keys) override the game's stock calibration.
+    ratings = []
+    for key, maximum in [('massKg', 100000), ('powerKw', 50000), ('torqueNm', 100000)]:
+        if key not in meta:
+            ratings.append(0.)
+            continue
+        value = meta[key]
+        require(type(value) in (float, int) and 0.01 <= value <= maximum,
+                f'Invalid vehicle {key}. Supply a number from 0.01 to {maximum} or omit it.')
+        ratings.append(float(value))
+    return ratings
+
+
+def cook(path, target, *, npc=False, public_transport=False):
     scene = Scene(path)
-    p, normal, uv, color, f, material = scene.geometry()
-    corner, hubs, bases, fitted = running_gear(p, f, scene.meta)
+    ratings = vehicle_ratings(scene.meta)
+    npc = npc or public_transport
+    p, normal, uv, color, f, material = scene.geometry(npc)
+    corner, hubs, bases, fitted = running_gear(p, f, scene.meta, public_transport=public_transport)
     if fitted:
         print('  Fitted joined wheels ' + ', '.join(map(str, fitted)) + ' from tyre geometry', flush=True)
     lights, photometry = optics(scene, p, f, corner)
@@ -510,6 +554,8 @@ def cook(path, target):
     spec = [length, width, height, ride, axle[0, 2]-axle[1, 2], length/2-axle[0, 2],
             *track, *axle[:, 3], *axle[:, 4]]
     require(spec[4] > length*.35 and spec[5] > 0 and (track > width*.4).all(), 'Inconsistent axle dimensions')
+    if public_transport:
+        require(spec[4]+spec[5] < length, 'Rear bus axle is outside the body')
     out = Writer(scene)
     out.g['asset']['extras'] = {'vehicle': scene.meta}
     offset = np.array([0., ride, 0.])
@@ -569,8 +615,21 @@ def cook(path, target):
         totals.append(total)
     require(sum(draws.values()) <= 1024, f'Too many material batches ({sum(draws.values())}, maximum 1024).')
     require(totals[0] == len(f), 'Lost triangles during near detail conversion')
+    category = 0
+    if public_transport:
+        category = 2
+    elif npc:
+        kind = str(scene.meta.get('trafficClass', 'auto')).strip().lower().replace('_', '-')
+        require(kind in ('auto', 'car', 'large', 'extra-large'), 'trafficClass must be auto, car, large or extra-large')
+        label = (path.stem + ' ' + str(scene.meta['name'])).lower().replace('_', ' ').replace('-', ' ')
+        if length >= 8.5 or kind == 'extra-large' or (kind == 'auto' and any(
+                word in label for word in ('extra large', 'portliner', 'container truck', 'semi truck', 'xl truck'))):
+            category = 2
+        elif length >= 6 or kind == 'large' or (kind == 'auto' and
+                ('lorry' in label or ('truck' in label and 'pickup' not in label))):
+            category = 1
     out.save(target)
     return dict(id=str(scene.meta['id']), name=str(scene.meta['name']), spec=np.round(spec, 7).tolist(),
-                triangles=totals, photometry=photometry, lights=len(scene.lights), images=len(out.g.get('images', [])),
+                trafficSize=category, ratings=ratings, triangles=totals, photometry=photometry, lights=len(scene.lights), images=len(out.g.get('images', [])),
                 fittedWheels=fitted, steeringRemovedDegrees=[
                     round(float(np.degrees(np.arctan2(b[2, 0], b[0, 0]))), 2) if b is not None else 0. for b in bases])

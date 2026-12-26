@@ -95,7 +95,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
 #ifndef NDEBUG
           screen_==Screen::DebugWeather ||
 #endif
-          ((screen_==Screen::Settings || screen_==Screen::Graphics || screen_==Screen::Audio || screen_==Screen::Controls) && subReturn_==Screen::Pause));
+          ((screen_==Screen::Settings || screen_==Screen::Credits || screen_==Screen::Graphics || screen_==Screen::Audio || screen_==Screen::Controls) && subReturn_==Screen::Pause));
     const bool paintWorkshop=screen_==Screen::PaintShop;
     const bool inventory=screen_==Screen::Career;
     const bool repair=screen_==Screen::Repair;
@@ -280,7 +280,7 @@ void Game::updateMusic(const Input& input) {
     }
     const auto frontEnd=screen_==Screen::Title || screen_==Screen::MusicCredits || screen_==Screen::CareerRoster ||
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
-        (!race_ && (screen_==Screen::Settings || screen_==Screen::Graphics ||
+        (!race_ && (screen_==Screen::Settings || screen_==Screen::Credits || screen_==Screen::Graphics ||
                     screen_==Screen::Audio || screen_==Screen::Controls));
     const auto program=
         (screen_==Screen::Race || workshopRadio()) && menu_.radioOn && menu_.radioAvailable && radioAvailable?

@@ -95,6 +95,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         if (loading) loading->update(phase,.94f+.055f*amount);
     };
     drive::Inspection inspector;
+    drive::LayerToast layerToast;
     std::vector<drive::Action> actions;
     std::optional<Controls> controls;
     bool requestShot=false;
@@ -354,7 +355,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         const DriveReadout readout{presetName(preset),here.sector,here.metres/route.ends.back(),
                                    timedWall*.001,trace.lastUsage(),hover,
                                    hover?route.at(*hover*route.ends.back()).sector:std::string_view{},
-                                   inspector.name(),unsigned(inspector.stage),inspector.paused,elapsed};
+                                   inspector.name(),unsigned(inspector.stage),inspector.paused,elapsed,layerToast.present(Clock::now())};
         ui_.driving(actor,layout_,scene_.vehicleArt(model).fitment(),CameraView::Chase,false,false,1u,
             careerCarRating(model,{},car.bodyStyle),{},&nav,scene_.cityArt().mapBuildings,nullptr,dt,nullptr,1.f,(live || controls)?&readout:nullptr);
         if (live || controls) {
@@ -485,7 +486,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             const auto was=inspector.stage;
             const double lastTime=elapsed;
             if (inspector.paused && seekRequest) reposition(current,elapsed,true);
+            bool layerKey=false;
             for (auto action:actions) {
+                if (action==drive::Action::Less || action==drive::Action::More) layerKey=true;
                 if (auto t=inspector.press(action,elapsed,history.origin())) {
                     if (*t<elapsed || (*t>elapsed && !pilot->done())) reposition(current,*t,false);
                 }
@@ -499,11 +502,12 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
                 renderer_.inspect(inspector.stage,settings);
                 current.inspected=true;
             }
+            if (layerKey) layerToast.show(Clock::now());
             if (!inspector.paused) break;
             // Keep the presented buffer still when idle. F12 explicitly
             // redraws the current layer into the back buffer before readback.
             if (shots.saved()) { savedShot(); dirty=true; }
-            if (dirty || requestShot) {
+            if (dirty || requestShot || layerToast.needsClear(Clock::now())) {
                 // Advance camera damping only with user-requested forward time.
                 dt=float(std::clamp(elapsed-lastTime,0.,.1));
                 draw();

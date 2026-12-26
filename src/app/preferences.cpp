@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <iostream>
 #include <jsd/filesystem.hpp>
 #include <jsd/project.hpp>
 #include <limits>
@@ -51,6 +52,30 @@ GraphicsOptions stockMax92() {
     s.bloomStrength=.145f;
     return options;
 }
+}
+
+// Career and sandbox use separate garages. Remember the most recent committed
+// selection by asset ID, without altering either mode's saved setup.
+void rememberCar(const std::filesystem::path& directory,CarClass car) {
+    if (directory.empty() || !playableCar(car)) return;
+    try {
+        jsd::project::atomicWrite(directory/"last-car.txt",std::string(vehicleAssetStem(car))+"\n");
+    } catch (const std::exception& error) {
+        std::cerr<<"Apex Relay could not remember the selected vehicle: "<<error.what()<<'\n';
+    }
+}
+
+CarClass benchmarkCar(const std::filesystem::path& directory,std::optional<CarClass> savedModel,
+                      CarClass fallback) {
+    if (!directory.empty()) {
+        std::ifstream saved(directory/"last-car.txt");
+        std::string id;
+        if (saved>>std::setw(96)>>id)
+            for (auto model:playableCars)
+                if (vehicleAssetStem(model)==id) return model;
+    }
+    // Migrate existing profiles. An absent/invalid save retains the old default.
+    return savedModel && playableCar(*savedModel)?*savedModel:fallback;
 }
 
 Preferences loadPreferences(const std::filesystem::path& path) {
@@ -224,16 +249,25 @@ Preferences loadPreferences(const std::filesystem::path& path) {
     for (const auto current:graphicsPresets) {
         if (storedPreset!=unsigned(current)) continue;
         const auto updated=graphics(current);
+        // Only migrate exact stock settings. Treat any user adjustment to
+        // lighting or other options as custom, including small bloom edits.
+        auto stock61=updated;
+        if (current==GraphicsPreset::Max || current==GraphicsPreset::High) {
+            const bool maximum=current==GraphicsPreset::Max;
+            stock61.renderer.bloomThreshold=maximum?1.48f:1.81f;
+            stock61.renderer.bloomStrength=maximum?.132f:.105f;
+            if (m.graphics==stock61) m.graphics=updated;
+        }
         if (current==GraphicsPreset::Max) {
             // 0.1.2 and earlier stock profiles requested the picking pass.
             // Match the entire stored preset so custom preferences survive.
-            auto previous=updated;
+            auto previous=stock61;
             previous.renderer.visibilityBuffer=true;
             if (m.graphics==previous) m.graphics=updated;
             previous.renderer.viewDistance*=.5f;
             if (m.graphics==previous) m.graphics=updated;
         }
-        const auto lastStock=current==GraphicsPreset::Max?stockMax92():updated;
+        const auto lastStock=current==GraphicsPreset::Max?stockMax92():stock61;
         if (m.graphics==lastStock) m.graphics=updated;
         if (current==GraphicsPreset::Minimal) {
             auto original=updated;
@@ -327,6 +361,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         result.workshop[i].includeInstalled(CarClass(i),result.tuning[i]);
     }
     for (auto& car:result.body) car.retainPaint();
+    if (currentRoster && playableCar(CarClass(model))) result.savedModel=m.model;
     m.tune=result.tuning[unsigned(m.model)];
     return result;
 }

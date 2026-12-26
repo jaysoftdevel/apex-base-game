@@ -98,7 +98,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const V3 sparkTracking=travelView && !cut_ && dt>0.f && inspect<.035f?planarVelocity:V3{};
     const auto& graphics=renderer_.settings().effective;
     // DX11 has a protected radial resolve but no velocity buffer. Respect
-    // the requested switch on that path and use only one ordinary blur path.
+    // the requested switch on that path. The radial pass masks the subject.
     const bool radialOnly=renderer_.capabilities().nativeDirect3D11 && graphics.motionBlur==gfx::Quality::Off;
     const auto& optics=radialOnly?renderer_.settings().requested:graphics;
     const float blurStrength=optics.motionBlur!=gfx::Quality::Off?optics.motionBlurStrength:0.f;
@@ -270,9 +270,11 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             speedEffects.radialBlur=boostShutter(blurStrength,boost,zoom,onset);
             speedEffects.vignette=boost*(.07f+.055f*zoom);
         }
-        if (radialOnly)
-            speedEffects.radialBlur+=.79f*travelBlur*(2.f-travelBlur)*(1.f-speedEffects.radialBlur);
-        else speedEffects.travel=travelBlur;
+        // Combine edge-weighted exposure with velocity blur without
+        // exceeding the shutter limit when nitrous is already active.
+        const float perimeter=(radialOnly?.97f:.42f)*travelBlur*(2.f-travelBlur);
+        speedEffects.radialBlur+=perimeter*(1.f-speedEffects.radialBlur);
+        if (!radialOnly) speedEffects.travel=std::min(1.f,1.22f*travelBlur);
         if (cockpit) speedEffects.subject={.50f,.045f,.64f,.34f};
         else if (hoodOnly) speedEffects.subject={.50f,.021f,.43f,.27f};
         else if (!bumperOnly) speedEffects.subject=vehicleScreenBounds(viewBounds,body,spec,camera.nearPlane);

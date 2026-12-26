@@ -60,11 +60,12 @@ int runApexRelay(int argc,char** argv) {
         const auto mode=argc>1?std::string_view(argv[1]):std::string_view{};
         const bool drive=mode=="--drive-benchmark";
         DriveConfig driveConfig;
+        bool haveCar=false;
         bool driveWindow=false,driveOffscreen=false;
         std::string_view driveSize;
         std::optional<GraphicsPreset> drivePreset;
         if (drive) {
-            bool haveCar=false,haveTime=false,haveWeather=false;
+            bool haveTime=false,haveWeather=false;
             bool valid=argc>=5 && *argv[2] && std::string_view(argv[3])=="--preset";
             if (valid) {
                 std::string value=argv[4];
@@ -273,9 +274,16 @@ int runApexRelay(int argc,char** argv) {
         const auto install=rf::executableDirectory();
         const auto data=verifySession || verifyCityUpdate?scratch.directory:diagnostic?std::filesystem::path{}:userData();
         auto prefs=loadPreferences(data);
-        // Keep benchmark graphics, progress and tuning isolated from the
-        // player's profile. Only the requested file format carries across.
-        if (drive) prefs.menu.screenshotFormat=loadPreferences(userData()).menu.screenshotFormat;
+        // Keep the benchmark read-only and use the standard benchmark tune.
+        if (drive) {
+            const auto directory=userData();
+            const auto profilePrefs=loadPreferences(directory);
+            prefs.menu.screenshotFormat=profilePrefs.menu.screenshotFormat;
+            prefs.menu.units=profilePrefs.menu.units;
+            if (!haveCar)
+                driveConfig.scenario.model=benchmarkCar(directory,profilePrefs.savedModel,driveConfig.scenario.model);
+            prefs.menu.model=driveConfig.scenario.model;
+        }
         const std::vector<std::filesystem::path> packages{
             install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
         const auto assetRoot=install/"assets";
@@ -375,6 +383,7 @@ int runApexRelay(int argc,char** argv) {
         }
         if (loadingScreen) loadingScreen->update("Loading interface",.74f);
         Interface ui(renderer,install/"assets");
+        ui.setUnits(prefs.menu.units);
         std::optional<PerformanceTrace> trace;
         if (tracePerformance) trace.emplace(platform,jsd::utf8_path(argv[2]));
         Game game(platform,renderer,audio,ui,data,std::move(prefs));

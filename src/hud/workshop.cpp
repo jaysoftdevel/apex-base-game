@@ -36,12 +36,13 @@ struct Metric {
     int decimals{};
     bool lowerBetter{};
 };
-std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const Setup& selected,const Setup& installed) {
+std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const Setup& selected,const Setup& installed,UnitSystem system) {
     switch (part) {
     case UpgradePart::Engine:
-        return {{{"PEAK POWER"," PS",tunedPowerKw(spec,selected)/.73549875f,tunedPowerKw(spec,installed)/.73549875f,
-                  spec.powerKw/.73549875f*.66f,spec.powerKw/.73549875f*1.49f},
-                 {"PEAK TORQUE"," NM",selected.torque,installed.torque,spec.torque*.66f,spec.torque*1.49f},
+        return {{{"PEAK POWER",units::powerSuffix(system),units::power(tunedPowerKw(spec,selected),system),
+                  units::power(tunedPowerKw(spec,installed),system),
+                  units::power(spec.powerKw,system)*.66f,units::power(spec.powerKw,system)*1.49f},
+                 {"PEAK TORQUE"," NM",tunedPeakTorque(spec,selected),tunedPeakTorque(spec,installed),spec.torque*.66f,spec.torque*1.49f},
                  {spec.electric?"ENERGY RATE":"FUEL RATE","%",selected.consumption*100.f,installed.consumption*100.f,70.f,150.f,0,true}}};
     case UpgradePart::Transmission:
         if (spec.electric)
@@ -81,8 +82,9 @@ std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const S
                   installed.nitrousCapacity>0.f?100.f*nitrousTorqueBonus:0.f,0.f,35.f}}};
     case UpgradePart::Supercharger:
         return {{{"ADDED BOOST"," BAR",selected.superchargerBoostBar,installed.superchargerBoostBar,0.f,.65f,2},
-                 {"PEAK POWER"," PS",tunedPowerKw(spec,selected)/.73549875f,tunedPowerKw(spec,installed)/.73549875f,
-                  spec.powerKw/.73549875f*.70f,spec.powerKw/.73549875f*1.72f},
+                 {"PEAK POWER",units::powerSuffix(system),units::power(tunedPowerKw(spec,selected),system),
+                  units::power(tunedPowerKw(spec,installed),system),
+                  units::power(spec.powerKw,system)*.70f,units::power(spec.powerKw,system)*1.72f},
                  {"PEAK ADDED TORQUE","%",selected.superchargerBoostBar*superchargerTorquePerBar*100.f,
                   installed.superchargerBoostBar*superchargerTorquePerBar*100.f,0.f,38.f}}};
     case UpgradePart::Count: return {};
@@ -237,7 +239,7 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
     const auto preview=careerCarRating(menu.model,candidate,look);
     if (view.tier!=installed)
         right("AFTER FITTING  CLASS "+std::to_string(preview.raceClass)+"  /  SCORE "+std::to_string(preview.score),1220,104,10,lime,Mono);
-    const auto metrics=upgradeMetrics(spec,part,next,baseline);
+    const auto metrics=upgradeMetrics(spec,part,next,baseline,units_);
     for (unsigned i=0;i<metrics.size();++i) {
         auto m=metrics[i];
         if (units::imperial(units_)) {

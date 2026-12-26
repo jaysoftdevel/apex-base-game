@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Create one size-capped ZIP per GLB. Requires only the Python standard library."""
+"""Pack player, NPC and PT models into independent, size-capped ZIP archives."""
 import argparse
 from bisect import bisect_right
 import io
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -16,6 +17,30 @@ import zipfile
 MAX_BYTES = 80_000_000
 BLOCK = 1024*1024
 MARK = b'Apex-GLB-ZIP-v1 '
+DEFAULT_FOLDER = Path(__file__).resolve().parents[1]/'car-assets'/'assets'/'vehicles'
+ROLE_FOLDERS = {
+    'player': 'player', 'player-cars': 'player', 'player-vehicles': 'player',
+    'npc': 'npc', 'npc-cars': 'npc', 'npc-vehicles': 'npc',
+    'pt': 'pt', 'pt-cars': 'pt', 'pt-vehicles': 'pt',
+    'public-transport': 'pt', 'public-transport-cars': 'pt', 'public-transport-vehicles': 'pt',
+}
+
+
+def folder_role(name):
+    return ROLE_FOLDERS.get(re.sub(r'[-_ ]+', '-', name.casefold()))
+
+
+def vehicle_role(folders, filename, bundle=''):
+    """Classify loose and archived models identically, without guessing from substrings."""
+    tags = {folder_role(part) for part in folders} - {None}
+    if len(tags) > 1:
+        raise ValueError(f'Conflicting vehicle folders for {filename}: {", ".join(sorted(tags))}')
+    if tags:
+        return tags.pop()
+    if folder_role(bundle):
+        return folder_role(bundle)
+    prefix = re.match(r'^(player|npc|pt)[ _-]+.', Path(filename).stem.casefold())
+    return prefix[1] if prefix else 'player'
 
 
 def volumes(path):
@@ -26,6 +51,8 @@ def volumes(path):
                    if p.name[:-3] == path.name[:-3] and p.name[-3:].isascii()
                    and p.name[-3:].isdigit() and p.is_file())
     for i, part in enumerate(files, 1):
+        if part.is_symlink():
+            raise ValueError(f'Unsafe symbolic link in split ZIP: {part}')
         if part.name != path.name[:-3] + f'{i:03d}':
             raise ValueError(f'Incomplete split ZIP {path}: expected part {i:03d}')
     if not files:
@@ -103,12 +130,12 @@ def scan(folder, output):
         if p.is_symlink() or p.resolve() != p or any(c in rel.as_posix() for c in '\\:*?"<>|'):
             raise ValueError(f'Use regular files with portable names: {p}')
         names = models if p.suffix.lower() == '.glb' else sides
+        if names is models:
+            vehicle_role((folder.name, *rel.parts[:-1]), p.name)
         key = rel.with_suffix('').as_posix().casefold()
         if key in names:
             raise ValueError(f'Ambiguous filenames: {names[key]} and {p}')
         names[key] = p
-    if not models:
-        raise ValueError(f'No loose GLBs found in {folder}. Existing archives were left alone.')
     return [(models[k], sides.get(k)) for k in sorted(models)]
 
 
@@ -195,12 +222,15 @@ def inspect_existing(target):
 
 def pack_one(folder, output, glb, sidecar, cap):
     files = (glb, sidecar)
-    rel = glb.relative_to(folder)
+    # Keep a group supplied on its own in the member path. Namespace its
+    # archive too for shared exports, preserving old in-place ZIP locations.
+    root = folder.parent if folder_role(folder.name) else folder
+    rel = glb.relative_to(folder if folder in output.parents else root)
     target = output/rel.with_suffix('.zip')
     if target.resolve() != target:
         raise ValueError(f'Unsafe output path: {target}')
     target.parent.mkdir(parents=True, exist_ok=True)
-    tag = signature(files, folder)
+    tag = signature(files, root)
     old, comment = inspect_existing(target)
     if old and comment == tag and all(p.stat().st_size <= cap for p in old):
         if len(old) == 1 or old[0].stat().st_size == cap:
@@ -210,9 +240,9 @@ def pack_one(folder, output, glb, sidecar, cap):
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.packing-') as tmp:
         tmp = Path(tmp)
         archive = tmp/target.name
-        write_zip(files, folder, archive, tag)
+        write_zip(files, root, archive, tag)
         parts = split(archive, cap)
-        if signature(files, folder) != tag:
+        if signature(files, root) != tag:
             raise ValueError(f'Input changed while packing: {glb}')
         if inspect_existing(target) != (old, comment):
             raise ValueError(f'Output changed while packing: {target}')
@@ -236,6 +266,36 @@ def pack_one(folder, output, glb, sidecar, cap):
         return len(published)
 
 
+def verify_archives(folder):
+    """Validate a checkout of ZIPs without extracting, replacing or nesting them."""
+    # These are part of the build tools. Packing loose GLBs remains standalone.
+    from vehicle_inputs import archive, vehicle_inputs
+    from check_assets import source_document
+
+    totals = dict(player=0, npc=0, pt=0)
+    entries = vehicle_inputs(folder, include_copies=True)
+    for item in entries:
+        if not item.member:
+            raise ValueError(f'Move loose GLB {item.path} outside the ZIP output folder.')
+        source_document(item)
+        # Header preflight can finish before the ZIP reader checks the CRC.
+        with archive(item.path) as z:
+            with z.open(item.member) as stream:
+                while stream.read(BLOCK):
+                    pass
+            if item.sidecar:
+                try:
+                    side = json.loads(z.read(item.sidecar))
+                except ValueError as exc:
+                    raise ValueError(f'Invalid JSON in {item.path}!/{item.sidecar}') from exc
+                if not isinstance(side, dict):
+                    raise ValueError(f'Expected a JSON object in {item.path}!/{item.sidecar}')
+        totals[item.role] += 1
+    print(f'Verified {len(entries)} archived GLBs ({totals["player"]} player, {totals["npc"]} NPC, '
+          f'{totals["pt"]} PT). No archives changed.')
+    return 0
+
+
 def make_zips(folder, output=None, cap=MAX_BYTES):
     folder = Path(folder).resolve(strict=True)
     output = Path(output) if output is not None else folder/'vehicle-zips'
@@ -247,23 +307,61 @@ def make_zips(folder, output=None, cap=MAX_BYTES):
     if not 0 < cap <= MAX_BYTES:
         raise ValueError('The size cap must be between 1 and 80,000,000 bytes.')
     models = scan(folder, output)
-    count = sum(pack_one(folder, output, glb, sidecar, cap) for glb, sidecar in models)
-    print(f'{len(models)} GLBs, {count} archive files in {output}')
+    if not models:
+        return verify_archives(folder)
+    totals = dict(player=0, npc=0, pt=0)
+    count = 0
+    for glb, sidecar in models:
+        role = vehicle_role((folder.name, *glb.relative_to(folder).parts[:-1]), glb.name)
+        totals[role] += 1
+        count += pack_one(folder, output, glb, sidecar, cap)
+    print(f'{len(models)} GLBs ({totals["player"]} player, {totals["npc"]} NPC, {totals["pt"]} PT), '
+          f'{count} archive files in {output}')
     return count
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('folder', type=Path, help='Root folder to search recursively for GLBs')
+    parser.add_argument('folder', nargs='?', default=DEFAULT_FOLDER, type=Path,
+                        help='Search recursively (default car-assets/assets/vehicles). '
+                             'Place models under player/, NPC/ or PT/. Flat cars default to player. '
+                             'With only ZIPs present, verify their contents without modifying them.')
     parser.add_argument('-o','--output', type=Path, help='Dedicated output folder (default FOLDER/vehicle-zips)')
     parser.add_argument('--max-mb', type=int, default=80, choices=range(1,81), metavar='1..80',
                         help='Maximum decimal MB per file (default 80)')
+    parser.add_argument('--cook', metavar='BUILD_DIR', type=Path,
+                        help='Also validate and convert all sources into BUILD_DIR/glb-cars using the game importer.')
     args = parser.parse_args()
+    if args.cook is not None:
+        root = DEFAULT_FOLDER.parents[2]
+        source = args.folder.resolve(strict=True)
+        cooked = (args.cook/'glb-cars').resolve()
+        if source == cooked or source in cooked.parents or cooked in source.parents:
+            parser.error('Choose a build directory outside the vehicle source tree.')
+        if (root/'python-wheels').is_dir() and (root/'tools/offline_python.py').is_file():
+            from offline_python import run_in_environment
+            run_in_environment()
     make_zips(args.folder, args.output, args.max_mb*1_000_000)
+    if args.cook is not None:
+        from prebuild_cars import build
+        # A standalone conversion trial must never reserve slots in a
+        # different fleet's game save registry.
+        installed = source == DEFAULT_FOLDER.resolve()
+        registry = (root/'car-assets' if installed else cooked)/'glb-slots.json'
+        try:
+            build(source, cooked, registry)
+        finally:
+            report = cooked/'vehicle-report.json'
+            if installed and report.is_file():
+                from vehicle_checklist import refresh
+                try:
+                    refresh(json.loads(report.read_text(encoding='utf-8')), root)
+                except (OSError, ValueError, KeyError) as exc:
+                    print(f'Could not update GLB-MODEL-FIXES.md. {exc}', file=sys.stderr)
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
-        sys.exit(f'Vehicle ZIP creation stopped. {exc}')
+    except (ImportError, OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+        sys.exit(f'Vehicle processing stopped. {exc}')

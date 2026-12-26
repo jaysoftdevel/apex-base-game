@@ -926,6 +926,14 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
             std::snprintf(line,sizeof(line),"%u/9  %.*s",drive->stage,
                           int(drive->stageName.size()),drive->stageName.data());
             mono(line,panel+10.f,y+3.f,10.5f,white);
+            if (drive->layerToast) {
+                // In free roam the standings slot under car condition is empty.
+                constexpr float left=29.f,top=standingsTop;
+                dashboard({left,top,conditionWidth,48.f},ice);
+                mono("RENDER LAYER",left+11.f,top+6.f,11.f,ice);
+                right(std::to_string(drive->stage)+" / 9",left+conditionWidth-11.f,top+5.f,12.f,ice,Mono);
+                label(drive->stageName,left+11.f,top+21.f,16.f,white,Display);
+            }
             std::snprintf(line,sizeof(line),"%02llu:%02llu.%03llu",stamp/60000,stamp/1000%60,stamp%1000);
             right(line,panel+258.f,y+3.f,10.5f,ink,Mono);
             mono(drive->paused?"PAUSED  LEFT/RIGHT 10ms":"SPACE  PAUSE",panel+10.f,y+21.f,10.f,ink);
