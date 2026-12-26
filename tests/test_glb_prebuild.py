@@ -584,7 +584,15 @@ class Cars(unittest.TestCase):
         pack.make_zips(self.src, dest)
         archive = dest/'original.zip'
         complete = archive.read_bytes()
-        self.assertEqual(pack.MAX_BYTES, 80000000)
+        self.assertEqual(pack.MAX_BYTES, 50_000_000)
+        with self.assertRaisesRegex(ValueError, '50,000,000'):
+            pack.make_zips(self.src, dest, 50_000_001)
+        with self.assertRaisesRegex(ValueError, '50,000,000'):
+            pack.split(archive, 50_000_001)
+        with patch.object(pack, 'make_zips') as write, patch.object(
+                sys, 'argv', ['zip_vehicles.py', str(self.src)]):
+            pack.main()
+            write.assert_called_once_with(self.src, None, 50_000_000)
         pack.make_zips(self.src, dest, len(complete))
         self.assertTrue(archive.is_file())
         pack.make_zips(self.src, dest, len(complete)-1)

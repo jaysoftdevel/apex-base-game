@@ -95,6 +95,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         if (loading) loading->update(phase,.94f+.055f*amount);
     };
     drive::Inspection inspector;
+    drive::LayerTimings timings;
     drive::LayerToast layerToast;
     std::vector<drive::Action> actions;
     std::optional<Controls> controls;
@@ -285,8 +286,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             worldTime+=Clock::now()-physicsStarted;
             const auto hits=actor.takeRoadsideImpacts();
             if (!replay) audio_.updateVehicleAudio(float(drivingStep),actor,audioGain(menu_.audio.game),false,hits);
-            roadside.insert(roadside.end(),hits.begin(),hits.end());
-            effects_.sampleTires(actor,&scene_.cityArt().pavingGrid);
+            if (inspector.stage>=drive::Stage::Effects) {
+                roadside.insert(roadside.end(),hits.begin(),hits.end());
+                effects_.sampleTires(actor,&scene_.cityArt().pavingGrid);
+            }
         }
         if (!replay && row.times.npcContactStarts)
             std::cerr<<"Player-traffic contact near "<<int(pose.metres)<<" m ("<<pose.sector<<")"<<std::endl;
@@ -336,13 +339,19 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         advanceSim(row,next,!i && !recording,false);
         if (recording) checkpoint();
     };
+    const auto advanceEffects=[&](float seconds) {
+        // Drain collision events even when the visual simulation is disabled.
+        if (inspector.stage>=drive::Stage::Effects)
+            effects_.update(actor,actor.takeImpacts(),seconds,roadside);
+        else (void)actor.takeImpacts();
+    };
     const auto finishStep=[&] {
         // Reset history on the render thread after the simulation has joined.
         if (samples.back().reset || samples.back().seek) {
             scene_.cameraCut();
             effects_.clear();
         }
-        effects_.update(actor,actor.takeImpacts(),dt,roadside);
+        advanceEffects(dt);
     };
     const auto draw=[&] {
         OrbitInput view{};
@@ -462,7 +471,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
                 scene_.cameraCut();
                 effects_.clear();
             }
-            if (slice.delta>0.f) effects_.update(actor,actor.takeImpacts(),slice.delta,roadside);
+            if (slice.delta>0.f) advanceEffects(slice.delta);
         };
         if (rewind) {
             auto it=std::upper_bound(history.boundaries.begin(),history.boundaries.end(),elapsed);
@@ -500,6 +509,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             actions.clear();
             if (was!=inspector.stage) {
                 renderer_.inspect(inspector.stage,settings);
+                if (was>=drive::Stage::Effects && inspector.stage<drive::Stage::Effects)
+                    effects_.clear();
+                fpsMs=0.;
+                fpsFrames=0;
                 current.inspected=true;
             }
             if (layerKey) layerToast.show(Clock::now());
@@ -515,6 +528,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
                 capture();
                 platform_.present();
                 trace.collectGpu(renderer_.statistics());
+                timings.collect(renderer_.statistics());
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             const auto oldHover=hover;
@@ -623,8 +637,14 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             trace.observeInterval(sample.wall*.001);
             timedWall+=sample.wall;
             ++count;
-            fpsMs+=sample.wall;
-            ++fpsFrames;
+            // Preserve the full trace. Keep switches, shots, seeks and program
+            // warm-up out of the steady-state comparison and the new FPS window.
+            if (!sample.inspected && !sample.seek && !sample.captured && !sample.compiled && !sample.loaded
+                    && sample.wall>0.) {
+                timings.record(inspector.stage,stats,sample.wall,sample.cpu);
+                fpsMs+=sample.wall;
+                ++fpsFrames;
+            }
             if ((live || controls) && fpsMs>=500.) {
                 displayFps=1000.*fpsFrames/fpsMs;
                 fpsMs=0.;
@@ -635,6 +655,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             sample.cpu=cpuDelta(workCpu,cpu);
             trace.collectGpu(stats);
         }
+        timings.collect(stats);
         previous=now;
         previousCpu=cpu;
     }
@@ -660,9 +681,11 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         }
         platform_.present();
         trace.collectGpu(renderer_.statistics());
+        timings.collect(renderer_.statistics());
     }
     renderer_.waitForGpu();
     trace.collectGpu(renderer_.statistics());
+    timings.collect(renderer_.statistics());
     trace.finish();
     if (shots.finish()) savedShot();
     auto csv=reportFile(trace.directory()/"drive.csv");
@@ -703,6 +726,23 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         csv<<','<<s.seek<<','<<s.stage<<','<<s.simulationSeconds*1000.<<','<<s.inspected<<'\n';
     }
     csv.close();
+    if (inspector.changes) {
+        auto layers=reportFile(trace.directory()/"render-layers.csv");
+        layers<<"stage,name,frames,fps,mean_frame_ms,mean_process_cpu_ms,gpu_samples,mean_gpu_ms,"
+                "mean_draw_calls,mean_graph_passes,mean_local_lights,mean_particle_sprites\n";
+        for (unsigned index=0;index<timings.results.size();++index) {
+            const auto& m=timings.results[index];
+            if (!m.frames) continue;
+            layers<<index+1<<','<<drive::Inspection::label(drive::Stage(index+1))<<','<<m.frames<<','
+                  <<1000.*m.frames/m.wall<<','<<m.wall/m.frames<<',';
+            if (m.cpuFrames) layers<<m.cpu/m.cpuFrames;
+            layers<<','<<m.gpuFrames<<',';
+            if (m.gpuFrames) layers<<m.gpu/m.gpuFrames;
+            layers<<','<<m.draws/m.frames<<','<<m.passes/m.frames<<','<<m.lights/m.frames<<','
+                  <<m.particles/m.frames<<'\n';
+        }
+        layers.close();
+    }
     metadata<<"inspection_pauses="<<inspector.pauses<<"\ninspection_steps="<<inspector.steps
             <<"\nlayer_changes="<<inspector.changes<<"\ninspection_ms="<<ms(excluded)<<'\n';
     metadata<<"steps="<<samples.size()<<"\nexpected_frames="<<count<<"\nphysics_ticks="<<totalTicks

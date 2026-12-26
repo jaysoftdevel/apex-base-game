@@ -2,11 +2,7 @@
 
 <!-- apex-vehicle-issues:start -->
 
-## Import issues
-
-| Input | Stage | Error | Suggested fix |
-| --- | --- | --- | --- |
-| Vehicle batch | catalog | Missing car model folder car-assets/assets/vehicles | Provide at least one playable car under car-assets/assets/vehicles as a GLB or complete ZIP. |
+The latest vehicle import passed. No model changes are pending.
 
 <!-- apex-vehicle-issues:end -->
 

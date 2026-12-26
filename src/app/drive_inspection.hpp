@@ -55,13 +55,14 @@ struct Inspection {
     bool paused{};
     unsigned pauses{},steps{},changes{};
     constexpr bool used() const { return pauses || changes; }
-    constexpr std::string_view name() const {
+    static constexpr std::string_view label(Stage value) {
         constexpr std::array<std::string_view,9> labels{
             "Wireframe", "Solid meshes", "Vertex processing", "Surface shading",
             "Lighting + shadows", "Transparency + FX", "Screen + temporal",
             "Post + grading", "Full preset"};
-        return labels[unsigned(stage)-1];
+        return labels[unsigned(value)-1];
     }
+    constexpr std::string_view name() const { return label(stage); }
     // Consume ordered key edges. Only time commands return a destination.
     constexpr std::optional<double> press(Action key,double now,double origin) {
         if (key==Action::Pause) {
@@ -107,6 +108,44 @@ struct History {
         }
         while (!boundaries.empty() && boundaries.back()>target) boundaries.pop_back();
         return recent.back();
+    }
+};
+
+// GPU timestamps can retire several frames after a stage switch. Attribute
+// them only to the actual timed frame, never to the stage polling the query.
+struct LayerTimings {
+    struct Measurements {
+        unsigned frames{},gpuFrames{},cpuFrames{};
+        double wall{},gpu{},cpu{},draws{},passes{},lights{},particles{};
+    };
+    std::array<Measurements,unsigned(Stage::Full)> results{};
+    struct Pending { std::uint64_t id{}; unsigned slot{}; };
+    std::array<Pending,256> pending{};
+
+    void record(Stage stage,const rf::gfx::Statistics& stats,double wall,std::optional<double> cpu) {
+        const auto index=unsigned(stage)-1;
+        auto& m=results[index];
+        ++m.frames;
+        m.wall+=wall;
+        if (cpu) {
+            ++m.cpuFrames;
+            m.cpu+=*cpu;
+        }
+        m.draws+=stats.drawCalls;
+        m.passes+=stats.graphPasses;
+        m.lights+=stats.localLights;
+        m.particles+=stats.particleSprites;
+        if (stats.frameId) pending[stats.frameId%pending.size()]={stats.frameId,index};
+    }
+    void collect(const rf::gfx::Statistics& stats) {
+        const auto id=stats.gpuTimingFrameId;
+        if (!id || !(stats.gpuMilliseconds>0.) || !std::isfinite(stats.gpuMilliseconds)) return;
+        auto& match=pending[id%pending.size()];
+        if (match.id!=id) return;
+        auto& m=results[match.slot];
+        ++m.gpuFrames;
+        m.gpu+=stats.gpuMilliseconds;
+        match={};
     }
 };
 }

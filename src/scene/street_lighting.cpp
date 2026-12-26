@@ -76,7 +76,8 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     const Race* race,unsigned quality,float power,bool castShadows,const WeatherFrame& weather,
     std::vector<gfx::ParticleSprite>& glows) {
     StreetShadows shadows;
-    if (power<=0.f) return shadows;
+    if (power<=0.f || renderer.inspectionStage()<gfx::InspectionStage::Lighting) return shadows;
+    const bool showOptics=renderer.inspectionStage()>=gfx::InspectionStage::Effects;
     const auto visible=[&](const rf::VisibilityBounds& bounds,float reach) {
         return lightBoundsDistanceSquared(view.origin,bounds)<reach*reach && view.frustum.intersects(bounds);
     };
@@ -168,7 +169,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
             light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
             renderer.light(light);
-            if (distance<sentinel->metres && source.direction.y<-.32f &&
+            if (showOptics && distance<sentinel->metres && source.direction.y<-.32f &&
                 source.type==gfx::LightType::Spot && !scenery::junctionFill(source)) {
                 // Check the shaft, not just the bulb. It may enter the top
                 // of the frame on the approach before its source is visible.
@@ -181,7 +182,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
                 }
             }
         }
-        if (scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
+        if (!showOptics || scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
         const float opticScale=std::clamp(source.sourceRadiusMetres/.11f,.50f,1.f);
         const float far=smooth(465.f,streetLampVisibility,distance);
         const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale*

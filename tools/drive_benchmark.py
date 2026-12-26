@@ -1,6 +1,7 @@
 """Launch and analyse the fixed Glassport route. Python 3.10+, standard library only."""
 import argparse
 import csv
+from html import escape
 import json
 import math
 import os
@@ -227,7 +228,23 @@ def table(headers, rows):
                       *["| " + " | ".join(map(str, row)) + " |" for row in rows]])
 
 
-def dashboard(folder, run, steps, frames, sections, overall, findings):
+LAYER_HEADERS = ["Layer", "Frames", "FPS", "Frame ms", "CPU ms", "GPU ms", "GPU samples", "Draws", "Graph passes"]
+LAYER_NOTE = ("Averages cover timed frames in each layer. Switches, pauses, seeks, screenshots and recorded "
+              "shader builds or loads are excluded. CPU time sums process threads. GPU times use matched samples. "
+              "Compare the same route section and weather when testing different layers.")
+
+
+def layer_rows(folder):
+    path = folder / "render-layers.csv"
+    if not path.is_file():
+        return []
+    return [[row["stage"] + " · " + row["name"], row["frames"], fmt(metric(row, "fps")),
+             fmt(metric(row, "mean_frame_ms")), fmt(metric(row, "mean_process_cpu_ms")),
+             fmt(metric(row, "mean_gpu_ms")), row["gpu_samples"], fmt(metric(row, "mean_draw_calls"), 1),
+             fmt(metric(row, "mean_graph_passes"), 1)] for row in read_rows(path)]
+
+
+def dashboard(folder, run, steps, frames, sections, overall, findings, layers):
     """Create one portable report. Store only the fields used for inspection."""
     compact = []
     for row in frames:
@@ -246,6 +263,14 @@ def dashboard(folder, run, steps, frames, sections, overall, findings):
     data = {"meta":run, "findings":findings, "points":compact, "route":coords, "sections":sections, "total":overall}
     encoded = json.dumps(data, ensure_ascii=True, separators=(",",":"), allow_nan=False).replace("<", "\\u003c")
     template = Path(__file__).with_name("drive_report.html").read_text(encoding="utf-8")
+    if layers:
+        def line(tag, row):
+            return "<tr>" + "".join(f"<{tag}>{escape(x)}</{tag}>" for x in row) + "</tr>"
+        report = ('<section><h2>Rendering layers</h2><p class="note">' + LAYER_NOTE +
+                  '</p><div class="scroll"><table><thead>' + line("th", LAYER_HEADERS) +
+                  '</thead><tbody>' + "".join(line("td", row) for row in layers) +
+                  '</tbody></table></div></section>')
+        template = template.replace("<!-- RENDER_LAYERS -->", report)
     (folder/"report.html").write_text(template.replace("REPORT_DATA_GOES_HERE", encoded), encoding="utf-8")
 
 
@@ -276,8 +301,9 @@ def summarize(folder, workbook=None):
                     "Compare like stages using render_stage in drive.csv. " + coverage)
     lines = ["# " + title.replace("|", "·"),
              coverage + run["route"].replace(" / ", " → ") + ".",
-             ("Final route position " if seeks else "") + f"{float(run['distance_m']) / 1000:.2f} km · {run.get('car', 'unknown vehicle')} · {run['weather']}. "
-             "Traffic, HUD, navigation and headlights are active. " +
+             ("Final route position " if seeks else "") + f"{float(run['distance_m']) / 1000:.2f} km · {run.get('car', 'unknown vehicle')} · {run['weather']}. " +
+             ("Traffic, the HUD and navigation stay active. Headlights require the lighting layer. " if changes else
+              "Traffic, HUD, navigation and headlights are active. ") +
              ("The guided driver checks moving traffic, brakes and passes when space allows. "
               f"The run recorded {run['overtakes']} completed passes, {run['braking_ticks']} braking ticks "
               f"and {run['npc_contact_starts']} player–traffic contact starts."
@@ -287,6 +313,9 @@ def summarize(folder, workbook=None):
              "Adaptive scaling and frame interpolation are off. " +
              ("**The driver declined the VSync setting. Refresh rate may limit this run.**"
               if run.get("vsync_disabled") == "0" else "VSync is off.")]
+    layers = layer_rows(folder) if changes else []
+    if layers:
+        lines += ["## Rendering layers", LAYER_NOTE, table(LAYER_HEADERS, layers)]
     if "stadium_sim_s" in run:
         seconds = round(float(run["stadium_sim_s"]))
         lines.append(f"The car passed Glassport Stadium on the M40 at {float(run['stadium_m']) / 1000:.2f} km "
@@ -515,7 +544,7 @@ def summarize(folder, workbook=None):
           f"CPU cores {fmt(overall['cpu_cores'])} | Peak RSS {fmt(overall['peak_rss_mib'])} MiB")
     print("Software graphics. Physical GPU readings unavailable." if software else
           f"GPU {fmt(overall['gpu_ms'])} ms | Peak adapter VRAM {fmt(overall['adapter_vram_mib'])} MiB")
-    dashboard(folder, run, steps, frames, sections, overall, findings)
+    dashboard(folder, run, steps, frames, sections, overall, findings, layers)
     print("Report", folder / "report.html")
     if workbook is not None:
         stages = dict(traffic=mean(frames, "traffic_update_ms"), physics=mean(frames, "physics_solve_ms"),

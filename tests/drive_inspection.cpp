@@ -69,6 +69,23 @@ void history() {
     h.record(207.2,0);
     require(h.origin()==207.2);
 }
+void lateGpuSamples() {
+    LayerTimings timings;
+    rf::gfx::Statistics frame;
+    frame.frameId=411;
+    timings.record(Stage::Lighting,frame,10.,11.);
+    ++frame.frameId;
+    frame.gpuTimingFrameId=411;
+    frame.gpuMilliseconds=7.5;
+    timings.record(Stage::Vertex,frame,2.,{});
+    timings.collect(frame);
+    timings.collect(frame); // Same query during a paused redraw.
+    frame.gpuTimingFrameId=413; // Untimed switch frame.
+    timings.collect(frame);
+    const auto& lit=timings.results[4];
+    require(lit.frames==1 && lit.wall==10. && lit.cpu==11. && lit.gpuFrames==1 && lit.gpu==7.5);
+    require(!timings.results[2].gpuFrames && !timings.results[2].cpuFrames);
+}
 void layers() {
     using namespace rf::gfx;
     GraphicsSettings original;
@@ -79,6 +96,7 @@ void layers() {
     original.temperature=.21f;
     original.renderScale=.75f;
     original.gpuProfiling=true;
+    original.visibilityBuffer=original.bindlessTextures=true;
     Environment e;
     e.daylightGrade.strength=.6f;
     e.rainIntensity=.9f;
@@ -88,6 +106,14 @@ void layers() {
         RenderInspection r{Stage(i)};
         auto s=r.settings(original);
         auto env=r.environment(e);
+        require(env.inspectionStage==Stage(i));
+        require(s.visibilityBuffer==(i>=7) && s.bindlessTextures==(i>=4));
+        require((env.speedEffects.radialBlur>0.f)==(i==9));
+        if (i<5) require(env.sunIntensity==0.f && env.ambientIntensity==0.f);
+        Draw shadow{};
+        shadow.drawInCamera=false;
+        shadow.material.castShadow=true;
+        require(r.filter(shadow)==(i>=5));
         require(s.renderScale==original.renderScale && s.gpuProfiling);
         require(s.wireframe==(i==1));
         require((s.shadows!=Quality::Off)==(i>=5));
@@ -120,6 +146,7 @@ void layers() {
 }
 }
 int main() {
+    lateGpuSamples();
     keysAndClock();
     history();
     layers();

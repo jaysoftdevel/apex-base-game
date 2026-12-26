@@ -97,6 +97,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     // camera cuts, orbit moves and the independent cinematic camera.
     const V3 sparkTracking=travelView && !cut_ && dt>0.f && inspect<.035f?planarVelocity:V3{};
     const auto& graphics=renderer_.settings().effective;
+    const auto layer=renderer_.inspectionStage();
+    const bool lightsEnabled=layer>=gfx::InspectionStage::Lighting;
+    const bool fxEnabled=layer>=gfx::InspectionStage::Effects;
     // DX11 has a protected radial resolve but no velocity buffer. Respect
     // the requested switch on that path. The radial pass masks the subject.
     const bool radialOnly=renderer_.capabilities().nativeDirect3D11 && graphics.motionBlur==gfx::Quality::Off;
@@ -245,7 +248,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     auto& world=*city_;
     const auto& weather=race.weather();
     const auto rainExposure=[&](V3 center) { return world.rainCover.blocks(center)?0.f:1.f; };
-    if (!filmCamera) {
+    if (layer>=gfx::InspectionStage::Grade && !filmCamera) {
         const auto& windshield=playerArt.windshieldCorners();
         if (!preloadView) {
             // The chase camera can already be in the open while the glass
@@ -264,7 +267,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     }
     gfx::SpeedEffects speedEffects;
     // Widen the existing exposure during injection. Never draw coloured streaks.
-    if (!minimalPreset_ && (boost>.001f || travelBlur>.001f)) {
+    if (layer==gfx::InspectionStage::Full && !minimalPreset_ && (boost>.001f || travelBlur>.001f)) {
         if (boost>.001f) {
             const float onset=std::max(0.f,nitrousView_-nitrousLag_)*(1.f-inspect);
             speedEffects.radialBlur=boostShutter(blurStrength,boost,zoom,onset);
@@ -285,7 +288,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const unsigned renderHeight=lastFrame.renderHeight;
     // Read the previous frame before beginCityFrame resets its counters.
     float ventCapacity=0.f;
-    if (options_.particles && options_.decals && !preloadView && !world.manholeVents.empty())
+    if (fxEnabled && options_.particles && options_.decals && !preloadView && !world.manholeVents.empty())
         ventCapacity=steamBudget_.sample(lastFrame,dt,graphics.gpuTargetHz);
     else steamBudget_.reset();
     const float pixelsAtOneMetre=float(renderHeight?renderHeight:720u)/(2.f*viewBounds.vertical);
@@ -394,8 +397,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             }
         }
     }
-    if (!race.freeDrive() && !filmCamera) drawRoute(race,viewBounds);
-    if (navigation && race.freeDrive()) drawNavigation(*navigation);
+    if (fxEnabled && !race.freeDrive() && !filmCamera) drawRoute(race,viewBounds);
+    if (fxEnabled && navigation && race.freeDrive()) drawNavigation(*navigation);
     else drawnNavigation_=nullptr;
 
     const float tailNight=1.f-smooth(-.13f,.065f,weather.sunDirection().y);
@@ -416,7 +419,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     auto rearReflectors=std::span(rearCandidates).first(reflectionBudget+1u);
     const auto queueNpcRear=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
                                float distance,unsigned lod,unsigned index,float reach,float visibility) {
-        if (visibility<=0.f ||
+        if (!lightsEnabled || visibility<=0.f ||
             (vehicle.damage.missing(CrashPart::LeftTaillight) && vehicle.damage.missing(CrashPart::RightTaillight)
              && !art.brakes(lod).stop.count)) return;
         const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
@@ -450,7 +453,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,const std::array<Wheel,4>& wheels,
                                  float distance,uint64_t serial) {
         const float reach=options_.geometry>=2u?38.f:24.f;
-        if (distance>=reach || preloadView) return;
+        if (!fxEnabled || distance>=reach || preloadView) return;
         const float visibility=1.f-smooth(.62f*reach,reach,distance);
         // Retire individual tread patches before their projected height
         // falls under one pixel. The larger underbody can still read well.
@@ -460,7 +463,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     };
     const auto exhaustSample=vfx.takeExhaustSample();
     const auto visibleHeadlightSpill=[&](V3 center,const Mat4& pose,float distance) {
-        return npcHeadlights>.04f && seesTrafficBeam(viewBounds,center,pose,distance);
+        return lightsEnabled && npcHeadlights>.04f && seesTrafficBeam(viewBounds,center,pose,distance);
     };
     std::optional<DriverAppearance> appearance;
     if (character) {
@@ -486,7 +489,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         auto& art=i?vehicleArt(vehicle.model):playerArt;
         if (distance>racerBodyReach) {
             queueNpcRear(art,vehicle,pose,distance,farDetail,i,racerTailReach,1.f);
-            if (i) drawHeadlightOptics(art,farDetail,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights,
+            if (fxEnabled && i) drawHeadlightOptics(art,farDetail,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights,
                 lighting.night,npcRaceHeadReach,false);
             continue;
         }
@@ -514,20 +517,21 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         }
         if (look.drawInCamera) contactShades(vehicle,pose,wheels,distance,(1ull<<52)+uint64_t(i)*8u);
         const auto lod=art.draw(pose,look,wheels,distance,id,i==0,options_.geometry,&vehicleStructures);
-        drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,i?npcFrontLights:headlight,
+        if (fxEnabled) drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,i?npcFrontLights:headlight,
             lighting.night,i?npcRaceHeadReach:racerHeadReach,i==0u);
-        drawTurnLights(art,lod,pose,look,camera.position,distance,i);
-        if (exhaustSample && *exhaustSample==i%3u && look.drawInCamera)
+        if (lightsEnabled) drawTurnLights(art,lod,pose,look,camera.position,distance,i);
+        if (fxEnabled && exhaustSample && *exhaustSample==i%3u && look.drawInCamera)
             vfx.exhaust(vehicle,pose,art.fitment(),weather,distance);
         const auto driverView=i?DriverView::Exterior:
             cockpit && !filmCamera?DriverView::Cockpit:DriverView::PlayerExterior;
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,
             i!=0u || !race.freeDrive(),driverView,i==0u && appearance?&*appearance:nullptr);
+        if (!lightsEnabled) continue;
         if (i==0) {
             drawPlayerLights(art,lod,pose,look,lighting,wheels,camera.position);
             // Small, intermittent afterfire follows actual exhaust outlets
             // and the live valve, without leaving a wake when it closes.
-            if (player.nitrousFlow>.022f && player.hasNitrous() && !spec.electric && !vehicle.disabled() && !preloadView) {
+            if (fxEnabled && player.nitrousFlow>.022f && player.hasNitrous() && !spec.electric && !vehicle.disabled() && !preloadView) {
                 const auto rear=rf::transformVector(pose,{0,0,-1});
                 const float rhythm=float(std::fmod(weather.seconds,1000.));
                 const float pulse=smooth(.12f,.85f,.63f*std::sin(rhythm*35.f)+.37f*std::sin(rhythm*51.f));
@@ -576,7 +580,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         auto& art=vehicleArt(vehicle.model);
         if (distance>trafficBodyReach) {
             queueNpcRear(art,vehicle,pose,distance,farDetail,index,trafficTailReach,lightFade);
-            drawHeadlightOptics(art,farDetail,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights*lightFade,
+            if (fxEnabled) drawHeadlightOptics(art,farDetail,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights*lightFade,
                 lighting.night,npcTrafficHeadReach,false);
             if (visibleHeadlightSpill(center,pose,distance))
                 drawNpcBeam(art,farDetail,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
@@ -597,10 +601,10 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const auto wheels=vehicle.renderWheels(alpha,pose);
         contactShades(vehicle,pose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
         const auto lod=art.draw(pose,look,wheels,distance,id,false,options_.geometry,&vehicleStructures);
-        drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights*lightFade,
+        if (fxEnabled) drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights*lightFade,
             lighting.night,npcTrafficHeadReach,false);
-        drawTurnLights(art,lod,pose,look,camera.position,distance,index);
-        if (exhaustSample && *exhaustSample==(fieldSize+traffic.id)%3u)
+        if (lightsEnabled) drawTurnLights(art,lod,pose,look,camera.position,distance,index);
+        if (fxEnabled && exhaustSample && *exhaustSample==(fieldSize+traffic.id)%3u)
             vfx.exhaust(vehicle,pose,art.fitment(),weather,distance);
         drivers_.draw(art,pose,look,distance,id,float(weather.seconds),options_.geometry,false,
             DriverView::Exterior,nullptr,traffic.occupiedSeats);
@@ -630,6 +634,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             std::span(fragment.scars).first(fragment.scarCount),fragment.color,fragment.bodyStyle,
             (1ull<<47)+uint64_t(fragment.body.value)*256u);
     }
+    if (!fxEnabled) return camera;
     drawCityWeather(weather,car,ahead);
     if (minimalPreset_ && !preloadView)
         appendMinimalRain(sceneSprites_,viewBounds,weather,planarVelocity,1.f,lighting.night,&world.rainCover);

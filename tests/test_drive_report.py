@@ -51,6 +51,21 @@ class DriveReportTest(unittest.TestCase):
         self.assertIn("Layer ", (self.directory / "report.html").read_text(encoding="utf-8"))
         self.assertEqual(total["spikes"], 0)
 
+    def test_layer_summary(self):
+        self.metadata["layer_changes"] = 1
+        self.write()
+        bench.write_csv(self.directory / "render-layers.csv", [
+            dict(stage=2, name="Solid meshes", frames=6, fps=50, mean_frame_ms=20,
+                 mean_process_cpu_ms=40, gpu_samples=0, mean_gpu_ms="", mean_draw_calls=12, mean_graph_passes=2)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory)
+        for file in ("report.html", "report.md"):
+            report = (self.directory / file).read_text(encoding="utf-8")
+            self.assertIn("Rendering layers", report)
+            self.assertIn("2 · Solid meshes", report)
+            self.assertIn("50.00", report)
+            self.assertIn("N/A", report)
+
     def test_seek_report(self):
         self.metadata.update(timeline_seeks=2, route_complete=0)
         for i, row in enumerate(self.steps):

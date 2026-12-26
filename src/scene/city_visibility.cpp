@@ -444,6 +444,7 @@ struct CityProbeCoverage {
 } // namespace
 
 void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navigation) {
+    const bool textured=renderer_.inspectionStage()>=gfx::InspectionStage::Surface;
     const auto horizontalVelocity=planar(velocity);
     const float measured=rf::length(horizontalVelocity);
     auto& forecast=roadReadAhead_;
@@ -542,7 +543,8 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
                 if (!road && !structure && !terrain && !architecture && !street) continue;
                 const auto first=firstUse(part.center,part.halfExtent);
                 if (!first) continue;
-                if (road) {
+                if (road && !part.streamed && !textured) continue;
+                if (road && textured) {
                     // A long motorway can have hundreds of identical batches.
                     // Keep the nearest use of each map set, including repairs.
                     auto& surfaces=forecast.roadSurfaces;
@@ -570,7 +572,7 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
                 // Reserve structural retention. A ready detail must not displace
                 // missing meshes on a side road or farther along the same route.
                 if (!structure && renderer_.meshResident(part.mesh) &&
-                    (!part.material.albedoTexture.value || renderer_.textureMipReady(part.material.albedoTexture,512))) continue;
+                    (!textured || !part.material.albedoTexture.value || renderer_.textureMipReady(part.material.albedoTexture,512))) continue;
                 const float kindPenalty=structure?0.f:part.roadMarking?24.f:street?104.f:69.f;
                 const float cost=*first+rf::flatDistance(car,part.center)*.20f+kindPenalty;
                 const auto where=std::upper_bound(forecast.meshes.begin(),
@@ -636,6 +638,10 @@ Scene::CityResidency Scene::cityResidency(V3 center,float radius) const {
 void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds& view,
                       float time,V3 reflectionAnchor,const OutdoorLight* outdoor,float fixtureGain) {
     sceneSprites_.clear();
+    const auto stage=renderer_.inspectionStage();
+    const bool textured=stage>=gfx::InspectionStage::Surface;
+    const bool litScene=stage>=gfx::InspectionStage::Lighting;
+    const bool showFx=stage>=gfx::InspectionStage::Effects;
     const auto& settings=renderer_.settings().effective;
     using Timer=std::chrono::steady_clock;
     const bool profiling=outdoor && settings.gpuProfiling;
@@ -700,7 +706,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         return worldTextureDemands_[texture.value];
     };
     const auto requestTexture=[&](gfx::TextureId texture,int edge,float distance) {
-        if (!texture.value) return;
+        if (!textured || !texture.value) return;
         auto& current=textureDemand(texture);
         edge=std::min(edge,fullEdge);
         if (!current.edge) {
@@ -713,7 +719,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
     };
     const auto prefetchTexture=[&](gfx::TextureId texture,int edge,float rank,unsigned& slots,int refinement=0) {
-        if (!texture.value || (outdoor && outdoor->preloadView)) return;
+        if (!textured || !texture.value || (outdoor && outdoor->preloadView)) return;
         auto& current=textureDemand(texture);
         edge=std::min(edge,fullEdge);
         const int prepare=std::min(std::max(edge,refinement),fullEdge);
@@ -862,7 +868,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 const auto branch=predictBuildings?arrivalByTile[n].branch:unreachable;
                 return std::max(rough,approachTextureDistance(route,bounds,nearest,horizon,margin,branch,screenScale));
             };
-            const bool candidate=materialCount<tileLimit || rank<approachingMaterials[tileLimit-1u].rank;
+            const bool candidate=textured && (materialCount<tileLimit || rank<approachingMaterials[tileLimit-1u].rank);
             const float cpuTextureDistance=candidate?textureDistance(cpuDistance,preparationLead):cpuDistance;
             const int desiredEdge=facadeEdge(cpuTextureDistance);
             const auto needsMip=[&](const auto& textures,int edge) {
@@ -1001,7 +1007,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         unsigned surfaceSlots=compact?0u:extended?18u:9u;
         const unsigned available=surfaceSlots;
         for (const auto& entry:std::span(roadReadAhead_.roadSurfaces).first(roadReadAhead_.surfaceCount)) {
-            if (!surfaceSlots || entry.arrival>preparationLead+290.f) break;
+            if (!textured || !surfaceSlots || entry.arrival>preparationLead+290.f) break;
             const auto& m=world.batches[entry.batch].material;
             const float rank=9.f+entry.arrival*.42f;
             const auto roadEdge=[&](float margin) {
@@ -1088,6 +1094,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const float roofSpriteScale=caps.nativeDirect3D11?1.756f:1.f;
     const float roofPixelSlope=2.f*view.vertical/float(renderHeight);
     const auto addGlow=[&](V3 p,Color color,float radius,float strength,float distance,float reach=lightVisibility) {
+        if (!showFx) return;
         color.a=strength*(1.f-smooth(reach*(554.f/640.f),reach,distance));
         if (color.a<.004f) return;
         sceneSprites_.push_back({p,{},color,radius,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
@@ -1102,6 +1109,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     if (outdoor) {
         drawAirport(world,view,*outdoor,limit);
         drawMetro(world,view,*outdoor,limit);
+    }
+    if (outdoor && litScene) {
         const auto tier=options_.localLights;
         const float lampStrength=outdoor->streetLamps;
         // Pedestrian and heritage accents use inexpensive pools around their fixtures.
@@ -1134,7 +1143,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             world.monumentLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
                 if (!lampInView(bounds)) return;
                 const auto& fixture=world.monumentSpots[index];
-                optics.emit(fixture.light,monumentPower,fixture.ridge?.30f:.65f);
+                if (showFx) optics.emit(fixture.light,monumentPower,fixture.ridge?.30f:.65f);
                 if (fixture.accent && !accentSlots) return;
                 const auto& spot=fixture.light;
                 const float distance=rf::distance(eye,spot.position);
@@ -1167,7 +1176,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                     const float strength=lampStrength*(1.f-smooth(walkReach*.72f,walkReach,distance));
                     insert(paths,count,slots+1u,{&light,strength,distance});
                 }
-                if (light.type==gfx::LightType::Spot) optics.emit(light,lampStrength);
+                if (showFx && light.type==gfx::LightType::Spot) optics.emit(light,lampStrength);
                 else if (view.frustum.intersects({light.position,{.45f,.45f,.45f}}))
                     addGlow(light.position,colored(light.color,3.5f),std::max(.19f,.0012f*distance),
                         lampStrength*.38f*smooth(5.f,32.f,distance),distance,optics.reach);
@@ -1196,8 +1205,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 const auto& light=world.lights[id];
                 const bool home=std::binary_search(world.houseLights.begin(),world.houseLights.end(),id);
                 const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
-                if (home) homes.emit(light,lampStrength*houseApproach(distance,homes.reach),2.34f);
-                else optics.emit(light,lampStrength,1.22f);
+                if (showFx && home) homes.emit(light,lampStrength*houseApproach(distance,homes.reach),2.34f);
+                else if (showFx) optics.emit(light,lampStrength,1.22f);
                 const float pool=home?housePoolRange(tier):entryReach;
                 if (distance>=pool) return;
                 const float power=home?houseApproach(distance,pool):1.f-smooth(pool*.52f,pool,distance);
@@ -1213,7 +1222,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             world.airportSpotVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
                 if (!lampInView(bounds)) return;
                 const auto& spot=world.airportSpots[index];
-                optics.emit(spot,lampStrength);
+                if (showFx) optics.emit(spot,lampStrength);
                 const float distance=rf::distance(eye,spot.position);
                 const float strength=lampStrength*(1.f-smooth(reach*.70f,reach,distance));
                 if (strength>0.f) insert(spots,count,slots+1u,{&spot,strength,distance});
@@ -1459,6 +1468,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const bool inView=masks.viewport!=outside;
         const bool inGuard=inView || masks.guard!=outside;
         if (overlay && !inView) return;
+        if (!showFx && (overlay || !opaquePass(batch.material))) return;
         const bool solid=!overlay && opaquePass(batch.material);
         const bool nearbyCaster=!inView && shadow && solid && batch.material.castShadow &&
             nearShadowCaster(bounds,squared,structuralLayer(batch.layer),batch.material.castLocalShadow);
@@ -1509,17 +1519,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         // the material and draw now for uncovered geometry only.
         const auto mesh=resident || waitForUpload?batch.mesh:batch.coarse;
         if (!mesh.value) return;
-        const int textureEdge=batch.ledDisplay?(distance<53.f?(richMaterials?fullEdge:1024):512):
-            buildingSurface && batch.material.interiorDepthMetres>0.f?
-                interiorTextureEdge(surfaceDistance,fullEdge,screenScale):
-            buildingSurface?facadeEdge(surfaceDistance):
-            batch.reflection==ReflectiveSurface::Asphalt?asphaltMip(distance):
-            maximum && (batch.reflection==ReflectiveSurface::StreetFilm || batch.roadMarking)?
-                pavingTextureEdge(distance,fullEdge,detailScale):
-            distance<18.f && richMaterials?fullEdge:
-            distance<26.f?1024:distance<68.f?512:distance<135.f?256:128;
-        const float textureDistance=(buildingSurface?rf::mix(surfaceDistance,distance,.28f):
-            distance*(batch.ledDisplay?.62f:1.f))+(inView?0.f:55.f);
         const auto submit=[&](const gfx::Material& material) {
             auto transform=batch.model;
             if (relocation) transform=*relocation*transform.value_or(Mat4::identity());
@@ -1544,6 +1543,21 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (outdoor && (building || range>settings.viewDistance)) draw.viewDistanceOverride=range;
             renderer_.submit(draw);
         };
+        if (!textured) {
+            submit(batch.material);
+            return;
+        }
+        const int textureEdge=batch.ledDisplay?(distance<53.f?(richMaterials?fullEdge:1024):512):
+            buildingSurface && batch.material.interiorDepthMetres>0.f?
+                interiorTextureEdge(surfaceDistance,fullEdge,screenScale):
+            buildingSurface?facadeEdge(surfaceDistance):
+            batch.reflection==ReflectiveSurface::Asphalt?asphaltMip(distance):
+            maximum && (batch.reflection==ReflectiveSurface::StreetFilm || batch.roadMarking)?
+                pavingTextureEdge(distance,fullEdge,detailScale):
+            distance<18.f && richMaterials?fullEdge:
+            distance<26.f?1024:distance<68.f?512:distance<135.f?256:128;
+        const float textureDistance=(buildingSurface?rf::mix(surfaceDistance,distance,.28f):
+            distance*(batch.ledDisplay?.62f:1.f))+(inView?0.f:55.f);
         const auto windowContrast=[&](float previous) {
             if (!maximum || !tile) return previous;
             // Use one distance curve for detailed and proxy windows, even
@@ -1629,7 +1643,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             richMaterials && inView && distance<48.f?1024:512;
         if (!compact) requestTexture(source.ormTexture,std::min(surfaceEdge,ormLimit),textureDistance+6.f);
         const int emissionEdge=outdoor && batch.windowEmission?emissionMip(surfaceDistance,colorEdge):colorEdge;
-        if (!batch.facadeAtlas && (!outdoor || !batch.windowEmission || skylineWindowLight>0.f))
+        if (litScene && !batch.facadeAtlas && (!outdoor || !batch.windowEmission || skylineWindowLight>0.f))
             requestTexture(source.emissiveTexture,emissionEdge,textureDistance+3.f);
         auto material=batch.material;
         if (displaced) {
@@ -1650,7 +1664,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             material.emissive=colored(e,trim*(batch.lampDiffuser?outdoor->streetLamps:outdoor->fixtures)*
                 rf::mix(1.f,gain,signPower));
         }
-        if (outdoor && batch.roofLighting!=~0u) {
+        if (showFx && outdoor && batch.roofLighting!=~0u) {
             const float filtered=filteredRoofWeight(distance);
             if (inView && filtered>0.f) {
                 appendRoofLighting(sceneSprites_,world.roofLighting[batch.roofLighting],view,
@@ -1817,7 +1831,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             emit(displaced,&movement,&prop);
         }
     }
-    if (outdoor && !compact && !outdoor->preloadView && cityStreamGuard_ && !world.visibilityRoots.empty()) {
+    if (textured && outdoor && !compact && !outdoor->preloadView && cityStreamGuard_ && !world.visibilityRoots.empty()) {
         constexpr auto& ranges=cityTextureBands;
         constexpr std::array nodesPerBand{144u,112u,96u,96u};
         constexpr std::array texturesPerBand{5u,4u,3u,3u};
@@ -1862,7 +1876,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const auto queue=[&](const StaticBatch& batch,int colorEdge,int surfaceEdge,float rank) {
                 const auto& material=batch.material;
                 prefetchTexture(material.albedoTexture,colorEdge,rank,slots);
-                if (!batch.facadeAtlas && (outdoor->fixtures>.01f || !batch.windowEmission))
+                if (litScene && !batch.facadeAtlas && (outdoor->fixtures>.01f || !batch.windowEmission))
                     prefetchTexture(material.emissiveTexture,colorEdge,rank+4.f,slots);
                 if (surfaceEdge && options_.materialDetail>=2u) {
                     prefetchTexture(material.normalTexture,surfaceEdge,rank+7.f,slots);
@@ -1969,7 +1983,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     if (outdoor) {
         // Subpixel mast lamps use the depth-tested emitter batch. Maintain
         // one small filtered footprint as the physical lens recedes.
-        if (signPower>0.f) for (const V3 tip:world.obstructionLights) {
+        if (showFx && signPower>0.f) for (const V3 tip:world.obstructionLights) {
             if (!view.sees(tip,{1,1,1},buildingLimit)) continue;
             const float metres=rf::length(tip-eye);
             const float footprint=2.45f*roofPixelSlope*rf::dot(tip-eye,view.forward);
@@ -1978,10 +1992,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             addGlow(tip,{red,.0162f*red,.0046f*red,1},radius*roofSpriteScale,signPower,metres,buildingLimit);
         }
         const float signRange=std::min(limit,228.f);
-        if (signPower>0.f) for (std::size_t i=0;i<world.highwaySignLights.size();++i) {
+        if (litScene && signPower>0.f) for (std::size_t i=0;i<world.highwaySignLights.size();++i) {
             if (broken(world.highwaySignLightOwners[i])) continue;
             const auto& fixture=world.highwaySignLights[i];
-            optics.emit(fixture,signPower,.68f);
+            if (showFx) optics.emit(fixture,signPower,.68f);
             const V3 extent{fixture.radius,fixture.radius,fixture.radius};
             const float distanceSquared=boundsDistanceSquared(eye,fixture.position,extent);
             if (distanceSquared>=signRange*signRange || !view.sees(fixture.position,extent,signRange,.5f)) continue;
@@ -2005,7 +2019,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const unsigned slots=options_.localLights>=3u?8u:options_.localLights==2u?4u:0u;
         // The beam illuminates dry surfaces too. Keep daylight contribution
         // only on a wet film and ramp it with the same solar altitude as the lens.
-        const float spillPower=slots?rf::mix(.105f*roadFilm,.23f+.77f*roadFilm,signPower):0.f;
+        const float spillPower=litScene && slots?rf::mix(.105f*roadFilm,.23f+.77f*roadFilm,signPower):0.f;
         world.signalVisibility.query([&](const rf::VisibilityBounds& bounds) {
             return (spillPower>0.f && bounds.distanceSquared(reflectionAnchor)<42.f*42.f) ||
                 lampInView(bounds);
@@ -2026,7 +2040,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (squared>=optics.reach*optics.reach || !view.frustum.intersects(bounds) ||
                 rf::dot(toEye,face)<-.14f) return;
             const float distance=std::sqrt(squared);
-            if (aspect!=SignalAspect::Dark) {
+            if (showFx && aspect!=SignalAspect::Dark) {
                 const float facing=smooth(.04f,.78f,rf::dot(toEye,face)/std::max(distance,.1f));
                 const auto color=signals[bright];
                 addGlow(source,colored(color,5.25f),std::max(.18f,.0018f*std::min(distance,640.f)+.00085f*std::max(0.f,distance-640.f)),
@@ -2070,7 +2084,11 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             renderer_.light(light);
         }
     }
-    if (settings.volumetricFog!=gfx::Quality::Off || (options_.haze && options_.particles>=2)) {
+    if (!litScene) {
+        if (profiling) cityStreamingStats_.finishingMs=stageTime();
+        return;
+    }
+    if (showFx && (settings.volumetricFog!=gfx::Quality::Off || (options_.haze && options_.particles>=2))) {
         std::array<const gfx::FogVolume*,3> closest{};
         std::array<float,3> distanceSquared{};
         distanceSquared.fill(86.f*86.f);
@@ -2110,7 +2128,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             }
         }
     }
-    if (outdoor) appendIndustrialSmoke(sceneSprites_,view,world.industrialChimneys,outdoor->weather.wind,time,limit,
+    if (showFx && outdoor) appendIndustrialSmoke(sceneSprites_,view,world.industrialChimneys,outdoor->weather.wind,time,limit,
         options_.particles);
     std::array<Local,13> fixtures{};
     unsigned fixtureCount=0;
@@ -2141,7 +2159,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if ((!near && light.type!=gfx::LightType::Spot) || brokenLight(id)) return;
         const bool pump=std::binary_search(world.fuelLights.begin(),world.fuelLights.end(),id) ||
             std::binary_search(world.airportFixtureLights.begin(),world.airportFixtureLights.end(),id);
-        if (outdoor && light.type==gfx::LightType::Spot)
+        if (showFx && outdoor && light.type==gfx::LightType::Spot)
             optics.emit(light,pump?rf::mix(.16f,1.f,outdoor->fixtures):outdoor->fixtures,.68f);
         if (!near) return;
         const bool hotel=economyLamps &&

@@ -125,6 +125,19 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     const auto& graphics=renderer_.settings().effective;
     environment.contactShadows=graphics.shadows>=gfx::Quality::High && options_.localLights>=2u;
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
+    const auto submitWorld=[&](const OutdoorLight& outdoor) {
+        renderer_.begin(camera,environment);
+        primeCityView(view);
+        drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);
+        if (race) drawParkedCars(race->parkedTraffic(),view,weather.wetness);
+    };
+    if (renderer_.inspectionStage()<gfx::InspectionStage::Lighting) {
+        environment.atmosphere.time=float(weather.seconds);
+        environment.deltaSeconds=std::min(.1f,dt);
+        submitWorld({weather,0.f,0.f,weather.sunDirection(),0.f,0.f,false,race,alpha,
+            std::clamp(dt,0.f,.1f),preloadView});
+        return {};
+    }
     // Use the requested lighting tier, independent of backend feature
     // reductions and of the player's cloud, post-processing and fog switches.
     const bool refined=options_.renderer.illuminationQuality==gfx::Quality::Ultra && options_.materialDetail>=3u;
@@ -213,10 +226,7 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     const float cameraExposure=rf::mix(1.f,.24f,smooth(0.f,.85f,inspect));
     environment.motionBlurScale=graphics.motionBlur!=gfx::Quality::Off && graphics.motionBlurStrength>0.f?
         speedExposure*cameraExposure*drivingShutterGain(speedEffects.travel,speedEffects.radialBlur):0.f;
-    renderer_.begin(camera,environment);
-    primeCityView(view);
-    drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);
-    if (race) drawParkedCars(race->parkedTraffic(),view,weather.wetness);
+    submitWorld(outdoor);
     const float roadFilm=streetReflections(options_,graphics)==StreetReflections::Off?
         0.f:smooth(.24f,.83f,weather.wetness);
     return {light.headlamps,light.beamScattering,1.f-smooth(-.10f,.055f,environment.sunDirection.y),roadFilm};
@@ -237,7 +247,7 @@ void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,c
             const auto normal=rf::normalized(rf::transformVector(pose,optic.normal));
             const float visible=smooth(.03f,.56f,rf::dot(normal,rf::normalized(eye-position)))*
                 smooth(12.f,38.f,distance)*(1.f-smooth(88.f,108.f,distance))*intact;
-            if (visible>.004f) sceneSprites_.push_back({position+normal*.072f,{}, {4.1f,1.30f,.07f,visible},
+            if (renderer_.inspectionStage()>=gfx::InspectionStage::Effects && visible>.004f) sceneSprites_.push_back({position+normal*.072f,{}, {4.1f,1.30f,.07f,visible},
                 std::max(.063f,optic.radius()*.88f),0.f,0.f,.063f,0.f,gfx::ParticleStyle::Light,{}});
             if (distance>=23.f) continue;
             auto light=gfx::pointLightLumens(position,19.f*intact,3.8f,amber);

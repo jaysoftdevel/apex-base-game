@@ -14,7 +14,8 @@ import sys
 import tempfile
 import zipfile
 
-MAX_BYTES = 80_000_000
+MAX_MB = 50
+MAX_BYTES = MAX_MB * 1_000_000
 BLOCK = 1024*1024
 MARK = b'Apex-GLB-ZIP-v1 '
 EXTRACTION_RECORD = '.apex-extracted.json'
@@ -172,7 +173,13 @@ def write_zip(files, folder, archive, tag):
             raise ValueError(f'ZIP verification failed for {archive.name}')
 
 
+def validate_cap(cap):
+    if not isinstance(cap, int) or not 0 < cap <= MAX_BYTES:
+        raise ValueError(f'The size cap must be between 1 and {MAX_BYTES:,} bytes.')
+
+
 def split(archive, cap):
+    validate_cap(cap)
     total = archive.stat().st_size
     if total <= cap:
         return [archive]
@@ -306,8 +313,7 @@ def verify_archives(folder):
 
 def make_zips(folder, output=None, cap=MAX_BYTES):
     folder = Path(folder).resolve()
-    if not 0 < cap <= MAX_BYTES:
-        raise ValueError('The size cap must be between 1 and 80,000,000 bytes.')
+    validate_cap(cap)
     if not folder.exists() and len(vehicle_roots(folder)) > 1:
         return verify_archives(folder)
     output = Path(output) if output is not None else folder/'vehicle-zips'
@@ -338,8 +344,8 @@ def main():
                              'Place models under player/, NPC/ or PT/. Flat cars default to player. '
                              'With only ZIPs present, verify their contents without modifying them.')
     parser.add_argument('-o','--output', type=Path, help='Dedicated output folder (default FOLDER/vehicle-zips)')
-    parser.add_argument('--max-mb', type=int, default=80, choices=range(1,81), metavar='1..80',
-                        help='Maximum decimal MB per file (default 80)')
+    parser.add_argument('--max-mb', type=int, default=MAX_MB, choices=range(1, MAX_MB+1), metavar=f'1..{MAX_MB}',
+                        help=f'Maximum decimal MB per file including ZIP headers (default {MAX_MB})')
     parser.add_argument('--cook', metavar='BUILD_DIR', type=Path,
                         help='Also validate and convert all sources into BUILD_DIR/glb-cars using the game importer.')
     args = parser.parse_args()

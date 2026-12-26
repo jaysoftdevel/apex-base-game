@@ -1,6 +1,6 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.159 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.160 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
@@ -39,6 +39,26 @@ At long range the skyline uses fixed lights along the actual tower outlines. Nea
 With motion blur enabled, nearby lane markings and roadside objects streak more strongly at motorway speeds. The driving camera protects the player car and keeps the distant road clearer. Nitrous adds a short zoom trail. OpenGL and Direct3D 12 follow scene motion and depth. Direct3D 11 uses a lighter radial filter. Minimal retains its lens zoom without requiring a motion buffer.
 
 The sidewalk tapers before each local ramp. The road surface continues under the deck across both shoulders. This treatment applies to entrances and exits in every graphics preset.
+
+## Benchmark rendering stages
+
+Press `,` to remove one stage and `.` to restore one. The stages are cumulative. The HUD, camera, driving simulation and mesh streaming stay active. Full restores the benchmark preset. Start a live run with `bash benchmark.sh --preset performance` or `benchmark.bat --preset performance`.
+
+| Stage | Work enabled |
+| --- | --- |
+| 1 | Wireframe with position transforms and depth testing |
+| 2 | Solid mesh fill with a flat diagnostic color |
+| 3 | Vertex deformation and normal visualization |
+| 4 | Surface textures, material properties and normal maps |
+| 5 | Lighting, sky and shadows |
+| 6 | Transparency, particles, weather and effects |
+| 7 | Screen-space and temporal processing, including the selected anti-aliasing mode |
+| 8 | Exposure, bloom, post-processing and color grading |
+| 9 | Full preset, including enabled motion blur, depth of field and speed effects |
+
+Each stage respects preset limits and available hardware. The renderer still transfers the scene to the display and draws the interface. An earlier stage cannot cancel commands already submitted to the GPU.
+
+After a run with layer changes, see Rendering layers in the benchmark report or open `render-layers.csv` in the trace folder. It groups timed frames by stage. It skips paused redraws, switch frames, seeks, screenshots and recorded shader compilation or loads. A blank GPU time means no timing result matched the measured frames. The original `drive.csv` retains individual frame timings. For a useful comparison, use the same camera, route segment, preset and weather, and allow time for streaming to settle after switching. The route and traffic can affect results.
 
 ## Live drive benchmark in 0.1.36
 
@@ -477,7 +497,7 @@ The Daybreak 20 uses three detail levels with fitted factory panels, separate la
 
 ### Export one vehicle at a time
 
-Run `python3 -B tools/zip_vehicles.py car-assets/assets/vehicles`. Each GLB gets its own archive under `vehicle-zips/`. Only archives over 80,000,000 bytes are split. Editing one vehicle leaves the other ZIPs untouched. See [the vehicle guide](VEHICLES.md) for staging and failed-push recovery.
+Run `python3 -B tools/zip_vehicles.py car-assets/assets/vehicles`. Each GLB gets its own archive under `vehicle-zips/`. Only archives over 50,000,000 bytes are split. Editing one vehicle leaves the other ZIPs untouched. See [the vehicle guide](VEHICLES.md) for staging and failed-push recovery.
 
 ### Import a new car
 

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zipfile
 
-from zip_vehicles import MAX_BYTES, make_zips
+from zip_vehicles import MAX_BYTES, MAX_MB, make_zips
 
 MIB = 1024**2
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,9 +98,9 @@ def main():
     parser.add_argument('--vehicles', type=Path, default=FOLDER)
     parser.add_argument('--base', help='Remote-tracking branch for the Git audit')
     limits = parser.add_mutually_exclusive_group()
-    limits.add_argument('--max-mb', type=int, default=80, choices=range(1,81), metavar='1..80')
+    limits.add_argument('--max-mb', type=int, default=MAX_MB, choices=range(1, MAX_MB+1), metavar=f'1..{MAX_MB}')
     limits.add_argument('--max-mib', type=int, choices=range(1,100), metavar='1..99',
-                        help='Legacy option. The 80,000,000-byte cap still applies.')
+                        help=f'Legacy option. The {MAX_BYTES:,}-byte cap still applies.')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--audit', action='store_true')
     mode.add_argument('--output', type=Path)
