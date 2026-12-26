@@ -234,7 +234,7 @@ Desktop play tries the installed OpenGL driver first. Hardware-backed Mesa drive
 | `./test.sh` | Run the vehicle simulation and audio tests |
 | `./test.sh --headless` | Run tests in an existing EGL-only build |
 
-Run `./clean.sh` to remove the game's entire build directory, including release, headless, debug, and Windows artifacts there. For an out-of-tree build, pass the same `RACE_BUILD_DIR` used by `build.sh`. The cleaner checks that the custom directory was configured for this source tree. The script leaves the game sources, separate engine folder, and saved profiles in place.
+Run `./clean.sh` to remove the game's entire build directory, including release, headless, debug, and Windows artifacts there. For an out-of-tree build, pass the same `RACE_BUILD_DIR` used by `build.sh`. The cleaner checks that the custom directory was configured for this source tree. The script also removes unchanged vehicle copies generated from ZIPs. It keeps original ZIPs, edited models, hand-added sources, the separate engine folder and saved profiles.
 
 ### Windows source build
 
@@ -257,7 +257,7 @@ run.bat
 | `build.bat --build-tests` | Compile the game and tests for Windows x64 |
 | `test.bat --matrix` | Verify both compiled configurations, including the game version and renderer |
 | `build.bat --dx12 --build-tests` | Force the Direct3D 12 build under `build\win` |
-| `clean.bat` | Remove local build outputs and the Apex Relay build selected by `RACE_BUILD_DIR` |
+| `clean.bat` | Remove local build outputs, unchanged extracted vehicle copies and the build selected by `RACE_BUILD_DIR` |
 
 Release and Debug binaries, their matching SDL DLLs, and assets are under `build\win`. The build records the generated SDL DLL name in each configuration. The launcher checks for that DLL before starting the game. The build reads `engine-relative.txt` when no engine path is given. Use `RACE_BUILD_TYPE` and `RACE_JOBS` for the configuration and job count. The build scripts also accept `--cmake`, `--generator`, and `--toolset`.
 
@@ -481,7 +481,7 @@ Run `python3 -B tools/zip_vehicles.py car-assets/assets/vehicles`. Each GLB gets
 
 ### Import a new car
 
-Put ZIP archives or loose vehicle GLBs in `car-assets/assets/vehicles/` and run the usual build. The pre-build processor automatically extracts the required GLBs and matching JSON sidecars into temporary build storage. A loose GLB takes priority over an archived copy with the same relative path. You can replace the entire fleet. The pre-build processor creates the vehicle catalog, stores the wheel mounts and prepares the meshes for both loose and packaged games. See [the vehicle input guide](VEHICLES.md) for requirements, optional calibration and incremental builds.
+Run the usual build. If `car-assets/assets/vehicles/` has no vehicle inputs, the build restores the player, NPC and PT models from `car-assets/vehicle-zips/assets/vehicles/`. Run the cleaner before rebuilding to refresh unchanged extracted copies after an archive update. You can also supply loose GLBs and ZIPs directly in `car-assets/assets/vehicles/`. The pre-build processor automatically extracts the required GLBs and matching JSON sidecars into temporary build storage. A loose GLB takes priority over an archived copy with the same relative path. You can replace the entire fleet. The pre-build processor creates the vehicle catalog, stores the wheel mounts and prepares the meshes for both loose and packaged games. See [the vehicle input guide](VEHICLES.md) for requirements, optional calibration and incremental builds.
 
 ## Open world
 

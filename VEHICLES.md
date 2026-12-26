@@ -2,7 +2,7 @@
 
 ## Change the fleet
 
-1. Place ZIP archives or loose GLBs in `car-assets/assets/vehicles/`. Use one self-contained car per GLB. The build searches subdirectories, accepts mixed-case extensions and spaces, and allows gaps in numbered filenames. Keep at least one playable car.
+1. Use the ZIP checkout under `car-assets/vehicle-zips/assets/vehicles/` or supply local GLBs or ZIPs in `car-assets/assets/vehicles/`. Use one self-contained car per GLB. The build searches subdirectories, accepts mixed-case extensions and spaces, and allows gaps in numbered filenames. Keep at least one playable car.
 2. Run `python3 -B tools/update_car.py --list` from the checkout root to see the inputs. On Windows use `py -3` in place of `python3`.
 3. With the offline Python package, the build creates build/.venv from bundled wheels. On earlier setups, use the Python interpreter with NumPy and SciPy in place of build/.venv/bin/python throughout this guide. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
 
@@ -12,7 +12,21 @@ The entire lineup can be replaced. The build ignores the earlier sample folder `
 
 If the usual starter or default vehicle is missing, the game uses the first installed player car. For new imports the order follows the relative filename. When dedicated traffic models are missing, traffic uses installed player cars. A career with an unavailable active car uses another owned car or receives the installed starter. Unavailable vehicles stay hidden, and the career keeps their ownership records for when they return.
 
-## Vehicle roles and bus routes in 0.1.63
+## Restore a ZIP checkout
+
+Run `./build.sh` or `build.bat` as usual. The importer first checks `car-assets/assets/vehicles/` for a local fleet. If the folder is missing or contains no GLB, ZIP, split ZIP or legacy fleet, it restores these archives before converting the models. Empty subfolders and Git placeholders are fine.
+
+| Archive directory under `car-assets/vehicle-zips/assets/vehicles/` | Restored files under `car-assets/assets/vehicles/` |
+| --- | --- |
+| `player/` | `player/` |
+| `NPC/` | `NPC/` |
+| `PT/` | `PT/` |
+
+Keep all parts of a split archive together, starting with `.zip.001`. The build verifies the GLBs and matching JSON files as it extracts them, checks for conflicting destinations and keeps the original archives. The source checkout needs space for the extracted files in addition to the converted models in the build tree. No manual extraction is required.
+
+Once a local fleet is present, builds use it directly. To refresh after replacing ZIPs, run `./clean.sh` followed by `./build.sh`, or `clean.bat` followed by `build.bat`. The car-assets component cleaner also clears the extracted copies. The hidden file `.apex-extracted.json` in the vehicle folder records the generated files. Leave it in place for cleanup. The cleaner removes unchanged generated copies and keeps hand-added files, modified models and modified GLB/JSON pairs. If local models remain, those take precedence on the next build. Move them aside first if you want to restore the complete ZIP fleet.
+
+## Vehicle roles and bus routes
 
 Use one vehicle per GLB. The input folder is `car-assets/assets/vehicles/`. Role names are case insensitive. Subfolders, ZIP members, split ZIPs and adjacent JSON overrides are supported.
 
@@ -54,7 +68,7 @@ On Windows use `py -3 tools\zip_vehicles.py car-assets\assets\vehicles`. Packing
 
 ### Build and distribution
 
-Run `./build.sh` or `build.bat`. During configuration, the importer reads each normal or multipart ZIP and extracts its models and matching JSON files into isolated temporary folders under the build tree. It finishes all extractions and CRC checks before starting the first conversion. An unreadable archive or missing part stops the batch. Extracted inputs are removed afterward. Conversion caching remains active.
+For ZIPs stored directly in the local vehicle folder, run `./build.sh` or `build.bat`. During configuration, the importer reads each normal or multipart ZIP and extracts its models and matching JSON files into isolated temporary folders under the build tree. It finishes all extractions and CRC checks before starting the first conversion. An unreadable archive or missing part stops the batch. Extracted inputs are removed afterward. Conversion caching remains active.
 
 The build uses a loose GLB when its relative path matches an archived member. Other archive-only cars are included. Keep vehicle IDs unique within each role. The old v0.1.53 `_github` directory remains a fallback for checkouts that contain only that legacy mirror. If migrating an old collection, restore all desired GLBs before replacing that mirror with per-car ZIPs.
 
@@ -115,11 +129,11 @@ GitHub's [file limit](https://docs.github.com/en/repositories/working-with-files
 
 ## ZIP archives
 
-Leave the original ZIPs in the vehicle folder. A ZIP can contain multiple cars in nested folders. To override settings for a model inside an archive, include the matching JSON beside it in that archive. For example, `City.zip!/Cars/Urban.glb` uses `City.zip!/Cars/Urban.json`. The build lists archive members using `!/`. Keep one source per ID within a role, plus its generated ZIP if needed.
+Leave the original ZIPs in their source directory. A ZIP can contain multiple cars in nested folders. To override settings for a model inside an archive, include the matching JSON beside it in that archive. For example, `City.zip!/Cars/Urban.glb` uses `City.zip!/Cars/Urban.json`. The build lists archive members using `!/`. Keep one source per ID within a role, plus its generated ZIP if needed.
 
 Use unencrypted Stored or Deflate ZIPs with standard forward-slash paths. The importer accepts archived GLBs up to 1 GiB and JSON files up to 8 MiB each. Runtime size limits still apply. It ignores Blender projects, macOS resource forks and other unrelated files. It does not open ZIPs within ZIPs. Every source ZIP needs at least one GLB. Absolute paths, parent traversal, symbolic links, duplicate member paths and damaged data stop the build.
 
-Each configuration extracts the archived inputs before conversion. Unchanged models can reuse their compiled files. Deleting a ZIP removes its models from the next successful build while keeping their slot reservations.
+ZIPs stored directly under the local vehicle folder are extracted into temporary storage on each configuration. Unchanged models can reuse their compiled files. Deleting a ZIP removes its models from the next successful build while keeping their slot reservations.
 
 ## Vehicle build reports
 
@@ -135,7 +149,7 @@ For an unreliable tyre diameter, check the wheel number, estimated diameter and 
 
 ## How the build works
 
-CMake calls `tools/prebuild_cars.py` before compiling the game, vehicle library or vehicle pack. The loose and archived GLBs currently in the vehicle folder determine model membership. An optional same-stem JSON file can adjust an individual GLB. The slot registry preserves saved IDs and the generated manifest records the build outputs. Neither can bring a deleted vehicle back into the lineup. Reconfigure each build directory when sharing a checkout between presets.
+CMake calls `tools/prebuild_cars.py` before compiling the game, vehicle library or vehicle pack. The local vehicle folder determines model membership after any required ZIP restoration. An optional same-stem JSON file can adjust an individual GLB. The slot registry preserves saved IDs and the generated manifest records the build outputs. Neither can bring a deleted vehicle back into the lineup. Reconfigure each build directory when sharing a checkout between presets.
 
 The pre-build validates the batch and writes a header, manifest and vehicle GLBs under `<build>/glb-cars/`. The manifest records source and output fingerprints and, for new conversions, dimensions, triangle counts, lights and image counts. Only changed inputs or damaged outputs need a new conversion. The loose build and release pack read the same manifest. A failed conversion stops configuration before publishing any car from that batch.
 

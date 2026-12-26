@@ -75,13 +75,16 @@ def build(component, arguments):
 def clean(component):
     parent = ROOT / "build" / "components" / component
     reject_links(parent)
-    if not parent.exists():
+    if component != 'car-assets' and not parent.exists():
         return
     paths = [directory(component, name) for name in
              ("win", "release", "debug", "release-headless", "debug-headless")]
     paths = [path for path in paths if path.exists()]
     for path in paths:
         verify_owner(path, component)
+    if component == "car-assets":
+        from vehicle_extract import clean_extracted
+        clean_extracted(ROOT)
     for path in paths:
         shutil.rmtree(path)
         print(f"Removed {path}")

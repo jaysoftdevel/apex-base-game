@@ -13,12 +13,13 @@ sys.path.insert(0, str(ROOT / "tools"))
 import update_car as cars
 from check_assets import calibrated_vehicle, vehicle_document
 from vehicle_inputs import vehicle_inputs
+from zip_vehicles import vehicle_roots
 
 
 class UpdateCarTests(unittest.TestCase):
     def test_all_shipped_mounts(self):
         folder = ROOT / "car-assets/assets/vehicles"
-        if not folder.exists():
+        if not any(root.is_dir() for root in vehicle_roots(folder)):
             self.skipTest("No car-assets checkout")
         with tempfile.TemporaryDirectory() as scratch:
             for item in vehicle_inputs(folder):

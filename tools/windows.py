@@ -431,6 +431,8 @@ def clean(root):
             if output != default and default not in output.parents and output.exists():
                 owned_build(root, output, release)
                 outputs.add(output)
+        from vehicle_extract import clean_extracted
+        clean_extracted(root)
         for path in sorted(outputs):
             if path.is_dir():
                 shutil.rmtree(path)

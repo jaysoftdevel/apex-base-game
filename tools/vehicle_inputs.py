@@ -1,5 +1,5 @@
 """Discover loose and packaged vehicle sources without changing car-assets."""
-from zip_vehicles import JoinedZip, MARK, folder_role, vehicle_role
+from zip_vehicles import JoinedZip, MARK, folder_role, vehicle_role, vehicle_roots
 from contextlib import contextmanager
 import io
 import re
@@ -24,6 +24,14 @@ def archive(path):
         raise ValueError(f'Cannot read vehicle ZIP {path}: {exc}') from exc
 
 
+def source_name(path, folder):
+    # Keep existing labels and cache keys. Distinguish the external ZIP tree
+    # without storing absolute paths in reports, manifests or fingerprints.
+    if path.is_relative_to(folder):
+        return path.relative_to(folder).as_posix()
+    return path.relative_to(folder.parents[1]).as_posix()
+
+
 @dataclass(frozen=True)
 class VehicleInput:
     path: Path
@@ -32,7 +40,7 @@ class VehicleInput:
     role: str = 'player'
 
     def label(self, folder):
-        name = self.path.relative_to(folder).as_posix()
+        name = source_name(self.path, folder)
         return name + '!/' + self.member if self.member else name
 
     @contextmanager
@@ -122,26 +130,49 @@ def archived_models(path, folders=()):
     return models
 
 
+def source_paths(folder, roots):
+    # An existing fleet is authoritative, even if a stale external ZIP is
+    # corrupt. Empty role directories and .gitkeep files are not a fleet.
+    for root in roots:
+        found = False
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob('*')):
+            rel = path.relative_to(root)
+            if rel.parts[0] == '_github' or '__MACOSX' in rel.parts or path.name.startswith('._'):
+                continue
+            # Only ZIPs belong to the component export. Do not treat stray
+            # unpacked copies or the component's other assets as new models.
+            if (path.suffix.lower() == '.zip' or re.search(r'\.zip\.[0-9]{3}$', path.name, re.I)
+                    or (root == folder and path.suffix.lower() in ('.glb', '.json'))):
+                if path.is_file():
+                    if path.suffix.lower() != '.json':
+                        found = True
+                    yield root, path
+        if found or (root/'_github/vehicles.json').is_file():
+            break
+
+
 def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_error=None, optional=False,
                    role=None):
-    if not folder.is_dir():
-        raise ValueError(f'Missing car model folder {folder}')
+    roots = vehicle_roots(folder)
+    if not any(root.is_dir() for root in roots):
+        raise ValueError('Missing car model folder ' + ' or '.join(map(str, roots)))
     files = []
     packed = folder/'_github'
     broken = False
-    paths = [p for p in sorted(folder.rglob('*')) if packed not in p.parents and p.is_file()
-             and not p.name.startswith('._') and '__MACOSX' not in p.relative_to(folder).parts]
+    paths = list(source_paths(folder, roots))
     sidecars = {}
-    for path in paths:
+    for _, path in paths:
         if path.suffix.lower() == '.json':
             sidecars.setdefault((path.parent, path.stem.casefold()), []).append(path)
-    for path in paths:
-        if path.suffix.lower() not in ('.glb', '.zip') and not re.search(r'\.zip\.[0-9]{3}$', path.name, re.I):
+    for root, path in paths:
+        if path.suffix.lower() == '.json':
             continue
         try:
             if path.is_symlink():
                 raise ValueError(f'Unsafe symbolic link in vehicle sources: {path}')
-            folders = (role or folder.name, *path.relative_to(folder).parts[:-1])
+            folders = (role or root.name, *path.relative_to(root).parts[:-1])
             if path.suffix.lower() == '.glb':
                 matches = sidecars.get((path.parent, path.stem.casefold()), [])
                 if len(matches) > 1 or (matches and matches[0].is_symlink()):
@@ -159,7 +190,7 @@ def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_err
         except (ValueError, OSError) as exc:
             if on_error is None:
                 raise
-            on_error(path.relative_to(folder).as_posix(), 'archive', exc)
+            on_error(source_name(path, folder), 'archive', exc)
             broken = True
     # Local authoring inputs are authoritative. Only a source-free checkout
     # consumes the generated mirror. Never combine both copies of a vehicle.
@@ -173,7 +204,8 @@ def vehicle_inputs(folder, *, originals_only=False, include_copies=False, on_err
         if len(files) != manifest['models']:
             raise ValueError(f'Vehicle count differs from {packed}/vehicles.json')
     if not files and not broken and not optional:
-        raise ValueError(f'No GLB models in {folder}. Add at least one original GLB or vehicle ZIP.')
+        raise ValueError('No GLB models in ' + ' or '.join(map(str, roots))
+                         + '. Add at least one playable GLB or vehicle ZIP.')
     # Changing the archive grouping should not reorder equally laid-out fleets.
     def order(item):
         name = item.member or item.label(folder)

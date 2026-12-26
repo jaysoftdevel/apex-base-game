@@ -10,6 +10,7 @@ import re
 import sys
 import shutil
 from vehicle_inputs import select_inputs, vehicle_inputs
+from zip_vehicles import vehicle_roots
 from check_assets import (vehicle_document, calibrated_vehicle, check_cooked_size, check_compiled_vehicle,
                           IMPORTED_VEHICLES, TRAFFIC_VARIANTS)
 import tempfile
@@ -174,7 +175,8 @@ def fix_for(stage, message):
     if 'numpy' in text or 'scipy' in text:
         return 'Install NumPy and SciPy in the Python interpreter used by CMake.'
     if 'no glb models' in text or 'missing car model folder' in text or 'playable car' in text:
-        return 'Provide at least one playable car under car-assets/assets/vehicles as a GLB or complete ZIP.'
+        return ('Provide a complete ZIP or split set under car-assets/vehicle-zips/assets/vehicles/player/ '
+                'or a GLB or ZIP under car-assets/assets/vehicles/player/.')
     if 'space left' in text or 'permission denied' in text:
         return 'Check disk space and read/write permissions for the indicated path.'
     if 'invalid vehicle name' in text:
@@ -246,7 +248,7 @@ def retry_entry(cache, key, relative):
 
 
 def build(source, output, registry):
-    if source == output or source in output.parents or output in source.parents:
+    if any(p == output or p in output.parents or output in p.parents for p in vehicle_roots(source)):
         raise ValueError('Keep vehicle source and build directories separate')
     report = BatchReport(output)
     cars = None
@@ -260,6 +262,15 @@ def build(source, output, registry):
 
 def process_batch(source, output, registry, report):
     inputs = vehicle_inputs(source, include_copies=True, on_error=report.fail)
+    if inputs and not inputs[0].path.is_relative_to(source):
+        # The input directory is absent or has no models. Publish a checked
+        # export once, then use exactly the same loose importer on all builds.
+        from vehicle_extract import restore
+        if not report.errors:
+            restore(source, vehicle_roots(source)[1], inputs, report)
+        if report.errors:
+            return None
+        inputs = vehicle_inputs(source, include_copies=True, on_error=report.fail)
     traffic = source.parent/'NPC-vehicles'
     extra = vehicle_inputs(traffic, include_copies=True, optional=True,
               on_error=lambda name, step, exc: report.fail('NPC-vehicles/'+name, step, exc)) if traffic.is_dir() else []

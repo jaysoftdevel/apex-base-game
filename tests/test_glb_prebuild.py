@@ -332,6 +332,136 @@ class Cars(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Cannot isolate wheel'):
             running_gear(p[:3], f[:1], {})
 
+    def test_external_vehicle_zip_checkout(self):
+        import zip_vehicles as pack
+        assets = self.root/'car-assets'
+        self.src = assets/'assets/vehicles'
+        archives = assets/'vehicle-zips/assets/vehicles'
+        fixture(self.a, 'city')
+        for role in ('player', 'NPC', 'PT'):
+            (archives/role).mkdir(parents=True)
+            with zipfile.ZipFile(archives/role/'City.zip', 'w') as z:
+                z.write(self.a, 'City.glb')
+                z.writestr('City.json', json.dumps({'name': role + ' model'}))
+        parts = pack.split(archives/'PT/City.zip', 500)
+        original = {p: p.read_bytes() for p in archives.rglob('*') if p.is_file()}
+        check_assets.check_source(self.root, 'car-assets')
+        rows = self.build()
+        self.assertEqual({key: row['role'] for key, row in rows.items()},
+                         {'glb-city': 'player', 'npc-glb-city': 'npc', 'pt-glb-city': 'pt'})
+        self.assertEqual(rows['pt-glb-city']['name'], 'PT model')
+        self.assertEqual(json.loads(self.ids.read_text()), ['glb-city'])
+        check_assets.check_vehicles(self.out, runtime=True)
+        with patch.object(packages, 'GAME', self.root), patch.object(packages, 'VEHICLE_ASSETS', assets/'assets'):
+            target = self.root/'vehicles.pak'
+            packages.pack_component('vehicle', target)
+            self.assertEqual(packages.HEADER.unpack_from(target.read_bytes())[2], 3)
+        from vehicle_extract import clean_extracted
+        for role in ('player', 'NPC', 'PT'):
+            self.assertEqual((self.src/role/'City.glb').read_bytes(), self.a.read_bytes())
+            self.assertEqual(json.loads((self.src/role/'City.json').read_text())['name'], role + ' model')
+        self.assertEqual(original, {p: p.read_bytes() for p in archives.rglob('*') if p.is_file()})
+        before = self.published()
+        parts[1].unlink()
+        # A local fleet must work without the original ZIPs or a second extraction.
+        with patch.object(cars, 'convert', side_effect=AssertionError('unexpected conversion')):
+            self.assertEqual(self.build(), rows)
+        clean_extracted(self.root)
+        self.assertFalse(self.src.exists())
+        with self.assertRaisesRegex(ValueError, 'Incomplete split ZIP'):
+            self.build()
+        self.assertFalse(self.src.exists())
+        self.assertEqual(self.published(), before)
+        parts[1].write_bytes(original[parts[1]])
+        self.src.mkdir(parents=True)
+        (self.src/'.gitkeep').touch()
+        self.assertEqual(self.build(), rows)
+        clean_extracted(self.root)
+        self.assertEqual(list(self.src.iterdir()), [self.src/'.gitkeep'])
+
+    def test_component_zip_restore_and_clean_edits(self):
+        import zip_vehicles as pack
+        from vehicle_extract import clean_extracted
+        assets = self.root/'car-assets'
+        self.src = assets/'assets/vehicles'
+        for role in ('player', 'NPC', 'PT'):
+            (self.src/role/'Class A').mkdir(parents=True)
+            fixture(self.src/role/'Class A/City.glb', 'city')
+        (self.src/'NPC/Class A/City.json').write_text('{"name":"NPC"}')
+        pack.make_zips(assets)
+        clean_extracted(self.root)
+        self.assertEqual(len(list(self.src.rglob('*.glb'))), 3)
+        for file in self.src.rglob('*'):
+            if file.is_file():
+                file.unlink()
+        rows = self.build()
+        self.assertEqual(set(rows), {'glb-city', 'npc-glb-city', 'pt-glb-city'})
+        self.assertTrue(rows['pt-glb-city']['publicTransport'])
+        self.assertEqual(rows['npc-glb-city']['name'], 'NPC')
+        self.assertTrue((self.src/'PT/Class A/City.glb').exists())
+        self.assertFalse((self.src/'assets').exists())
+        new = self.src/'player/Extra.glb'
+        fixture(new, 'extra')
+        edited = self.src/'player/Class A/City.glb'
+        fixture(edited, 'edited')
+        side = self.src/'NPC/Class A/City.json'
+        side.write_text('{"name":"Changed"}')
+        clean_extracted(self.root)
+        clean_extracted(self.root)
+        self.assertFalse((self.src/'PT/Class A/City.glb').exists())
+        self.assertTrue(new.exists() and edited.exists() and side.with_suffix('.glb').exists())
+        self.assertEqual(json.loads(side.read_text())['name'], 'Changed')
+        self.assertEqual(set(self.build()), {'glb-edited', 'glb-extra', 'npc-glb-city'})
+
+    def test_external_zip_transaction(self):
+        from vehicle_extract import clean_extracted
+        assets = self.root/'car-assets'
+        self.src = assets/'assets/vehicles'
+        archives = assets/'vehicle-zips/assets/vehicles/player'
+        archives.mkdir(parents=True)
+        fixture(self.a, 'city')
+        for name in ['one.zip', 'two.zip']:
+            with zipfile.ZipFile(archives/name, 'w') as z:
+                z.write(self.a, 'player/City.glb')
+        with self.assertRaisesRegex(ValueError, 'Multiple ZIP members'):
+            self.build()
+        self.assertFalse(self.src.exists())
+        with zipfile.ZipFile(archives/'two.zip', 'w') as z:
+            z.write(self.a, '../Escape.glb')
+        with self.assertRaisesRegex(ValueError, 'Unsafe vehicle ZIP'):
+            self.build()
+        self.assertFalse(self.src.exists())
+        (archives/'two.zip').unlink()
+        self.src.mkdir(parents=True)
+        victim = self.root/'keep.glb'
+        victim.write_bytes(b'copy')
+        marker = self.src/'.apex-extracted.json'
+        bad = 'player/../../../../keep.glb'
+        marker.write_text(json.dumps({'format':'Apex extracted vehicles 1',
+                                      'models':{bad:{bad:cars.digest(victim)}}}))
+        with self.assertRaisesRegex(ValueError, 'Unsafe vehicle destination'):
+            clean_extracted(self.root)
+        self.assertEqual(victim.read_bytes(), b'copy')
+        self.assertTrue(marker.exists())
+
+    def test_default_zip_cook_preserves_sources(self):
+        import zip_vehicles as pack
+        assets = self.root/'car-assets'
+        self.src = assets/'assets/vehicles'
+        archives = assets/'vehicle-zips/assets/vehicles/player'
+        archives.mkdir(parents=True)
+        fixture(self.a, 'city')
+        with zipfile.ZipFile(archives/'City.zip', 'w') as z:
+            z.write(self.a, 'assets/vehicles/player/City.glb')
+        for option in ([], [], [str(archives.parent)]):
+            args = ['zip_vehicles.py', *option, '--cook', str(self.out)]
+            with patch.object(pack, 'DEFAULT_FOLDER', self.src), patch.object(sys, 'argv', args):
+                pack.main()
+        self.assertTrue((self.src/'player/City.glb').exists())
+        self.assertFalse((self.src/'vehicle-zips').exists())
+        self.assertTrue((self.out/'glb-cars/vehicles/glb-city.glb').is_file())
+        self.assertEqual(json.loads((assets/'glb-slots.json').read_text()), ['glb-city'])
+
     def test_zip_only_and_mixed_rebuild(self):
         vehicles = self.root/'car-assets/assets/vehicles'
         vehicles.mkdir(parents=True)

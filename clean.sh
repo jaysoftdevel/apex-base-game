@@ -30,6 +30,10 @@ if [[ -n ${RACE_BUILD_DIR:-} && ( -e $RACE_BUILD_DIR || -L $RACE_BUILD_DIR ) ]];
     fi
 fi
 
+if [[ -f "$relay_root/car-assets/assets/vehicles/.apex-extracted.json" ]]; then
+    python3 -B "$relay_root/tools/vehicle_extract.py" --clean
+fi
+
 for relay_path in "$relay_default" "$relay_custom"; do
     if [[ -n $relay_path && -d $relay_path ]]; then
         rm -rf -- "$relay_path"

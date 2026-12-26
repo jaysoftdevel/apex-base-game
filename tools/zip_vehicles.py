@@ -17,6 +17,7 @@ import zipfile
 MAX_BYTES = 80_000_000
 BLOCK = 1024*1024
 MARK = b'Apex-GLB-ZIP-v1 '
+EXTRACTION_RECORD = '.apex-extracted.json'
 DEFAULT_FOLDER = Path(__file__).resolve().parents[1]/'car-assets'/'assets'/'vehicles'
 ROLE_FOLDERS = {
     'player': 'player', 'player-cars': 'player', 'player-vehicles': 'player',
@@ -24,6 +25,13 @@ ROLE_FOLDERS = {
     'pt': 'pt', 'pt-cars': 'pt', 'pt-vehicles': 'pt',
     'public-transport': 'pt', 'public-transport-cars': 'pt', 'public-transport-vehicles': 'pt',
 }
+
+
+def vehicle_roots(folder):
+    """Only the project's standard input has a second, archive-only root."""
+    if folder.parts[-3:] == ('car-assets', 'assets', 'vehicles'):
+        return folder, folder.parents[1]/'vehicle-zips/assets/vehicles'
+    return (folder,)
 
 
 def folder_role(name):
@@ -297,15 +305,17 @@ def verify_archives(folder):
 
 
 def make_zips(folder, output=None, cap=MAX_BYTES):
-    folder = Path(folder).resolve(strict=True)
+    folder = Path(folder).resolve()
+    if not 0 < cap <= MAX_BYTES:
+        raise ValueError('The size cap must be between 1 and 80,000,000 bytes.')
+    if not folder.exists() and len(vehicle_roots(folder)) > 1:
+        return verify_archives(folder)
     output = Path(output) if output is not None else folder/'vehicle-zips'
     if output.is_symlink():
         raise ValueError('The output directory cannot be a symbolic link.')
     output = output.resolve()
     if not folder.is_dir() or folder == output or output in folder.parents:
         raise ValueError('Use an input folder and a separate output directory.')
-    if not 0 < cap <= MAX_BYTES:
-        raise ValueError('The size cap must be between 1 and 80,000,000 bytes.')
     models = scan(folder, output)
     if not models:
         return verify_archives(folder)
@@ -323,7 +333,8 @@ def make_zips(folder, output=None, cap=MAX_BYTES):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', nargs='?', default=DEFAULT_FOLDER, type=Path,
-                        help='Search recursively (default car-assets/assets/vehicles). '
+                        help='Search car-assets/assets/vehicles and check ZIP-only exports in '
+                             'car-assets/vehicle-zips/assets/vehicles by default. '
                              'Place models under player/, NPC/ or PT/. Flat cars default to player. '
                              'With only ZIPs present, verify their contents without modifying them.')
     parser.add_argument('-o','--output', type=Path, help='Dedicated output folder (default FOLDER/vehicle-zips)')
@@ -334,19 +345,25 @@ def main():
     args = parser.parse_args()
     if args.cook is not None:
         root = DEFAULT_FOLDER.parents[2]
-        source = args.folder.resolve(strict=True)
+        source = args.folder.resolve()
+        installed = source in (*vehicle_roots(DEFAULT_FOLDER.resolve()), DEFAULT_FOLDER.resolve().parents[1])
+        if installed:
+            source = DEFAULT_FOLDER.resolve()
         cooked = (args.cook/'glb-cars').resolve()
-        if source == cooked or source in cooked.parents or cooked in source.parents:
+        if any(p == cooked or p in cooked.parents or cooked in p.parents for p in vehicle_roots(source)):
             parser.error('Choose a build directory outside the vehicle source tree.')
         if (root/'python-wheels').is_dir() and (root/'tools/offline_python.py').is_file():
             from offline_python import run_in_environment
             run_in_environment()
-    make_zips(args.folder, args.output, args.max_mb*1_000_000)
+    # A previous build may have restored the checked-in ZIPs. A repeat
+    # --cook should consume those files without packing a second set of ZIPs.
+    if not (args.cook is not None and installed and args.output is None
+            and (source/EXTRACTION_RECORD).is_file()):
+        make_zips(args.folder, args.output, args.max_mb*1_000_000)
     if args.cook is not None:
         from prebuild_cars import build
         # A standalone conversion trial must never reserve slots in a
         # different fleet's game save registry.
-        installed = source == DEFAULT_FOLDER.resolve()
         registry = (root/'car-assets' if installed else cooked)/'glb-slots.json'
         try:
             build(source, cooked, registry)

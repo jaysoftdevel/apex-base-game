@@ -1,25 +1,15 @@
 # The C++ fleet size is a compile-time constant. Finish the GLB batch at
 # configure time, before generating build rules or compiling any target.
-# Override obsolete 0.1.49 cache entries. Never union this folder with the old
-# sample directory, previous build outputs or a hard-coded asset roster.
+# Pass the logical fleet root even on ZIP-only checkouts. vehicle_inputs.py
+# also reads the component-level export, just like preflight and packaging.
 unset(APEX_CAR_INPUT CACHE)
 set(APEX_CAR_INPUT "${CMAKE_SOURCE_DIR}/car-assets/assets/vehicles")
+set(APEX_CAR_ARCHIVES "${CMAKE_SOURCE_DIR}/car-assets/vehicle-zips/assets/vehicles")
 set(APEX_GLB_BUILD "${CMAKE_BINARY_DIR}/glb-cars")
 set(glb_registry "${CMAKE_SOURCE_DIR}/car-assets/glb-slots.json")
 set(glb_driver "${CMAKE_SOURCE_DIR}/tools/prebuild_cars.py")
 set(glb_checklist "${CMAKE_SOURCE_DIR}/tools/vehicle_checklist.py")
 set(glb_converter "${CMAKE_SOURCE_DIR}/tools/glb_vehicle.py")
-# Watch every role recursively, including sidecars and multipart ZIPs.
-file(GLOB_RECURSE glb_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false
-    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[gG][lL][bB]"
-    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[jJ][sS][oO][nN]"
-    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[zZ][iI][pP]"
-    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[zZ][iI][pP].[0-9][0-9][0-9]"
-    "${APEX_CAR_INPUT}/*.[gG][lL][bB]" "${APEX_CAR_INPUT}/*.[jJ][sS][oO][nN]"
-    "${APEX_CAR_INPUT}/*.[zZ][iI][pP]" "${APEX_CAR_INPUT}/*.[zZ][iI][pP].[0-9][0-9][0-9]")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${glb_driver}" "${glb_converter}" "${glb_checklist}" "${CMAKE_SOURCE_DIR}/tools/check_assets.py"
-    "${CMAKE_SOURCE_DIR}/tools/vehicle_inputs.py" "${CMAKE_SOURCE_DIR}/tools/zip_vehicles.py" ${glb_sources})
 if(NOT JSD_GUARD_PYTHON)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(JSD_GUARD_PYTHON "${Python3_EXECUTABLE}")
@@ -37,6 +27,21 @@ endif()
 if(NOT "${glb_result}" STREQUAL "0")
     message(FATAL_ERROR "Vehicle import failed (${glb_result}). See the diagnostics above and ${APEX_GLB_BUILD}/vehicle-report.txt")
 endif()
+# Capture dependencies after the first extraction so the generated inputs
+# do not trigger a second configure. Watch every ZIP part and every role.
+file(GLOB_RECURSE glb_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false
+    "${APEX_CAR_ARCHIVES}/*.[zZ][iI][pP]"
+    "${APEX_CAR_ARCHIVES}/*.[zZ][iI][pP].[0-9][0-9][0-9]"
+    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[gG][lL][bB]"
+    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[jJ][sS][oO][nN]"
+    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[zZ][iI][pP]"
+    "${CMAKE_SOURCE_DIR}/car-assets/assets/NPC-vehicles/*.[zZ][iI][pP].[0-9][0-9][0-9]"
+    "${APEX_CAR_INPUT}/*.[gG][lL][bB]" "${APEX_CAR_INPUT}/*.[jJ][sS][oO][nN]"
+    "${APEX_CAR_INPUT}/*.[zZ][iI][pP]" "${APEX_CAR_INPUT}/*.[zZ][iI][pP].[0-9][0-9][0-9]")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/tools/vehicle_extract.py"
+    "${glb_driver}" "${glb_converter}" "${glb_checklist}" "${CMAKE_SOURCE_DIR}/tools/check_assets.py"
+    "${CMAKE_SOURCE_DIR}/tools/vehicle_inputs.py" "${CMAKE_SOURCE_DIR}/tools/zip_vehicles.py" ${glb_sources})
 if(EXISTS "${glb_registry}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${glb_registry}")
 endif()
