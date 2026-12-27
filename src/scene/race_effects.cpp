@@ -206,11 +206,14 @@ void RaceEffects::release(gfx::Renderer& renderer) {
     if (treadMask_.value) renderer.destroyTexture(treadMask_);
     treadMask_={};
 }
+RaceEffects::RaceEffects():particles_(wet_wake::budget[2]) {}
+
 void RaceEffects::configure(unsigned density,bool markings,bool minimalMist) {
     density=std::min(density,3u);
     if (density_!=density || minimalMist_!=minimalMist) {
         minimalMist_=minimalMist;
         emitClock_=0.f;
+        if (density_!=density) particles_.resetBudget(wet_wake::budget[density]);
         density_=density;
         grind_={};
         contactLumens_=0.f;
@@ -224,7 +227,7 @@ void RaceEffects::configure(unsigned density,bool markings,bool minimalMist) {
 }
 void RaceEffects::ageParticles(float dt) {
     contactLumens_*=std::exp(-43.f*dt);
-    for (auto& p:particles_) {
+    for (auto& p:particles_.active()) {
         p.time+=dt;
         if (p.sprite.style==gfx::ParticleStyle::Spark && !p.sprite.flight) {
             wall::integrate(p.sprite.position,p.sprite.velocity,dt,p.drag,p.emberFloor,p.time);
@@ -239,7 +242,7 @@ void RaceEffects::ageParticles(float dt) {
         p.sprite.velocity=p.drift+(p.sprite.velocity-p.drift)/(1.f+p.drag*dt)+V3{0,p.gravity*dt,0};
         p.sprite.position+=p.sprite.velocity*dt;
     }
-    std::erase_if(particles_,[](const Particle& p){return p.time>=p.lifetime;});
+    particles_.eraseIf([](const Particle& p){return p.time>=p.lifetime;});
 }
 bool RaceEffects::emitInterval(float dt) {
     emitClock_+=dt;
@@ -767,10 +770,10 @@ void RaceEffects::draw(gfx::Renderer& renderer,const ViewBounds& view,std::vecto
     }
     // Drop impacted particles permanently. Hiding them for one frame only
     // would allow wind to carry a dead drop out from under the roof again.
-    std::erase_if(particles_,[&](const Particle& p) {
+    particles_.eraseIf([&](const Particle& p) {
         return p.sprite.style==gfx::ParticleStyle::Rain && rainStreakBlocked(cover,p.sprite);
     });
-    for (const auto& p:particles_) {
+    for (const auto& p:particles_.active()) {
         auto s=p.sprite;
         if (!s.flight) {
             const V3 delta=s.position-view.origin;

@@ -456,8 +456,29 @@ class Writer:
     def accessor(self, data, kind, position=False):
         index = kind == 'SCALAR'
         arr = np.asarray(data, dtype='<u4' if index else '<f4')
-        item = dict(bufferView=self.view(arr.tobytes()), type=kind, componentType=5125 if index else 5126,
-                    count=len(arr))
+        # Keep seam-critical positions and repeating UVs in float32. Each
+        # attribute has its own aligned view so no runtime repack is needed.
+        component, normalized, stride = (5125 if index else 5126), False, 0
+        if index and arr.size and arr.max() < 65535:
+            arr, component = arr.astype('<u2'), 5123
+        elif kind == 'VEC3' and not position:
+            # KHR_mesh_quantization requires 4-byte alignment even for VEC3.
+            packed = np.zeros((len(arr), 4), dtype='<i2')
+            packed[:, :3] = np.rint(np.clip(arr, -1., 1.) * 32767.)
+            arr, component, normalized, stride = packed, 5122, True, 8
+            for key in ('extensionsUsed', 'extensionsRequired'):
+                extensions = self.g.setdefault(key, [])
+                if 'KHR_mesh_quantization' not in extensions:
+                    extensions.append('KHR_mesh_quantization')
+        elif kind in ('VEC2', 'VEC4') and arr.size and arr.min() >= 0. and arr.max() <= 1.:
+            arr = np.rint(arr * 65535.).astype('<u2')
+            component, normalized = 5123, True
+        view = self.view(arr.tobytes())
+        if stride:
+            self.g['bufferViews'][view]['byteStride'] = stride
+        item = dict(bufferView=view, type=kind, componentType=component, count=len(arr))
+        if normalized:
+            item['normalized'] = True
         if position:
             item.update(min=arr.min(0).tolist(), max=arr.max(0).tolist())
         self.g['accessors'].append(item)

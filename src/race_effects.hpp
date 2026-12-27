@@ -4,6 +4,7 @@
 #include "race.hpp"
 
 #include <deque>
+#include <frontier/object_pool.hpp>
 
 namespace relay {
 
@@ -14,6 +15,7 @@ class VehicleFitment;
 
 class RaceEffects {
 public:
+    RaceEffects();
     void update(const Race&,std::span<const RaceImpact>,float dt,std::span<const RoadsideImpact> roadside={});
     void sampleTires(const Race&,const PavingGrid* paving=nullptr);
     std::optional<unsigned> takeExhaustSample();
@@ -77,7 +79,7 @@ private:
         const jsd::PhysicsWorld*);
     void rainParticles(V3 position,V3 velocity,const WeatherFrame&,float dt);
     void clearMarks();
-    std::vector<Particle> particles_;
+    rf::ObjectPool<Particle> particles_;
     unsigned density_=2;
     bool minimalMist_{};
     bool dustTrails_=true;

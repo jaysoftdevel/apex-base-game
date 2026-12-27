@@ -1,8 +1,16 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.160 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.161 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Visibility, foliage and vehicle storage in 0.1.66
+
+This performance release starts from 0.1.65. The first build recooks vehicle GLBs with quantized normals and unit-range attributes. Vehicle positions and original files stay untouched. The release linker discards unused sections while retaining runtime catalogs.
+
+Drive past the highway groves to see the three tree detail levels. A shared cutout atlas covers distant trees. The city lighting and façade queries now propagate clip-plane masks. Static sky response is baked during world preparation and dynamic lights remain active. Weather adds synthesized wind and rain to the existing vehicle ambience.
+
+Build the CMake target `relay-scene-efficiency-tests` to check visibility, baked light, atlas generation, LOD transitions, particle reuse and stereo synthesis. The vehicle conversion tests are in `tests/test_vertex_storage.py`.
 
 ## Glassport Stadium
 

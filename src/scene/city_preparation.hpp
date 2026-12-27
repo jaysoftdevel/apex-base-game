@@ -32,6 +32,9 @@ struct CityPreparation {
         std::vector<Candidate> candidates;
         void reset() { props.clear(); candidates.clear(); }
     };
+    // Written by the submission thread only. Mesh IDs can be reordered
+    // when building a BVH, so each grove has an independent, stable ID.
+    std::vector<unsigned char> distantGroves;
     std::vector<Tile> tiles;
     std::vector<Subtree> work;
     std::vector<Selection> results;

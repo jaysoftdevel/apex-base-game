@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "grove_lod.hpp"
 #include "city/stadium.hpp"
 #include "stream_roots.hpp"
 #include "city_shadows.hpp"
@@ -1140,8 +1141,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             // selection would make patches of light chase the camera.
             std::array<Local,9u> ridgeLamps{};
             unsigned keyCount=0,accentCount=0,ridgeCount=0;
-            world.monumentLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
-                if (!lampInView(bounds)) return;
+            world.monumentLightVisibility.queryFrustum(view.frustum,view.origin,optics.reach,
+                [&](unsigned index,const rf::VisibilityBounds&) {
                 const auto& fixture=world.monumentSpots[index];
                 if (showFx) optics.emit(fixture.light,monumentPower,fixture.ridge?.30f:.65f);
                 if (fixture.accent && !accentSlots) return;
@@ -1168,8 +1169,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             unsigned count=0;
             // Share the existing nearest-light budget without treating fixed
             // station fixtures as destructible roadside furniture.
-            const auto considerPath=[&](unsigned source,const rf::VisibilityBounds& bounds) {
-                if (!lampInView(bounds)) return;
+            const auto considerPath=[&](unsigned source) {
                 const auto& light=world.lights[source];
                 const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
                 if (distance<walkReach) {
@@ -1181,12 +1181,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                     addGlow(light.position,colored(light.color,3.5f),std::max(.19f,.0012f*distance),
                         lampStrength*.38f*smooth(5.f,32.f,distance),distance,optics.reach);
             };
-            world.walkwayLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+            world.walkwayLightVisibility.queryFrustum(view.frustum,view.origin,optics.reach,
+                [&](unsigned index,const rf::VisibilityBounds&) {
                 const auto source=world.walkwayLights[index];
-                if (!brokenLight(source)) considerPath(source,bounds);
+                if (!brokenLight(source)) considerPath(source);
             });
-            world.plazaLightVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
-                considerPath(world.plazaLights[index],bounds);
+            world.plazaLightVisibility.queryFrustum(view.frustum,view.origin,optics.reach,
+                [&](unsigned index,const rf::VisibilityBounds&) {
+                considerPath(world.plazaLights[index]);
             });
             submitAccent(std::span(paths).first(count),slots,7.f);
             // Entry optics are independent of streamed door trim and
@@ -1197,9 +1199,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             unsigned entryCount=0;
             const FixtureOptics homes{view,sceneSprites_,std::min(houseOpticRange(tier),buildingLimit),
                 optics.extinction};
-            const auto entryVisible=[&](const rf::VisibilityBounds& bounds){return homes.visible(bounds);};
-            world.entryLightVisibility.query(entryVisible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
-                if (!entryVisible(bounds)) return;
+            world.entryLightVisibility.queryFrustum(view.frustum,view.origin,homes.reach,
+                [&](unsigned index,const rf::VisibilityBounds&) {
                 const auto id=world.entryLights[index];
                 if (brokenLight(id)) return;
                 const auto& light=world.lights[id];
@@ -1219,8 +1220,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const auto reach=std::array{105.f,165.f,230.f,320.f}[tier];
             std::array<Local,13> spots{};
             unsigned count=0;
-            world.airportSpotVisibility.query(lampInView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
-                if (!lampInView(bounds)) return;
+            world.airportSpotVisibility.queryFrustum(view.frustum,view.origin,optics.reach,
+                [&](unsigned index,const rf::VisibilityBounds&) {
                 const auto& spot=world.airportSpots[index];
                 if (showFx) optics.emit(spot,lampStrength);
                 const float distance=rf::distance(eye,spot.position);
@@ -1246,10 +1247,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         return skyline && tile && tile->detailed && tile->detailBlend>0.f && tile->detailBlend<1.f;
     };
     OcclusionGrid occlusion(view.matrix);
-    if (outdoor && !settings.wireframe) world.facadeVisibility.query([&](const rf::VisibilityBounds& bounds) {
-        const float reach=std::min(limit,OcclusionGrid::reachMetres);
-        return bounds.distanceSquared(eye)<reach*reach && view.frustum.intersects(bounds);
-    },[&](unsigned index,const rf::VisibilityBounds& bounds) {
+    if (outdoor && !settings.wireframe) world.facadeVisibility.queryFrustum(
+        viewport,eye,std::min(limit,OcclusionGrid::reachMetres),[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto& face=world.opaqueFacades[index];
         // A detailed wall is not an occluder while its simpler skyline shell
         // is on screen. The two representations can have different outlines.
@@ -1257,6 +1256,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (solidLayer(tile,face.skyline))
             occlusion.add(face,eye,limit,bounds.center,rf::length(bounds.halfExtent));
     });
+    occlusion.seal();
     const uint64_t drawId=outdoor?200000u:700000u;
     const auto street=streetReflections(options_,settings);
     const WetSurfaceFilm wet{outdoor?outdoor->weather.wetness:1.f,outdoor?outdoor->weather.rain:0.f,
@@ -1488,11 +1488,23 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         selected.candidates.push_back({i,distance,surfaceDistance,range,inView,reflected,inProbe,
             nearbyCaster,fineGroundCover,buildingSurface});
     };
+    const float groveDistance=grove::switchDistance(options_.geometry,screenScale);
+    // Modulate the existing vertex wind, which is shared by depth, velocity
+    // and colour. Root anchors and static building materials stay still.
+    const float gust=outdoor?std::clamp(.37f+.104f*rf::length(outdoor->weather.wind),.37f,1.52f)*
+        (1.f+.17f*std::sin(time*1.41f)+.09f*std::sin(time*3.13f)):1.f;
     const auto submitBatch=[&](const CityPreparation::Candidate& candidate,const Mat4* relocation,
                                const RoadsideSign* displaced) {
         const auto [i,distance,surfaceDistance,range,inView,reflected,inProbe,
             nearbyCaster,fineGroundCover,buildingSurface]=candidate;
         const auto& batch=world.batches[i];
+        if (batch.groveBand) {
+            const auto group=static_cast<unsigned>(std::abs(batch.groveBand));
+            if (group>=prep.distantGroves.size()) prep.distantGroves.resize(group+1u);
+            auto& far=prep.distantGroves[group];
+            far=grove::useImpostor(far!=0,distance,groveDistance,outdoor && showFx && !settings.wireframe);
+            if ((far!=0)!=(batch.groveBand<0)) return;
+        }
         const bool skyline=batch.layer==SceneryLayer::Skyline;
         const bool building=buildingLayer(batch.layer);
         const auto* tile=outdoor && batch.buildingLod!=~0u?&world.buildingLods[batch.buildingLod]:nullptr;
@@ -1524,6 +1536,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (relocation) transform=*relocation*transform.value_or(Mat4::identity());
             gfx::Draw draw{mesh,{},material,drawId+i,transform,!fineGroundCover && (inView || reflected)};
             if (probes.refined || fineGroundCover) draw.captureInProbes=inProbe;
+            if (draw.material.windWeightFromAlpha && draw.material.windStrength>0.f)
+                draw.material.windStrength*=gust;
             draw.drawInCamera=inView;
             draw.staticTransform=relocation==nullptr;
             if (facadeOverlay(tile,skyline)) {
