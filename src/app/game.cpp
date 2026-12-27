@@ -89,6 +89,9 @@ void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
     loadingScreen_=&loading;
     interactiveTuning_=true;
     setGraphics();
+    // Let the low priority city worker start at the actual spawn while the
+    // renderer prepares the showroom. It never submits GPU work itself.
+    preloadMenuCity();
     loading.select(scene_,ui_,renderer_,LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed));
     loading.update("Preparing showroom",.76f,true);
 }

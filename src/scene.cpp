@@ -1,4 +1,6 @@
 #include "scene.hpp"
+#include "scene/asset_pipeline.hpp"
+#include <frontier/jobs.hpp>
 #include "scene/navigation_art.hpp"
 
 #include <algorithm>
@@ -128,21 +130,42 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     const auto report=[&](std::string_view phase) {
         if (loading) loading(phase,float(completed)/float(total));
     };
+    const auto threads=rf::availableHardwareThreads();
+    std::future<void> network;
+    if (prepareTraffic && loading && threads>=3u)
+        network=std::async(std::launch::async|std::launch::deferred,[]{ AmbientTraffic::prepareNetwork(); });
+
+    // The loading scene may itself need the selected car. Keep it on the
+    // owner thread and leave asset preparation for the other cars to a worker.
+    std::array<CarClass,carModelCount> pending{};
+    std::size_t count=0;
     for (unsigned index=0;index<carModelCount;++index) {
         if (!missingModels.test(index)) continue;
-        report("Preparing vehicle models");
         const auto model=static_cast<CarClass>(index);
-        auto& slot=vehicles_.at(index);
-        if (!slot && loading && model!=race.racers.front().vehicle.model) {
-            // One outstanding decode caps memory pressure. The owner thread
-            // keeps presenting and polling controls until the asset is ready.
-            auto job=std::async(std::launch::async,[model]{return VehicleArt::prepareAsset(model);});
-            while (job.wait_for(std::chrono::milliseconds(3))!=std::future_status::ready)
-                report("Preparing vehicle models");
-            if (!slot) slot=std::make_unique<VehicleArt>(renderer_,model,job.get());
-        } else vehicleArt(model);
-        ++completed;
+        if (!loading || (!race.racers.empty() && model==availableModel(race.racers.front().vehicle.model))) {
+            report("Preparing vehicle models");
+            vehicleArt(model);
+            ++completed;
+        } else pending[count++]=model;
     }
+    const auto allowOverlap=[&](const jsd::SceneAsset& asset) {
+        if (threads<2u) return false;
+        // Bound the *additional* in-flight memory by the size of the
+        // current model. An unusually large decode always installs alone.
+        std::size_t bytes=0;
+        for (const auto& image:asset.images) bytes+=image.rgba.capacity();
+        for (const auto& mesh:asset.meshes)
+            bytes+=mesh.vertices.capacity()*sizeof(gfx::Vertex)+mesh.indices.capacity()*sizeof(unsigned)+
+                mesh.weights.capacity()*sizeof(jsd::SkinWeight);
+        return bytes<=48u*1024u*1024u;
+    };
+    prepareInOrder(std::span<const CarClass>(pending.data(),count),
+        [](CarClass model){ return VehicleArt::prepareAsset(model); },
+        [&](CarClass model,jsd::SceneAsset asset) {
+            auto& slot=vehicles_.at(unsigned(model));
+            if (!slot) slot=std::make_unique<VehicleArt>(renderer_,model,std::move(asset));
+            ++completed;
+        },allowOverlap,[&]{ report("Preparing vehicle models"); });
     if (preparePlayer) {
         report("Preparing player car geometry");
         vehicleArt(race.racers.front().vehicle.model).preloadParked(0.f,options_.geometry);
@@ -151,10 +174,11 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     if (prepareTraffic) {
         report("Preparing city traffic");
         if (loading) {
-            auto job=std::async(std::launch::async,[]{ AmbientTraffic::prepareNetwork(); });
-            while (job.wait_for(std::chrono::milliseconds(3))!=std::future_status::ready)
+            if (!network.valid())
+                network=std::async(std::launch::async|std::launch::deferred,[]{ AmbientTraffic::prepareNetwork(); });
+            while (network.wait_for(std::chrono::milliseconds(3))==std::future_status::timeout)
                 report("Preparing city traffic");
-            job.get();
+            network.get();
         } else AmbientTraffic::prepareNetwork();
         trafficPrepared_=true;
         ++completed;

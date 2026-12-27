@@ -359,10 +359,12 @@ int runApexRelay(int argc,char** argv) {
         relay::RacingAudio audio;
         audio.setMaster(relay::audioGain(prefs.menu.audio.master));
         rf::gfx::RendererStartup startup;
-        startup.warmup=software?rf::gfx::ShaderWarmup::Driving:rf::gfx::ShaderWarmup::All;
-        // A benchmark must encounter the same first-use pipeline costs as a
-        // normal launch that completes the optional shader warmup budget.
-        startup.deferOptionalWarmup=interactive || driveScreen || (drive && !software);
+        // Game and live benchmark prime the selected driving path. Diagnostics
+        // and captures can still exercise every variant. Software keeps its
+        // original synchronous startup and lazy optional passes.
+        const bool drivingStartup=interactive || driveScreen || drive;
+        startup.warmup=(software || drivingStartup)?rf::gfx::ShaderWarmup::Driving:rf::gfx::ShaderWarmup::All;
+        startup.deferOptionalWarmup=drivingStartup && !software;
         if (loadingScreen) startup.progress=[&](const auto& step) { shaderProgress(step,.08f,.64f); };
         if (capture) startup.progress=[](const auto& progress) {
             if (progress.phase=="Graphics ready")
@@ -395,14 +397,26 @@ int runApexRelay(int argc,char** argv) {
                 try {
                     renderer.warmupDeferredShaders([&](const auto& step) {
                         shaderProgress(step,.77f,.15f);
+                        if (interactive) game.preloadMenuCity();
+                        // Finish priming the selected effects once on cacheable
+                        // drivers. A skip still yields immediately. Do not spend
+                        // an unbounded interval on a non-persistent backend.
                         if (step.completed<step.planned &&
-                            ((loadingScreen && loadingScreen->skipRequested()) || Clock::now()>=deadline))
+                            ((loadingScreen && loadingScreen->skipRequested()) ||
+                             (!step.caching && Clock::now()>=deadline)))
                             throw YieldOptionalShaders{};
                     });
                 } catch (const YieldOptionalShaders&) {
                     // The renderer can compile the remaining optional programs when needed.
                 }
             }
+            if (interactive) game.preloadMenuCity();
+            const auto& cache=renderer.shaderCacheStatistics();
+            if (cache.enabled || cache.compiled || cache.loaded)
+                std::clog<<"Apex Relay shader startup  "<<cache.loaded<<" restored, "
+                    <<cache.compiled<<" compiled, "<<cache.stored<<" stored, "
+                    <<cache.rejected<<" rejected ("<<cache.loadMilliseconds<<" ms restore, "
+                    <<cache.compileMilliseconds<<" ms compile)\n";
             if (loadingScreen) loadingScreen->update("Loading game data",.94f);
         }
         if (drive) {

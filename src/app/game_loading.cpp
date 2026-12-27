@@ -143,12 +143,18 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
         abort();
         if (start && radius>130.f) warmDistrict(*start,radius);
     }
+    const auto preparedAt=Clock::now();
     if (race) scene_.prepareDrivingVehicles(*race,[&](std::string_view phase,float completion) {
         if (completion<1.f) progress(phase,cityCompletion+(.88f-cityCompletion)*completion);
         abort();
     });
     loadingDistrictVisible_=visible;
     abort();
+    if (!ready || race)
+        std::clog<<"Apex Relay world entry  "
+            <<std::chrono::duration_cast<std::chrono::milliseconds>(preparedAt-started).count()
+            <<" ms city wait, "<<std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-preparedAt).count()
+            <<" ms vehicles and traffic\n";
 }
 
 void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headlights,
@@ -180,6 +186,9 @@ void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headl
     }
     if (!scene_.preloadDrivingView(drive,effects_,view_,character,update))
         throw LoadingAborted{"The driving view could not fit in the streaming budget."};
+    std::clog<<"Apex Relay driving view  "
+        <<std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started).count()
+        <<" ms to ready\n";
     if (visible) {
         update("Ready to drive",1.f);
         scene_.cameraCut();

@@ -4,6 +4,7 @@
 #include "stream_roots.hpp"
 #include "city_shadows.hpp"
 #include "view_bounds.hpp"
+#include "stream_window.hpp"
 #include "draw_helpers.hpp"
 #include "industrial_smoke.hpp"
 #include "street_lighting.hpp"
@@ -691,6 +692,20 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const auto asphaltMip=[&](float metres) {
         return roadTextureEdge(metres,fullEdge,richMaterials,maximum,detailScale);
     };
+    // Sample the previous completed frame before clearing its counters.
+    // Yield optional work to missing on-screen textures and structures.
+    const bool uploadPressure=cityStreamingStats_.visibleStructuresPending!=0u ||
+        cityStreamingStats_.visibleMipsPending>12u;
+    // Keep resources warm past the screen edge. Geometry only needs to cover the viewport and TAA jitter.
+    const auto rasterMatrix=rf::cameraVisibilityMatrix(eye,view.forward,camera.fovDegrees,aspect_,
+        camera.nearPlane,view.farDistance,rf::rasterGuardScale(
+            unsigned(std::max(1.f,float(renderHeight)*aspect_)),renderHeight));
+    const rf::CullingFrustum viewport(rasterMatrix,eye,view.forward,view.farDistance);
+    const auto window=streamWindow(outdoor?roadReadAhead_.speed:0.f,
+        outdoor && roadReadAhead_.corner.remaining>0.f,outdoor && uploadPressure,outdoor && outdoor->preloadView);
+    const auto warmGuard=window.scale>rf::cameraGuardScale?
+        rf::CullingFrustum(rf::cameraVisibilityMatrix(eye,view.forward,camera.fovDegrees,aspect_,
+            camera.nearPlane,view.farDistance,window.scale),eye,view.forward,view.farDistance):view.frustum;
     const auto textureFrame=++worldTextureFrame_;
     if (outdoor) {
         cityStreamingStats_={};
@@ -813,13 +828,16 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 prep.tiles[n]={distanceSquared,0.f,false,false,false};
                 return;
             }
-            const bool ahead=view.frustum.intersects(bounds);
+            // Only visible tiles get the foreground upload priority. Keep
+            // the wider frustum and the route predictor for prefetch.
+            const bool ahead=viewport.intersects(bounds);
             const bool inGuard=ahead || (cityStreamGuard_ &&
                 cityStreamGuard_->intersects(buildingGuardBounds(bounds,speed)));
             const float carDistanceSquared=buildingStreetDistanceSquared(reflectionAnchor,bounds);
             const bool aroundCar=carDistanceSquared<neighborhood*neighborhood;
             const float reach=buildingDetailReach(detailDistance,tile.halfExtent.y);
-            const bool wantsGeometry=wantsBuildingDetail(tile,distanceSquared,reach,ahead,
+            const bool visibleSoon=ahead || (!outdoor->preloadView && warmGuard.intersects(bounds));
+            const bool wantsGeometry=wantsBuildingDetail(tile,distanceSquared,reach,visibleSoon,
                 aroundCar?roadReadAhead_.corner.remaining:0.f,outdoor->deltaSeconds);
             prep.tiles[n]={distanceSquared,carDistanceSquared,ahead,inGuard,wantsGeometry};
         };
@@ -1234,10 +1252,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     }
     const auto& shadowInfluences=streetShadows.volumes;
     const auto shadowCount=streetShadows.count;
-    // Keep resources warm past the screen edge. Geometry only needs to cover the viewport and TAA jitter.
-    constexpr float jitterMargin=1.008f;
-    const rf::CullingFrustum viewport(rf::cameraVisibilityMatrix(eye,view.forward,camera.fovDegrees,aspect_,
-        camera.nearPlane,view.farDistance,jitterMargin),eye,view.forward,view.farDistance);
     // Keep uploaded geometry warm through the exit hysteresis without
     // drawing it underneath a fully opaque skyline.
     const auto solidLayer=[](const BuildingLod* tile,bool skyline) {
@@ -1246,7 +1260,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const auto facadeOverlay=[](const BuildingLod* tile,bool skyline) {
         return skyline && tile && tile->detailed && tile->detailBlend>0.f && tile->detailBlend<1.f;
     };
-    OcclusionGrid occlusion(view.matrix);
+    OcclusionGrid occlusion(rasterMatrix);
     if (outdoor && !settings.wireframe) world.facadeVisibility.queryFrustum(
         viewport,eye,std::min(limit,OcclusionGrid::reachMetres),[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto& face=world.opaqueFacades[index];
@@ -1350,12 +1364,18 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const auto clipCamera=[&](const rf::VisibilityBounds& bounds,CameraMasks masks) {
         masks.viewport=viewport.clip(bounds,masks.viewport);
         if (masks.viewport==outside) {
-            masks.guard=view.frustum.clip(bounds,masks.guard);
+            masks.guard=window.slots?warmGuard.clip(bounds,masks.guard):outside;
             return masks;
         }
         if (masks.viewport==0) masks.guard=0;
-        if (occlusion.hides(bounds))
+        if (occlusion.hides(bounds)) {
+            // Moving past a wall can expose the next street in one frame.
+            // Retain a short, bounded upload-only corridor, including when
+            // the occluded object is a whole branch of the hierarchy.
+            if (window.reveal>0.f && bounds.distanceSquared(eye)<window.reveal*window.reveal)
+                return CameraMasks{outside,warmGuard.clip(bounds,masks.guard)};
             return CameraMasks{outside,outside};
+        }
         return masks;
     };
     const float skylineWindowLight=outdoor?1.f-smooth(-.015f,.37f,outdoor->sunDirection.y):0.f;
@@ -1363,13 +1383,23 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const float signPower=outdoor?1.f-smooth(-.054f,.105f,outdoor->sunDirection.y):0.f;
     unsigned pavementTextures=9u;
     struct OffscreenMesh { float distance; gfx::MeshId mesh; };
-    std::array<OffscreenMesh,24> offscreenMeshes{};
+    std::array<OffscreenMesh,StreamWindow::capacity> offscreenStorage{};
+    auto offscreenMeshes=std::span(offscreenStorage).first(window.slots);
     unsigned offscreenCount=0;
-    const float offscreenReach=std::clamp(128.f+roadReadAhead_.speed*3.4f,128.f,280.f);
+    const float offscreenReach=window.reach;
     const auto warmOffscreen=[&](gfx::MeshId mesh,float distance) {
-        if (distance>=offscreenReach ||
+        if (offscreenMeshes.empty() || distance>=offscreenReach ||
             (offscreenCount==offscreenMeshes.size() && distance>=offscreenMeshes.back().distance) ||
             renderer_.meshResident(mesh)) return;
+        // Shared meshes occupy a single slot at their closest distance.
+        auto end=offscreenMeshes.begin()+offscreenCount;
+        const auto same=std::find_if(offscreenMeshes.begin(),end,
+            [&](const OffscreenMesh& candidate) { return candidate.mesh==mesh; });
+        if (same!=end) {
+            if (same->distance<=distance) return;
+            std::move(same+1,end,same);
+            --offscreenCount;
+        }
         const auto where=std::upper_bound(offscreenMeshes.begin(),offscreenMeshes.begin()+offscreenCount,
             distance,[](float rank,const OffscreenMesh& candidate) { return rank<candidate.distance; });
         if (offscreenCount<offscreenMeshes.size()) ++offscreenCount;
@@ -1480,7 +1510,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const bool eligible=reflection && solid && !fineGroundCover && reflectionLayer(batch.layer);
         const bool inProbe=eligible && (!inView || probes.refined) && probes.includes(bounds,range,batch.layer,tile);
         const bool reflected=!inView && eligible && (inProbe || inMirror(bounds,squared));
-        if (!inGuard && !nearbyCaster && !reflected) return;
+        if (!inView && !nearbyCaster && !reflected) {
+            if (!inGuard || !batch.streamed || (outdoor && squared>=offscreenReach*offscreenReach)) return;
+            if (tile && batch.layer==SceneryLayer::Buildings) return; // handled by tile streaming
+        }
         const float distance=std::sqrt(squared);
         const float surfaceDistance=surfaceSquared==squared?distance:std::sqrt(surfaceSquared);
         const float fine=batch.fineRange>0.f?batch.fineRange*detailScale:terrainRange;
@@ -1827,8 +1860,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     if (profiling) cityStreamingStats_.visibilitySubmitMs=stageTime();
     // Keep resources just beyond the viewport warm without submitting a
     // distance-sorted request for every hidden batch along the full horizon.
-    for (const auto& candidate:std::span(offscreenMeshes).first(offscreenCount))
-        renderer_.requestMesh(candidate.mesh,candidate.distance+62.f);
+    if (!outdoor || !cityStreamingStats_.visibleStructuresPending)
+        for (const auto& candidate:offscreenMeshes.first(offscreenCount))
+            renderer_.requestMesh(candidate.mesh,candidate.distance+62.f);
     if (race) {
         const auto props=race->roadsideSigns();
         CityPreparation::Selection displaced;
@@ -2012,7 +2046,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             if (showFx) optics.emit(fixture,signPower,.68f);
             const V3 extent{fixture.radius,fixture.radius,fixture.radius};
             const float distanceSquared=boundsDistanceSquared(eye,fixture.position,extent);
-            if (distanceSquared>=signRange*signRange || !view.sees(fixture.position,extent,signRange,.5f)) continue;
+            if (distanceSquared>=signRange*signRange || !viewport.intersects({fixture.position,extent+V3{.5f,.5f,.5f}})) continue;
             auto light=fixture;
             light.intensity*=signPower*(1.f-smooth(signRange*.75f,signRange,std::sqrt(distanceSquared)));
             FixtureOptics::filter(light,std::sqrt(distanceSquared),signRange,economyLamps);
@@ -2051,7 +2085,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 const auto metres=rf::length(head.position-reflectionAnchor);
                 if (metres<42.f) insert(spills,spillCount,slots+1u,{source,face,bright,metres});
             }
-            if (squared>=optics.reach*optics.reach || !view.frustum.intersects(bounds) ||
+            if (squared>=optics.reach*optics.reach || !viewport.intersects(bounds) ||
                 rf::dot(toEye,face)<-.14f) return;
             const float distance=std::sqrt(squared);
             if (showFx && aspect!=SignalAspect::Dark) {
@@ -2110,7 +2144,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const auto delta=eye-plume.position;
             const float squared=rf::dot(delta,delta);
             const auto where=std::lower_bound(distanceSquared.begin(),distanceSquared.end(),squared);
-            if (where==distanceSquared.end() || !view.sees(plume.position,plume.halfExtent,86.f)) continue;
+            if (where==distanceSquared.end() || !viewport.intersects({plume.position,plume.halfExtent})) continue;
             const auto index=std::size_t(where-distanceSquared.begin());
             std::move_backward(where,distanceSquared.end()-1,distanceSquared.end());
             std::move_backward(closest.begin()+index,closest.end()-1,closest.end());

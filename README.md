@@ -1,8 +1,18 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.161 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.162 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Open-world entry and rendering in 0.1.67
+
+Open-world preparation starts during the interactive showroom and driving shader warm-up. CPU workers build city data and prepare the next vehicle while graphics commands stay on the render thread. A vehicle with more than 48 MiB of decoded buffers finishes installing before the next decode starts. Original vehicle assets and saves are unchanged.
+
+The regular drive and the live benchmark warm the selected rendering path. Supported GL drivers restore validated program binaries on subsequent launches. Direct3D 12 uses its existing pipeline cache and Direct3D 11 uses its built shader code. The optional warm-up can be skipped. New driver versions, shader edits or changes to the enabled effects may trigger fresh compilation.
+
+For timing, start the game twice with the same car, preset and saved location. Compare the shader startup counts, world entry wait and driving view time in the console. The world entry timer measures remaining wait after menu preparation. It excludes time spent looking at the menu.
+
+Camera clipping follows the frame edge. A separate bounded queue warms hidden assets at speed and around corners. Visible textures and structures take priority. High-speed peripheral blur is stronger within the existing sample limits, with the subject mask and HUD preserved. The motion blur switch still applies.
 
 ## Visibility, foliage and vehicle storage in 0.1.66
 
@@ -121,7 +131,7 @@ For intermittent stalls start with `benchmark.bat --preset minimal --runs 2` or 
 
 The raw command `--drive-benchmark DIRECTORY --preset minimal` defaults to full-screen live rendering. It accepts the display and timing options above except the launcher shorthand `--fullscreen`. The launchers require Python 3.10 or later and also produce HTML, Markdown and comparison tables. Use `--offscreen --sampled` to match 0.1.25’s offscreen diagnostic recipe.
 
-On a hardware adapter the drive follows the normal optional shader warmup budget. Compare `program_compile_ms` and `program_load_ms` with frame spikes. They count JSD shader programs or pipeline state creation and cache restores. Drivers can compile additional code internally. In `drive.csv`, `simulation_thread_cpu_ms` measures CPU on the thread advancing that step. Rendering step N overlaps simulation of step N+1, so `slow-frames.csv` also aligns `next_sim_thread_cpu_ms` to the submitted frame. A long simulation only blocks submission to the extent shown in `simulation_join_ms`. Thread clocks can have coarse granularity, especially on Windows.
+The benchmark and the interactive game share the driving shader warm-up policy. Compare `program_compile_ms` and `program_load_ms` with frame spikes. They count JSD shader programs or pipeline state creation and cache restores. Drivers can compile additional code internally. In `drive.csv`, `simulation_thread_cpu_ms` measures CPU on the thread advancing that step. Rendering step N overlaps simulation of step N+1, so `slow-frames.csv` also aligns `next_sim_thread_cpu_ms` to the submitted frame. A long simulation only blocks submission to the extent shown in `simulation_join_ms`. Thread clocks can have coarse granularity, especially on Windows.
 
 ## Southhaven and the city districts in 0.1.24
 

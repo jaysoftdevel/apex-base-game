@@ -267,7 +267,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     }
     gfx::SpeedEffects speedEffects;
     // Widen the existing exposure during injection. Never draw coloured streaks.
-    if (layer==gfx::InspectionStage::Full && !minimalPreset_ && (boost>.001f || travelBlur>.001f)) {
+    if (layer==gfx::InspectionStage::Full && travelView && !minimalPreset_ && (boost>.001f || travelBlur>.001f)) {
         if (boost>.001f) {
             const float onset=std::max(0.f,nitrousView_-nitrousLag_)*(1.f-inspect);
             speedEffects.radialBlur=boostShutter(blurStrength,boost,zoom,onset);
@@ -275,9 +275,9 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         }
         // Combine edge-weighted exposure with velocity blur without
         // exceeding the shutter limit when nitrous is already active.
-        const float perimeter=(radialOnly?.97f:.42f)*travelBlur*(2.f-travelBlur);
+        const float perimeter=roadShutter(travelBlur,radialOnly);
         speedEffects.radialBlur+=perimeter*(1.f-speedEffects.radialBlur);
-        if (!radialOnly) speedEffects.travel=std::min(1.f,1.22f*travelBlur);
+        if (!radialOnly) speedEffects.travel=std::min(1.f,1.27f*travelBlur);
         if (cockpit) speedEffects.subject={.50f,.045f,.64f,.34f};
         else if (hoodOnly) speedEffects.subject={.50f,.021f,.43f,.27f};
         else if (!bumperOnly) speedEffects.subject=vehicleScreenBounds(viewBounds,body,spec,camera.nearPlane);

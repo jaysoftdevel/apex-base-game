@@ -54,6 +54,8 @@ public:
     ~Game();
     bool frame(double seconds,const Input& input,DrivingFrames* frames=nullptr);
     void startInteractive(PerformanceTrace*,LoadingScreen&);
+    // Owner-thread only, between presentations or completed shader jobs.
+    void preloadMenuCity();
     bool drivingView() const { return screen_==Screen::Race && !mapOpen_; }
     bool mapOpen() const { return mapOpen_; }
     bool canOrbit() const {
@@ -160,7 +162,6 @@ private:
     void prepareDrivingView(Race&,const WeatherFrame&,bool headlights,
                             std::optional<CareerCharacter> character=std::nullopt);
     void startCityPreload(V3 origin);
-    void preloadMenuCity();
     void cancelLoading(const char* message);
     rf::Platform& platform_;
     gfx::Renderer& renderer_;
