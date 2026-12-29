@@ -53,7 +53,8 @@ public:
     Game(rf::Platform&,gfx::Renderer&,RacingAudio&,Interface&,std::filesystem::path data,Preferences);
     ~Game();
     bool frame(double seconds,const Input& input,DrivingFrames* frames=nullptr);
-    void startInteractive(PerformanceTrace*,LoadingScreen&);
+    void startInteractive(PerformanceTrace*,LoadingScreen&,Scene::OpeningCar);
+    void openShowroom();
     // Owner-thread only, between presentations or completed shader jobs.
     void preloadMenuCity();
     bool drivingView() const { return screen_==Screen::Race && !mapOpen_; }
@@ -175,6 +176,8 @@ private:
     LoadingScreen* loadingScreen_{};
     std::unique_ptr<CityPreload> cityPreload_;
     bool loadingDistrictVisible_{};
+    int previewDirection_=1;
+    float previewWait_{};
     V3 preloadOrigin_{};
     bool preloadUnavailable_{};
     MinimalFrameBudget minimalBudget_;

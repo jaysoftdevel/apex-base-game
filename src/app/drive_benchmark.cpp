@@ -99,6 +99,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     drive::LayerToast layerToast;
     std::vector<drive::Action> actions;
     std::optional<Controls> controls;
+    // Keep recorded/default runs in Chase. A viewer can change cameras without
+    // changing their saved driving view, the route or the inspection clock.
+    CameraView perspective=CameraView::Chase;
+    bool cameraChanged=false;
     bool requestShot=false;
     std::optional<float> hover,seekRequest;
     unsigned seeks=0;
@@ -108,6 +112,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         // scripted, and never time hidden or resized frames as full-screen work.
         const auto input=controls->poll(false,true,false);
         if (input.lostFocus) actions.clear();
+        if (input.camera && !input.lostFocus) {
+            perspective=nextCameraView(perspective);
+            cameraChanged=true;
+        }
         if (input.screenshot && !input.lostFocus) requestShot=true;
         if (live) {
             hover=input.lostFocus?std::nullopt:DriveTimeline::hit(input.ui.x,input.ui.y);
@@ -354,18 +362,24 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         advanceEffects(dt);
     };
     const auto draw=[&] {
+        if (cameraChanged) {
+            scene_.cameraCut();
+            audio_.resetListener();
+            samples.back().inspected=true;
+            cameraChanged=false;
+        }
         OrbitInput view{};
-        view.chaseYaw=route.stadiumYaw(samples.back().pose);
-        const auto camera=scene_.race(actor,effects_,CameraView::Chase,1.f,dt,view,nullptr,false,&nav);
+        if (perspective==CameraView::Chase) view.chaseYaw=route.stadiumYaw(samples.back().pose);
+        const auto camera=scene_.race(actor,effects_,perspective,1.f,dt,view,nullptr,false,&nav);
         const auto beforeHud=Clock::now();
         const auto& car=actor.racers.front().vehicle;
-        if (!inspector.paused) audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,false,false,dt);
+        if (!inspector.paused) audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,perspective==CameraView::Cockpit,false,dt);
         const auto& here=samples.back().pose;
         const DriveReadout readout{presetName(preset),here.sector,here.metres/route.ends.back(),
                                    timedWall*.001,trace.lastUsage(),hover,
                                    hover?route.at(*hover*route.ends.back()).sector:std::string_view{},
                                    inspector.name(),unsigned(inspector.stage),inspector.paused,elapsed,layerToast.present(Clock::now())};
-        ui_.driving(actor,layout_,scene_.vehicleArt(model).fitment(),CameraView::Chase,false,false,1u,
+        ui_.driving(actor,layout_,scene_.vehicleArt(model).fitment(),perspective,false,false,1u,
             careerCarRating(model,{},car.bodyStyle),{},&nav,scene_.cityArt().mapBuildings,nullptr,dt,nullptr,1.f,(live || controls)?&readout:nullptr);
         if (live || controls) {
             const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
@@ -533,7 +547,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             const auto oldHover=hover;
             pump();
-            dirty=!actions.empty() || hover!=oldHover || seekRequest.has_value();
+            dirty=cameraChanged || !actions.empty() || hover!=oldHover || seekRequest.has_value();
         } while (true);
         if (before!=inspector.pauses) {
             current.inspected=true;

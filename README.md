@@ -1,8 +1,52 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.162 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.167 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## First-person driving in 0.1.73
+
+Press **V** or click the **right stick** to cycle through Chase, Close chase, Hood, **First person**, Front bumper and Far chase. First person uses the driver's seat. Hold **C** to look back, or drag with the middle mouse button to look around the car. Release to return to the seat.
+
+Cars with a usable windshield retain their own cabin. For imported cars with an opaque shell, a fitted 3D cockpit provides a windshield opening, a painted hood, live speed and RPM needles, and a steering wheel that follows the driver's hands. The exterior remains available for shadows and reflections. No GLB changes are required.
+
+The live benchmark starts in Chase. **V** and the right stick also work while the benchmark is paused. Switching the benchmark camera leaves the saved driving view unchanged. Keep one view throughout a run when comparing performance.
+
+## GLB vehicle lighting in 0.1.72
+
+Player cars, racers, traffic and garage previews share one light rig per model. The first active-scene `KHR_lights_punctual` instance disables the entire default rig. Light switches and driving controls use the source photometry. See [vehicle lighting](VEHICLES.md#lights-in-glb-vehicles) for Blender export conventions and controls.
+
+## Body paint in 0.1.71
+
+In the garage paint studio or a career body workshop, select a color swatch and choose a finish. Rotate the car to preview the reflections. Apply commits both choices to the selected vehicle. The F swatch uses the factory color with any finish. Combine F with Original to restore the stock material. Existing saved colors retain their IDs and use Original.
+
+Rebuild after installing this update. The vehicle converter finds paintable surfaces in imported player cars and prepares coverage for cars that share a single texture across multiple parts. See [VEHICLES.md](VEHICLES.md#body-paint) for optional overrides.
+
+## Garage previews and loading in 0.1.70
+
+The selected car begins decoding when the asset packages and settings are ready. The title screen and main garage prepare both neighbouring cars in the menu's performance order, starting with the last direction of travel. Up to four preview-only cars stay warm. Cars in the active race and traffic fleet stay available independently. Changing paint, bodywork, tuning or orbit still uses the current selection. While a new car is being prepared, the room remains interactive and a brief loading label appears after 80 ms. A complete intermediate model can be displayed until the finest requested mesh is resident.
+
+The moving loading screen targets 60 Hz. Frame times drive the camera and progress strip. Model decoding, texture filtering, compression and district preparation yield to animation and input. Geometry and texture uploads each target 2.5 ms of CPU work per live view warm-up pass. An individual driver call can take longer. The game continues requesting visible resources before starting the drive. Offline captures keep synchronous full-detail preparation. Esc and F12 remain available during cancelable loads.
+
+Run the relay-preview-stream CTest to exercise worker handoff, cancellation, failure, shutdown and animation timing. Check a cold game start, repeated direction changes in the garage and a long-distance fast travel under the desired display settings.
+
+## Tunnel routes, powertrains and driving optics in 0.1.69
+
+The westbound and eastbound M40 ramps at exit 68 feed the new two-way Stadium Tunnel. It runs between the south stadium interchange and Whitebarn Crescent. North Orchard Road, Mill Brook Lane and Bracken Way use cut-and-cover sections with landscaped decks. The ceiling lights run throughout the day. Tunnel reflections enter the sound mix progressively at each portal.
+
+At junctions without active signals, side roads yield to main streets. Broad two-way collectors take precedence over local access roads even when both have a single marked lane per direction. Painted yield lines and NPC gap selection share this ranking. Roundabouts, active signals, committed turns and blocked exits retain their safety checks.
+
+The car catalog selects an engine bank by powertrain calibration. Four original AI-generated sound effect banks cover idle, five loaded speeds, two coast speeds and a lift transient. No runtime generator or network access is required. Electric vehicles retain their own audio path. Legacy profiles remain the fallback for unavailable banks.
+
+Player bodywork has a separate clearcoat response, with reduced polish on dirty or matte finishes. Playable cars have more detailed shell and tire casters. Two additional contact patches follow the player car's grounded axles. Speed blur and speed-related texture filtering fade between 12 and 40 metres of camera depth, including on the road. Optical depth of field remains a separate setting.
+
+## Driving and rendering in 0.1.68
+
+The open-world loading phase prepares a small set of visiting player cars alongside ordinary traffic. The active player model selects up to three guests from the class-weighted catalog. The two-percent chance of a guest in ordinary car traffic stays in place. If no dedicated ordinary vehicles are installed, the warmed parking pool supplies the rest. The player garage still contains the entire playable catalog.
+
+Traffic bodies draw up to 420 metres away at highway speed. Forward spawns use an additional lead distance. A lift or short road transition eases back to the local draw range. Distant traffic uses the lowest car LOD without occupants, exhaust or extra shadow passes. The player headlights use an individual fitted lens and projector pattern on each side.
+
+For a recurring pause, capture the lines beginning with `[Apex slow frame]` in the terminal during normal driving. They identify frames of 250 ms or longer, at most once in three seconds. The line gives the internal resolution, wall times by phase, queued meshes, upload size and reported local video memory. A zero memory budget means no reading. No GPU readback or continuous log file is required. The drive benchmark retains its own tracing.
 
 ## Open-world entry and rendering in 0.1.67
 
@@ -26,7 +70,7 @@ Build the CMake target `relay-scene-efficiency-tests` to check visibility, baked
 
 Take M40 exit 68 on either carriageway in the northeast. Follow the illuminated signs to P1 South, P2 West, P3 North or P4 East. Select Glassport Stadium on the map for directions to Stadium Way. The two return ramps lead back to the ring via Stadium Drive and the underpass.
 
-The stadium outside the ring has 70,023 modeled seats across three tiers and 4,282 marked parking spaces. Six overflow lots connect to the surrounding streets, with ten lit access gates including the four main approaches. The field, stepped stands, trussed canopy, light towers, entrance signs and parking areas use the same world coordinates in every graphics preset. To capture the stadium and its access roads in a renderer check, run the game with `--verify-stadium DIRECTORY --size 1600x900`.
+The stadium outside the ring has 70,023 modeled seats across three tiers and 4,204 marked parking spaces. Six overflow lots connect to the surrounding streets, with ten lit access gates including the four main approaches. The field, stepped stands, trussed canopy, light towers, entrance signs and parking areas use the same world coordinates in every graphics preset. To capture the stadium and its access roads in a renderer check, run the game with `--verify-stadium DIRECTORY --size 1600x900`.
 
 Use `--verify-materials DIRECTORY --size 1600x900` to capture the rainy M40 approach, stadium, pit lane, airport, port, vehicle finish, skyline and neon storefront using the game renderer.
 
@@ -90,7 +134,7 @@ The guide ranks passing lanes 30 times per second. It predicts the space needed 
 
 The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
 
-The game renders the chase view and HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. By default, heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe glassport-9 keeps the driver facing the next leg at both surface checkpoints. With the route clock, it reaches the ridge at 18:00 and downtown at 20:00. The chase camera turns toward the stadium around kilometre 19.99 at 21:00. Choose **Inspect stadium pass** in the HTML report to select the measured frame closest to that point. The default clock follows distance, so traffic delays leave the stadium lighting unchanged. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
+The benchmark starts in chase view with the HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. By default, heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe glassport-9 keeps the driver facing the next leg at both surface checkpoints. With the route clock, it reaches the ridge at 18:00 and downtown at 20:00. The chase camera turns toward the stadium around kilometre 19.99 at 21:00. Choose **Inspect stadium pass** in the HTML report to select the measured frame closest to that point. The default clock follows distance, so traffic delays leave the stadium lighting unchanged. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
 
 Each scenario option is independent. For example, run `benchmark.bat --preset performance --car camaro-v8 --time night --weather showers` on Windows or `bash benchmark.sh --preset performance --car camaro-v8 --time night --weather showers` on Linux. Omitting all three options keeps Caldera R, the distance-based clock and heavy rain. Fixed lighting keeps traffic and physics running. Match the car, time and weather as well as the recipe and graphics settings when comparing runs.
 

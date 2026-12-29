@@ -27,7 +27,7 @@ inline float drivingShutterGain(float travel,float radial) {
 // no motion vectors. Ease its response earlier, staying within [0,1].
 inline float roadShutter(float travel,bool radialOnly) {
     const float sweep=travel*(2.f-travel);
-    return radialOnly?sweep*(1.25f-.25f*sweep):.66f*sweep;
+    return radialOnly?sweep*(1.40f-.40f*sweep):.82f*sweep;
 }
 
 inline float boostShutter(float strength,float boost,float zoom,float onset) {

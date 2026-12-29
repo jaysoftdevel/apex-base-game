@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "paint_finishes.hpp"
 #include "loading_screen.hpp"
 #include "music.hpp"
 #include "performance_trace.hpp"
@@ -271,8 +272,19 @@ void Game::verifySession() {
     act({GaragePaint});
     require(screen_==Screen::PaintShop,"The garage did not open the paint studio");
     act({PaintSelect});
+    act({PaintCoating,-1});
+    constexpr unsigned previewFinish=selectPaint(1,unsigned(Coating::Shift));
+    require(paintSelection_==previewFinish,"Cycling the finish changed the color");
+    act({PaintSelect,1});
+    require(paintSelection_==selectPaint(2,unsigned(Coating::Shift)),"Cycling the color changed the finish");
+    act({PaintSelect,-1});
     require(bodyPartsForCar().installed.paint==0u,"A paint preview was saved without applying it");
     act({PaintApply});
+    require(bodyPartsForCar().installed.paint==previewFinish,"Finish did not apply");
+    const auto afterPayment=menu_.shopSpend;
+    act({PaintApply});
+    require(menu_.shopSpend==afterPayment,"Paint charged twice");
+    act({PaintCoating,1});
     goBack();
     act({GarageTuning});
     act({int(chargerIndex),1,int(UpgradeTier::Performance)});
@@ -329,7 +341,7 @@ void Game::verifySession() {
         garageProfile.tuning[unsigned(selected)].power==1u &&
         garageProfile.tuning[unsigned(selected)].parts[chargerIndex]==UpgradeTier::Performance &&
         garageProfile.workshop[unsigned(selected)].has(UpgradePart::Supercharger,UpgradeTier::Performance) &&
-        garageProfile.body[unsigned(selected)].installed.paint==1u,
+        garageProfile.body[unsigned(selected)].installed.paint==previewFinish,
         "The garage did not save the Daybreak 20 and its tune");
     goBack();
     act({TitleOpenWorld});
@@ -640,7 +652,7 @@ void Game::verifySession() {
     }
     require(trafficArt.assets.reads==0,"First use of traffic vehicle art read from an asset package");
     auto& car=race_->racers.front().vehicle;
-    require(car.bodyStyle.paint==1u,"The paint selection did not make it into Open World");
+    require(car.bodyStyle.paint==previewFinish,"The paint selection did not make it into Open World");
     const auto previousView=view_;
     view_=CameraView::Cockpit;
     scene_.cameraCut();

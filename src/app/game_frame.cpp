@@ -136,12 +136,20 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const bool frontView=drivingView() && input.frontView;
     const bool hub=screen_==Screen::Title || inventory;
     const auto sceneBegan=timing?Clock::now():Clock::time_point{};
+    const bool livePreview=loadingScreen_ && !course;
+    if (livePreview) {
+        std::span<const CarClass> order;
+        if (!race_ && (screen_==Screen::Title || (screen_==Screen::Garage && menu_.carModelSelection())))
+            order=carsByPerformance();
+        const bool available=scene_.streamGarage(model,order,previewDirection_);
+        previewWait_=available?0.f:previewWait_+dt;
+    }
     const auto camera=course?scene_.race(*race_,effects_,view_,step_.alpha(),dt,
             canOrbit()?input.orbit:OrbitInput{},nullptr,frontView,
             race_->freeDrive()?&navigation_:nullptr,menu_.careerMode?std::optional(career_.character()):std::nullopt):
         scene_.garage(time_,hub,garage && !inventory,garage || hub?input.orbit:OrbitInput{},dt,style,showTune.rideOffset,model,
             dealer?std::optional(showroom_):std::nullopt,workshopRoom,garage && lightsOn_,workshopWear,
-            repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr);
+            repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr,livePreview);
     if (timing) timing->sceneMs=std::chrono::duration<double,std::milli>(Clock::now()-sceneBegan).count();
     if (screen_==Screen::Race) {
         const bool cabin=course && view_==CameraView::Cockpit && !frontView && !input.orbit.dragging;
@@ -201,6 +209,8 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             results?eventBoard:nullptr,results && recordedFinish_?&*recordedFinish_:nullptr,
             results?std::string_view(recordsNotice_):std::string_view{},style,menu_.driveInGarage?activeWorkshop_:nullptr);
     }
+    if (livePreview && previewWait_>.08f && (screen_==Screen::Garage || screen_==Screen::Title))
+        ui_.previewPending(time_,screen_==Screen::Title);
     const bool driving=drivingView();
     if (driving || workshopRadio()) {
         const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
@@ -299,9 +309,10 @@ bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
     }
     if (input.fps) toggleFps();
     using Milliseconds=std::chrono::duration<double,std::milli>;
-    const bool measure=performanceTrace_ && drivingView();
+    const bool drivingAtStart=drivingView();
+    const bool measure=performanceTrace_ && drivingAtStart;
     FramePhases timing;
-    const auto began=measure?Clock::now():Clock::time_point{};
+    const auto began=drivingAtStart?Clock::now():Clock::time_point{};
     std::optional<FrameMeasurement> measurement;
     if (measure) measurement.emplace(timing);
     const float dt=frameDelta(seconds);
@@ -345,12 +356,14 @@ bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
         if (menu_.showFps) frameRate_.sample(seconds);
         const bool canStream=drivingView();
         const float speed=measure && canStream?race_->racers.front().vehicle.speed:0.f;
-        const auto renderBegan=measure?Clock::now():Clock::time_point{};
+        const bool watch=drivingAtStart && canStream && !screenshot && !input.lostFocus;
+        const auto renderBegan=drivingAtStart?Clock::now():Clock::time_point{};
+        auto* phases=(measure || watch)?&timing:nullptr;
         if (back || toggleMap || beforeTick!=screen_) {
             Input transition;
             transition.screenshot=screenshot;
-            render(dt,transition,true,measure?&timing:nullptr,canStream);
-        } else render(dt,input,true,measure?&timing:nullptr,canStream,frames);
+            render(dt,transition,true,phases,canStream);
+        } else render(dt,input,true,phases,canStream,frames);
         preloadMenuCity();
         if (canStream && drivingView()) {
             if (measure) {
@@ -361,7 +374,33 @@ bool Game::frame(double seconds,const Input& input,DrivingFrames* frames) try {
                 timing.renderMs=std::max(0.,Milliseconds(end-renderBegan).count()-timing.cityMs);
                 performanceTrace_->record(timing,renderer_.statistics(),speed,menu_.vsync);
             }
+            const auto beforeScale=watch?Clock::now():Clock::time_point{};
             updateDrivingScale(seconds*1000.);
+            // Time normal gameplay without turning on GPU query collection
+            // or writing a continuous trace. Include the frame pipeline join.
+            if (watch) {
+                const auto end=Clock::now();
+                const auto elapsed=Milliseconds(end-began).count();
+                static thread_local Clock::time_point lastReport{};
+                if (elapsed>=250. && (lastReport==Clock::time_point{} ||
+                                      end-lastReport>=std::chrono::seconds(3))) {
+                    lastReport=end;
+                    const auto& stats=renderer_.statistics();
+                    const auto renderMs=Milliseconds(beforeScale-renderBegan).count();
+                    std::ostringstream line;
+                    line<<"[Apex slow frame] "<<stats.renderWidth<<'x'<<stats.renderHeight
+                        <<" total_ms="<<elapsed<<" update_ms="<<Milliseconds(renderBegan-began).count()
+                        <<" scene_ms="<<timing.sceneMs<<" city_ms="<<timing.cityMs
+                        <<" join_ms="<<timing.simulationJoinMs<<" present_ms="<<timing.presentMs
+                        <<" other_render_ms="<<std::max(0.,renderMs-timing.sceneMs-timing.cityMs-
+                            timing.simulationJoinMs-timing.presentMs)
+                        <<" scale_ms="<<Milliseconds(end-beforeScale).count()
+                        <<" pending_meshes="<<stats.pendingStreamedMeshes
+                        <<" upload_KiB="<<((stats.meshUploadBytes+stats.mipUploadBytes)>>10)
+                        <<" vram_MiB="<<(stats.gpuMemoryUsageBytes>>20)<<'/'<<(stats.gpuMemoryBudgetBytes>>20);
+                    std::clog<<line.str()<<'\n';
+                }
+            }
         }
     } else {
         frameRate_.reset();

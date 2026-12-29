@@ -65,6 +65,114 @@ class Cars(unittest.TestCase):
         return {p: p.read_bytes() for p in self.out.rglob('*') if p.is_file()
                 and '.retry' not in p.parts and not p.name.startswith('vehicle-report.')}
 
+    def test_punctual_instances(self):
+        fixture(self.a, 'stock')
+        raw = self.a.read_bytes()
+        split = 20 + struct.unpack_from('<I', raw, 12)[0]
+        doc = json.loads(raw[20:split])
+        ext = 'KHR_lights_punctual'
+        defs = [dict(type='spot', color=[.09, .3, 1], intensity=0, range=41.25,
+                     spot=dict(innerConeAngle=.15, outerConeAngle=.63)),
+                dict(type='directional', intensity=37.), dict(type='point')]
+        doc.update(extensionsUsed=[ext], extensionsRequired=[ext], extensions={ext: dict(lights=defs)})
+        for index in (0, 0, 1, 2):
+            doc['nodes'][0]['children'].append(len(doc['nodes']))
+            doc['nodes'].append(dict(name='Emitter', translation=[.12, .2, -.8],
+                                     rotation=[0, 1, 0, 0], extensions={ext: dict(light=index)}))
+        doc['nodes'].append(dict(name='Not in scene', extensions={ext: dict(light=2)}))
+        def write():
+            body = json.dumps(doc).encode()
+            body += b' '*(-len(body)%4)
+            self.a.write_bytes(raw[:8]+struct.pack('<II4s', 20+len(body)+len(raw)-split,
+                                                   len(body), b'JSON')+body+raw[split:])
+        write()
+        self.build()
+        cooked = (self.out/'vehicles/glb-stock.glb').read_bytes()
+        out = json.loads(cooked[20:20+struct.unpack_from('<I', cooked, 12)[0]])
+        self.assertEqual(out['extensions'][ext]['lights'], defs)
+        nodes = [n for n in out['nodes'] if ext in n.get('extensions', {})]
+        self.assertEqual([n['extensions'][ext]['light'] for n in nodes], [0, 0, 1, 2])
+        self.assertEqual(len({n['name'] for n in nodes}), 4)
+        self.assertAlmostEqual(nodes[0]['matrix'][12], .24)
+        self.assertAlmostEqual(nodes[0]['matrix'][10], -2.)
+        defs[0]['spot']['innerConeAngle'] = .8
+        write()
+        with self.assertRaisesRegex(Exception, 'spot cone'):
+            self.build()
+
+    def test_paint_on_every_lod_and_wheels_protected(self):
+        fixture(self.a, 'stock')
+        self.build()
+        cooked = (self.out/'vehicles/glb-stock.glb').read_bytes()
+        doc = json.loads(cooked[20:20+struct.unpack_from('<I', cooked, 12)[0]])
+        by_name = {m['name']: {doc['materials'][p['material']]['name'] for p in m['primitives']}
+                   for m in doc['meshes']}
+        for lod in range(3):
+            self.assertEqual(by_name[f'LOD{lod}/body'], {'Paint panel ffffff'})
+            for wheel in range(4):
+                self.assertEqual(by_name[f'LOD{lod}/wheel{wheel}'], {'Tyre'})
+
+    def test_shared_body_texture_and_transparency(self):
+        from glb_vehicle import Writer, paint_labels
+        from io import BytesIO
+        from types import SimpleNamespace
+        from PIL import Image
+        import numpy as np
+        buffer = BytesIO()
+        img = Image.new("RGB",(2,1))
+        img.putdata([(20,93,207),(60,60,60)])
+        img.save(buffer,format='PNG')
+        material = {'pbrMetallicRoughness':{'baseColorTexture':{'index':0}}}
+        g = {'materials':[material], 'textures':[{'source':0}],
+             'images':[{'bufferView':0,'mimeType':'image/png'}]}
+        scene = SimpleNamespace(g=g,meta={},view=lambda _: (buffer.getvalue(),None))
+        tri = np.arange(6).reshape(2,3)
+        p = np.array([[0,1,1],[0,2,1],[3,1,0],[0,2,0],[0,3,1],[1,2,2]],float)
+        uv = np.repeat([[.25,.5],[.75,.5]],3,axis=0)
+        color = np.ones((6,4))
+        for mode in ('OPAQUE','MASK','BLEND'):
+            with self.subTest(mode=mode):
+                material['alphaMode'] = mode
+                color[:,3] = .42 if mode!='OPAQUE' else 1.
+                labels, weight = paint_labels(scene,p,uv,color,tri,np.zeros(2,dtype=int),np.full(2,-1))
+                self.assertTrue(labels[0].startswith('Paint atlas '))
+                writer = Writer(scene)
+                writer.paint_weight = weight
+                writer.mesh('test',[0,0,0],p,np.zeros_like(p),uv,color,[(0,labels[0],tri)])
+                attrs = writer.g['meshes'][0]['primitives'][0]['attributes']
+                a = writer.g['accessors'][attrs['COLOR_0']]
+                v = writer.g['bufferViews'][a['bufferView']]
+                dtype = 'u1' if a['componentType']==5121 else '<u2'
+                alpha = np.frombuffer(writer.data,dtype,count=24,offset=v['byteOffset'])[3::4]
+                if mode=='OPAQUE':
+                    np.testing.assert_array_equal(alpha,[255,255,255,0,0,0])
+                else:
+                    self.assertIsNone(weight)
+                    np.testing.assert_allclose(alpha/65535.,.42,atol=.00001)
+
+    def test_paint_protection_and_overrides(self):
+        from glb_vehicle import paint_labels
+        from types import SimpleNamespace
+        import numpy as np
+        tri = np.arange(6).reshape(2, 3)
+        p = np.array([[0,1,1],[0,2,1],[3,1,0],[0,2,0],[0,3,1],[1,2,2]],float)
+        uv, color = np.zeros((6,2)), np.ones((6,4))
+        corner = np.full(2,-1)
+        mats = np.array([0,1])
+        g = {'materials':[{'name':'BodyPaint'},{'name':'Body_Glass'}]}
+        scene = SimpleNamespace(g=g,meta={})
+        labels, _ = paint_labels(scene,p,uv,color,tri,mats,corner)
+        self.assertEqual(labels,{0:'Paint panel ffffff'})
+        scene.meta = {'paintMaterials':['missing']}
+        with self.assertRaisesRegex(ValueError,'paintMaterials'):
+            paint_labels(scene,p,uv,color,tri,mats,corner)
+        scene.meta = {'paintMaterials':[0], 'paintSample':'#ff0000'}
+        color[:3,:3] = [1.,0.,0.]
+        color[3:,:3] = [.05,.05,.05]
+        labels, weights = paint_labels(scene,p,uv,color,tri,np.zeros(2,dtype=int),corner)
+        self.assertEqual(labels,{0:'Paint atlas ff0000'})
+        np.testing.assert_array_equal(weights,[1,1,1,0,0,0])
+
     def test_public_transport_fleet(self):
         for role in ('player', 'NPC', 'PT'):
             (self.src/role).mkdir()
@@ -487,8 +595,9 @@ class Cars(unittest.TestCase):
         self.assertEqual(initial['glb-one']['source'], 'Sport collection.ZIP!/Class A/Car.GLB')
         self.assertEqual(list(vehicles.iterdir()), [archive])
         self.assertFalse(any(self.out.glob('.cook-*')))
-        self.assertEqual(set(packages.vehicle_payload(self.out)),
-                         {'vehicles/glb-one.glb', 'vehicles/glb-two.glb'})
+        with patch.object(packages, 'VEHICLE_ASSETS', vehicles.parent):
+            self.assertEqual(set(packages.vehicle_payload(self.out)),
+                             {'vehicles/glb-one.glb', 'vehicles/glb-two.glb'})
         with patch.object(cars, 'convert', side_effect=AssertionError('unexpected conversion')):
             self.assertEqual(self.build(), initial)
         write_pack('Revised')

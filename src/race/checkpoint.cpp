@@ -134,7 +134,7 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         v.bodyStyle.finishes={};
         if (unsigned(format)>=paintCheckpointVersion) {
             unsigned paint{};
-            if (!(in>>paint) || paint>=paintFinishes.size()) invalid();
+            if (!(in>>paint) || !validPaint(paint)) invalid();
             v.bodyStyle.paint=static_cast<unsigned char>(paint);
         }
         jsd::BodyState state;

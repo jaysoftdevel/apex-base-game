@@ -4,7 +4,7 @@
 
 1. Use the ZIP checkout under `car-assets/vehicle-zips/assets/vehicles/` or supply local GLBs or ZIPs in `car-assets/assets/vehicles/`. Use one self-contained car per GLB. The build searches subdirectories, accepts mixed-case extensions and spaces, and allows gaps in numbered filenames. Keep at least one playable car.
 2. Run `python3 -B tools/update_car.py --list` from the checkout root to see the inputs. On Windows use `py -3` in place of `python3`.
-3. With the offline Python package, the build creates build/.venv from bundled wheels. On earlier setups, use the Python interpreter with NumPy and SciPy in place of build/.venv/bin/python throughout this guide. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
+3. With the offline Python package, the build creates build/.venv from bundled wheels. On earlier setups, use the Python interpreter with NumPy, SciPy and Pillow in place of build/.venv/bin/python throughout this guide. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
 
 In free play, open **Garage → Car model** or enter a workshop. Use Left and Right or the on-screen arrows to cycle through the playable fleet. The counter shows your position in performance order. Each model retains its own setup. Career uses its existing ownership rules. Traffic-only models stay in traffic.
 
@@ -177,9 +177,61 @@ The importer looks for separate wheel meshes first. If a wheel is joined to the 
 
 If there is too little exposed tread for a reliable fit, export separate wheels or supply a `wheels` array in the JSON to override detection. List four rows in front negative X, front positive X, rear negative X, rear positive X order. Each row is `[hubX, hubY, hubZ, radius, treadWidth]` in meters after axis conversion, centered on the horizontal bounding box with Y zero at ground level. This override partitions triangles by wheel cylinders. Inspect the result closely if the body intersects those cylinders.
 
-The near level keeps all source triangles. Medium and far models cluster vertices with UV-aware grouping. The compiler extracts hub-local wheels for steering and suspension. It retains the punctual lights and their metadata and maps recognized head, tail, reverse and signal nodes to the game's circuits. For reliable mapping, use `extras.vehicleLight.role` with `headlight`, `taillight`, `reverse` or `indicator`, plus `end` with `front` or `rear`. Optional `onIntensityCd` sets the reference output. The runtime fits emitting patches to the body, normalizes brightness to the game's exposure and uses its own beam profiles. It estimates missing light positions, including reverse lamps on the Notchback.
+The near level keeps all source triangles. Medium and far models cluster vertices with UV-aware grouping. The compiler extracts hub-local wheels for steering and suspension.
 
-Geometry provides dimensions, axles, tread and ride height. Single-atlas vehicles keep their baked colors and share a body mesh. They do not gain individually authored doors, interior instruments or separate paint masks through conversion.
+### Lights in GLB vehicles
+
+Add `KHR_lights_punctual` nodes to the active scene. The importer transforms the light nodes and the vehicle body into the same chassis coordinates. The renderer applies the current vehicle pose once. Moving between mesh detail levels leaves the light rig unchanged. Multiple nodes can instance the same light definition.
+
+| Type | Authored output | Geometry |
+| --- | --- | --- |
+| Point | Candela | Position, optional range in metres |
+| Spot | Candela | Position, local −Z direction, inner and outer half-angles in radians, optional range |
+| Directional | Lux | Local −Z direction, independent of translation |
+
+Light color is a linear RGB multiplier. Point and spot lights use inverse-square attenuation. An omitted range has no finite cutoff. Spotlights keep the authored inner cone and fade to zero at the outer cone. The converter fits non-emitting lens and damage anchors to the car surface. Those anchors have no effect on a GLB light's origin or direction.
+
+Any light instance in the active scene selects the authored rig for the entire car. This includes a single emitter, a light with zero intensity and a light whose name the game does not recognize. A car with only two headlights will have no generated taillights or reverse beam. Unused definitions and nodes outside the active scene do not disable fallback.
+
+Use `node.extras.vehicleLight.role` to connect lamps to switched circuits. Recognized names also work. The controls switch the authored output on or off. A lamp with zero intensity stays dark unless it has an explicit positive `onIntensityCd` for its switched state.
+
+| Role | Control |
+| --- | --- |
+| `headlight`, `head` | Vehicle light switch |
+| `taillight`, `tail` | Vehicle light switch and braking when no separate brake circuit exists |
+| `brake` | Brake input |
+| `reverse` | Reverse gear |
+| `indicator`, `front_signal`, `rear_signal` | Turn signal. Use `end` with `front` or `rear` and `side` with `left` or `right`. Explicit `control` values `turn_left` and `turn_right` also work. |
+| Other or unnamed | Authored intensity stays active |
+
+Rebuild after replacing a GLB. The converter checks the light types, colors, intensity, range and cone angles during the existing vehicle processing stage. No additional sidecar or tool is required.
+
+
+Geometry provides dimensions, axles, tread and ride height. Conversion preserves the original mesh layout. It cannot extract individual doors or interior instruments from a combined body.
+
+## Body paint
+
+The normal build prepares imported player cars for repainting. No Blender export step is required. The converter detects likely body panels by material name and considers surface area when names are missing. It excludes wheel geometry and skips recognizable glass, rubber, trim, lamps and interiors. Dedicated traffic and bus inputs retain their original finishes.
+
+When surfaces share a texture, the converter samples the body color and records paint coverage across all detail levels. JSD compares texels against that color so shading, details and panel seams can remain visible. Authored normal maps and the source GLB are preserved. The factory color with the Original finish bypasses the repaint shader.
+
+### Optional overrides
+
+For a car with separate materials, add a `paintMaterials` list to the existing matching JSON sidecar. Use exact glTF material names or zero-based indices. For example, for `Coupe.glb`, a `Coupe.json` file can contain
+
+```json
+{"paintMaterials": ["Bodywork", "Door_L", "Door_R", "Hood"]}
+```
+
+This treats the entire listed body surfaces as paint. Wheel-only materials and unknown names are rejected. Only use this form for dedicated painted panels.
+
+When body paint shares a texture with other parts, specify a representative sRGB midtone from the original base color map, away from highlights or shadows. Include the base color factor and vertex tint if used. For a blue car with a shared material at index 0, the file could contain
+
+```json
+{"paintMaterials": [0], "paintSample": "#1262b2"}
+```
+
+The sample enables color matching on the listed materials. It can also be supplied alone for automatically selected panels. Merge the keys with any existing vehicle settings and rebuild. The import report lists invalid overrides. A decal, window or trim piece that shares exactly the same baked pigment as the body may need its own material for precise separation.
 
 ## Vehicle performance and benchmark selection
 

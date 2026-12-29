@@ -184,6 +184,8 @@ void Game::act(Choice choice) {
             // The garage renderer invalidates its history on a model change.
             // Keep the player's orbit and zoom while comparing the cars.
             if (menu_.stepGarageModel(choice.direction,garageTuning_)) {
+                previewDirection_=choice.direction;
+                if (loadingScreen_) scene_.streamLoadingCar(menu_.model);
                 rememberCar(persistence_,menu_.model);
                 savePrefs();
             }
@@ -215,16 +217,20 @@ void Game::act(Choice choice) {
         const bool paint=bodyCategory_==0u || !menu_.careerMode;
         const auto part=paint?BodyPart::Count:bodyKitParts[bodyCategory_-1u];
         if (row==PaintSelect) {
-            paintSelection_=cycle(paintSelection_,choice.direction,paint?unsigned(paintFinishes.size()):bodyOptionCount);
+            paintSelection_=paint?selectPaint(cycle(paintBase(paintSelection_),choice.direction,paintStride),
+                                                paintMode(paintSelection_)):
+                cycle(paintSelection_,choice.direction,bodyOptionCount);
             menu_.status.clear();
-        }
-        else if (row==PaintBack) goBack();
+        } else if (paint && row==PaintCoating) {
+            paintSelection_=selectPaint(paintBase(paintSelection_),
+                cycle(paintMode(paintSelection_),choice.direction,unsigned(paintModes.size())));
+            menu_.status.clear();
+        } else if (row==PaintBack) goBack();
         else if (row==PaintApply) {
             auto& style=body.installed;
             if (paintSelection_==(paint?style.paint:style[part])) break;
             const auto level=menu_.careerMode?career_.level():20u;
-            const auto kit=paint?BodyKit{paintFinishes[paintSelection_].name,{},paintUnlockLevel(paintSelection_),
-                paintFinishes[paintSelection_].price}:bodyKit(part,paintSelection_);
+            const auto kit=paint?paintQuote(paintSelection_):bodyKit(part,paintSelection_);
             const auto access=workshopAccess(activeWorkshop_,menu_.careerMode);
             const auto stage=paint?paintWorkshopStage(kit.level):UpgradeTier(paintSelection_);
             if (!access.permits(level) || !access.stocks(stage)) {

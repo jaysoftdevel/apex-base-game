@@ -241,6 +241,7 @@ public:
     // Apply between simulation steps, including when a paused game has no ticks.
     void setTrafficEnabled(bool enabled);
     bool trafficEnabled() const { return trafficEnabled_; }
+    float trafficBodyVisibilityReach() const { return traffic_.bodyVisibilityReach(); }
     float trafficTailVisibilityReach() const { return traffic_.tailVisibilityReach(); }
     std::vector<TrafficHorn> takeTrafficHorns() { return traffic_.takeHorns(); }
 

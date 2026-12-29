@@ -16,7 +16,7 @@ inline float underbodyOcclusion(bool ambient,bool casts,float night,float wetnes
 template<class Submit>
 void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,4>& wheels,
                      const Damage& damage,gfx::MeshId mesh,uint64_t serial,float visibility,
-                     float floorOpacity,Submit&& submitPatch,float treadVisibility=1.f,float surfaceLift=.048f) {
+                     float floorOpacity,Submit&& submitPatch,float treadVisibility=1.f,float surfaceLift=.048f,bool axleDetail=false) {
     // City paint sits 44 mm above the collision plane. Keep this receiver
     // just above the paint so a crossing cannot cut a slit into the mask.
     // Workshop tiles need only the small depth offset supplied by the caller.
@@ -89,6 +89,16 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
     // Reject a plane that could bridge a kerb, or float below a jumping car.
     const float confidence=smooth(2.f,3.f,support)*(1.f-smooth(.018f,.064f,deviation))*
         (1.f-smooth(.050f,.17f,height-car.ride));
+    // Two short, softer shadows inside the loaded wheel pairs. Slots
+    // 5 and 6 are reserved in each vehicle's block of eight contact IDs.
+    if (axleDetail) for (unsigned axle=0;axle<2;++axle) {
+        const auto j=axle*2;
+        const float load=std::min(weights[j],weights[j+1]);
+        if (load<=0.f) continue;
+        const auto middle=(contacts[j]+contacts[j+1])*.5f;
+        patch(5+axle,middle+y*(surfaceLift+.003f),side*(car.width*.47f),y,
+            dir*(car.radius(axle==0)*1.37f),confidence*load*.28f*treadVisibility);
+    }
     patch(4,center-y*(height-surfaceLift),side*(car.width*.50f),y,dir*(car.length*.50f),confidence*floorOpacity);
 }
 

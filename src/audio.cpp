@@ -1,3 +1,4 @@
+#include "city/tunnels.hpp"
 #include "audio.hpp"
 #include "sdl_game.hpp"
 
@@ -29,8 +30,15 @@ VehicleAudioAssets loadVehicleAudio() {
     static_assert(effects.size()==unsigned(VehicleEffect::Rolling));
     VehicleAudioAssets audio;
     audio.engines.resize(carCount);
-    for (const auto model:playableCars)
-        audio.engines[unsigned(model)]=loadCarEngineAudioProfile(folder/"engines",model);
+    std::array<bool,carCount> loaded{};
+    for (unsigned i=0;i<carModelCount;++i) {
+        const auto model=CarClass(i);
+        if (!playableCar(model) && !installedTraffic(model)) continue;
+        const auto family=engineCalibration(model);
+        if (loaded.at(unsigned(family))) continue;
+        audio.engines[unsigned(family)]=loadCarEngineAudioProfile(folder/"engines",family);
+        loaded[unsigned(family)]=true;
+    }
     for (unsigned i=0;i<effects.size();++i) {
         auto pcm=load(effects[i]);
         if (i<=unsigned(VehicleEffect::Rain)) jsd::audio::repairLoopSeam(pcm,.008f);
@@ -77,8 +85,7 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     target.load=car.engineLoad();
     target.shift=rf::clamp(car.shiftTimer/std::max(.05f,car.setup.shiftSeconds));
     target.engineGain=car.disabled()?0.f:(1.f-.48f*car.damage.engine)*(identity?.80f:1.f);
-    const auto calibration=vehicleCalibrationFamily(car.model);
-    target.profile=unsigned(playableCar(calibration)?calibration:productionCar);
+    target.profile=unsigned(engineCalibration(car.model));
     target.gear=car.gear;
     const float spool=rf::clamp((car.rpm-spec.idle)/std::max(350.f,spec.torqueRpm-spec.idle));
     const float exhaustEnergy=std::sqrt(rf::clamp(target.load))*rf::clamp(car.throttle);
@@ -265,7 +272,8 @@ void RacingAudio::sampleAcoustics(const jsd::PhysicsWorld& world,V3 listener,std
     };
     const float roof=reflection({0,11.f,0});
     const float left=reflection(side*(-10.f)),right=reflection(side*10.f);
-    enclosure_=rf::clamp(.64f*roof+.15f*(left+right)+.20f*std::min(left,right));
+    enclosure_=std::max(tunnels::enclosure(cityLayout(),listener),
+        rf::clamp(.64f*roof+.15f*(left+right)+.20f*std::min(left,right)));
 }
 
 void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool honk,

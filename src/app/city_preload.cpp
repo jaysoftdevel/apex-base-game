@@ -25,7 +25,7 @@ void lowerPreloadPriority() {
 }
 
 CityPreload::CityPreload(gfx::Renderer& renderer,const OpenWorld& world,V3 origin)
-    : worker_([this,&renderer,&world,origin](std::stop_token stop) {
+    : renderer_(renderer),worker_([this,&renderer,&world,origin](std::stop_token stop) {
         lowerPreloadPriority();
         std::unique_ptr<CityBuild> city;
         std::exception_ptr failure;
@@ -80,7 +80,18 @@ bool CityPreload::serviceUpload() {
     }
     if (!upload) return false;
     std::exception_ptr failure;
-    try { upload(); }
+    try {
+        // Building the city alongside the showroom must not compress and
+        // write geometry on the owner thread. Keep this one command pending
+        // if the archive is busy. The worker owns its captures until ack.
+        auto staging=renderer_.tryBackgroundMeshStaging();
+        if (!staging) {
+            const std::lock_guard lock(mutex_);
+            upload_=std::move(upload);
+            return false;
+        }
+        upload();
+    }
     catch (...) { failure=std::current_exception(); }
     {
         const std::lock_guard lock(mutex_);
@@ -126,13 +137,19 @@ std::unique_ptr<CityBuild> CityPreload::finish(const LoadingProgress& progress) 
         }
         if (report) {
             progress(phase,completion);
-            // Service the next presentation before admitting more uploads.
-            // Always leave a slot for a pending worker request even on a slow GPU.
-            nextProgress=now+std::chrono::milliseconds(4);
+            // Poll the presentation clock frequently, but allow a burst
+            // of pending transfers even if Present consumed a whole refresh.
+            nextProgress=Clock::now()+std::chrono::milliseconds(1);
         }
         if (!serviceUpload()) {
             std::unique_lock lock(mutex_);
-            ready_.wait_until(lock,progress?nextProgress:Clock::now()+std::chrono::milliseconds(8),[&] { return finished_ || bool(upload_); });
+            if (upload_) {
+                // Storage backpressure. Do not spin on an already queued command.
+                ready_.wait_for(lock,std::chrono::microseconds(400));
+            } else {
+                ready_.wait_until(lock,progress?nextProgress:Clock::now()+std::chrono::milliseconds(8),
+                                  [&]{return finished_ || bool(upload_);});
+            }
         }
     }
 }

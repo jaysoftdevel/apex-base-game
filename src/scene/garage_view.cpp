@@ -118,19 +118,23 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
 }
 
 void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Environment environment,V3 pivot,
-                              CarClass model,const VehicleLook& look,float rideOffset,bool cinema) {
+                              CarClass model,const VehicleLook& look,float rideOffset,bool cinema,bool livePreview) {
     const unsigned detail=cinema?3u:options_.geometry;
     environment.contactShadows=cinema && options_.geometry>0;
-    auto& art=vehicleArt(model);
+    // Never draw the old vehicle with the new selection's paint or stats.
+    // The complete lower LOD is ready as soon as the worker publishes art.
+    auto* art=livePreview?vehicles_.at(unsigned(availableModel(model))).get():&vehicleArt(model);
     const float distance=rf::distance(camera.position,pivot);
     const VehicleStructureView vehicleStructures(camera,aspect_);
     renderer_.begin(camera,environment);
     if (garagePreviewModel_!=model || garagePreviewRoom_!=&room || garagePreviewDetail_!=detail) {
-        // This preload drains the staged body mesh requests synchronously.
-        // Present the selected car and room together on the first frame.
-        art.preloadParked(distance,detail);
-        renderer_.resetHistory(false);
-        garagePreviewModel_=model;
+        // Offline stills need the full model immediately. Interactive frames
+        // use VehicleArt::draw's normal all-or-nothing LOD promotion.
+        if (!livePreview) art->preloadParked(distance,detail);
+        if (garagePreviewModel_ || garagePreviewRoom_!=&room || art)
+            renderer_.resetHistory(false);
+        if (art) garagePreviewModel_=model;
+        else garagePreviewModel_.reset();
         garagePreviewRoom_=&room;
         garagePreviewDetail_=detail;
     }
@@ -139,20 +143,21 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
     if (cinema) {
         const auto& spec=carSpec(model);
         if (&room==showcase_.get()) galleryLighting(renderer_,markerMesh_,camera);
-        const auto pose=rf::compose({0,spec.ride+rideOffset,spec.massCenter()});
-        std::array<Wheel,4> tires{};
-        for (unsigned j=0;j<tires.size();++j) {
-            auto& wheel=tires[j];
-            wheel.grounded=true;
-            wheel.normal={0,1,0};
-            wheel.contactBlend=1.f;
-            wheel.springLength=spec.ride+rideOffset+wheelMountHeight-spec.radius(j<2);
-            wheel.contact=rf::transformPoint(pose,spec.wheelMount(j));
-            wheel.contact.y=0.f;
+        if (art) {
+            const auto pose=rf::compose({0,spec.ride+rideOffset,spec.massCenter()});
+            std::array<Wheel,4> tires{};
+            for (unsigned j=0;j<tires.size();++j) {
+                auto& wheel=tires[j];
+                wheel.grounded=true;
+                wheel.normal={0,1,0};
+                wheel.contactBlend=1.f;
+                wheel.springLength=spec.ride+rideOffset+wheelMountHeight-spec.radius(j<2);
+                wheel.contact=rf::transformPoint(pose,spec.wheelMount(j));
+                wheel.contact.y=0.f;
+            }
+            vehicleContacts(spec,pose,tires,*look.damage,tyreShade_,1ull<<42,1.f,.88f,
+                [&](const gfx::Draw& draw){renderer_.submit(draw);},1.f,.008f);
         }
-        vehicleContacts(spec,pose,tires,*look.damage,tyreShade_,1ull<<42,1.f,.88f,
-            [&](const gfx::Draw& draw){renderer_.submit(draw);},1.f,.008f);
-
         // Long, diffused emitters carve out the sill and the opposite roof line.
         // Lighting is anchored to the room so reflections move with the lens.
         for (const float side:{-1.f,1.f}) {
@@ -175,7 +180,7 @@ void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Envi
         rim.stableDirectLighting=true;
         renderer_.light(rim);
     }
-    art.park(distance,look,rideOffset,detail,&vehicleStructures);
+    if (art) art->park(distance,look,rideOffset,detail,&vehicleStructures);
 }
 
 void Scene::PreviewFraming::apply(const OrbitInput& input,V3& eye,V3& target) {
@@ -192,7 +197,7 @@ void Scene::PreviewFraming::apply(const OrbitInput& input,V3& eye,V3& target) {
 
 gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& input,float dt,
                           const BodyStyle& style,float rideOffset,CarClass model,std::optional<Facility> showroom,
-                          std::optional<WorkshopRoom> workshop,bool headlights,const Damage* wear,const GarageSite* site) {
+                          std::optional<WorkshopRoom> workshop,bool headlights,const Damage* wear,const GarageSite* site,bool livePreview) {
     constexpr V3 pivot{0,.74f,0};
     const auto role=workshop.value_or(WorkshopRoom::Performance);
     std::optional<WorkshopCameraBounds> bounds;
@@ -259,7 +264,7 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
     environment.deltaSeconds=dt;
     environment.motionBlurScale=0.f;
     const VehicleLook look{carSpec(model).color,style,wear,headlights?1.f:title?.62f:0.f};
-    drawGarageVehicle(*room,camera,environment,pivot,model,look,rideOffset);
+    drawGarageVehicle(*room,camera,environment,pivot,model,look,rideOffset,false,livePreview);
     return camera;
 }
 
@@ -272,7 +277,7 @@ void Scene::preparePreviewRoom(WorkshopRoom role) {
     }
 }
 
-void Scene::loadingShot(const LoadingCar& car,float seconds) {
+void Scene::loadingShot(const LoadingCar& car,float seconds,bool livePreview) {
     // All shots use the active viewport, the selected vehicle mesh and the
     // normal HDR scene path. The bay meshes and GPU materials stay resident.
     struct Path { V3 from,to; float wide,tight; bool gallery; };
@@ -320,7 +325,7 @@ void Scene::loadingShot(const LoadingCar& car,float seconds) {
     VehicleLook look{car.paint,car.style,&car.damage,.83f,.32f,car.wetness,car.dirt};
     look.stableShadow=true;
     look.spoilerDeployment=car.spoiler;
-    drawGarageVehicle(*room,camera,env,pivot,car.model,look,car.setup.rideOffset,true);
+    drawGarageVehicle(*room,camera,env,pivot,car.model,look,car.setup.rideOffset,true,livePreview);
 }
 
 void Scene::previewGarage(const gfx::Camera& shot,V3 target,float time,float dt,CarClass model,

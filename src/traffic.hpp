@@ -57,6 +57,7 @@ public:
     static constexpr unsigned maxCars=56;
     static unsigned targetPopulation(bool motorway,float urbanDensity,float hours);
     static std::span<const CarClass> parkingModels();
+    static std::array<CarClass,3> visitingModels(CarClass player);
     static CarClass modelFor(unsigned seed);
     static CarClass modelAt(unsigned seed,V3 position,bool carrierFits);
     static unsigned occupantsFor(CarClass model,unsigned seed);
@@ -75,6 +76,7 @@ public:
                std::span<const V3> reservedLane={});
     void finishTick(jsd::PhysicsWorld&);
     std::span<const TrafficCar> cars() const { return cars_; }
+    float bodyVisibilityReach() const { return bodyVisibilityReach_; }
     float tailVisibilityReach() const { return tailVisibilityReach_; }
     TrafficCar* find(jsd::Body);
     std::vector<TrafficHorn> takeHorns();
@@ -87,6 +89,6 @@ private:
     unsigned spawnSerial_{};
     bool initialPopulation_=true;
     float spawnTime_{},planTime_{};
-    float tailVisibilityReach_=309.f;
+    float bodyVisibilityReach_=182.f,tailVisibilityReach_=309.f;
 };
 }

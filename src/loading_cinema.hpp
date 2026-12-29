@@ -43,17 +43,22 @@ struct LoadingShot {
 
 class LoadingClock {
     using Clock=std::chrono::steady_clock;
-    Clock::time_point start_{},due_{};
+    static constexpr auto interval=std::chrono::nanoseconds(16666667);
+    Clock::time_point previous_{},due_{};
     bool first_=true;
 public:
-    float elapsed{};
+    float elapsed{},delta{};
     bool sample(Clock::time_point now,bool force=false) {
-        if (first_) start_=now;
-        if (!first_ && !force && now<due_) return false;
-        elapsed=std::chrono::duration<float>(now-start_).count();
+        // Phase lock to 60 Hz. Small variations in polling/VSYNC must not
+        // accumulate into a missed refresh. A late frame never queues a burst.
+        if (!first_ && !force && (now+std::chrono::microseconds(550)<due_ ||
+            now-previous_<std::chrono::milliseconds(10))) return false;
+        delta=first_?0.f:std::clamp(std::chrono::duration<float>(now-previous_).count(),0.f,1.f/30.f);
+        elapsed+=delta;
+        previous_=now;
+        if (first_ || force || now>=due_+interval/3) due_=now;
+        due_+=interval;
         first_=false;
-        // Never queue a burst of catch-up renders after an upload.
-        due_=now+std::chrono::milliseconds(33);
         return true;
     }
 };

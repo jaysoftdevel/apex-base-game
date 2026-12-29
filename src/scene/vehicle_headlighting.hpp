@@ -11,6 +11,12 @@ namespace relay::scene_detail {
 // The LowBeam optic applies the same stretch to its angular cutoff.
 inline constexpr float playerBeamThrow=1.25f;
 inline constexpr float playerBeamDip=.011f/playerBeamThrow;
+// Aim from the actual lamp sockets. Give close-set lamps a little more
+// toe-out. The widely overlapping spill still lights the lane centre.
+inline float projectorYaw(float socketX,float intact) {
+    const float narrow=rf::clamp((.78f-std::abs(socketX))/.48f);
+    return std::copysign(.019f+.014f*narrow+.065f*(1.f-intact),socketX);
+}
 inline constexpr float trafficLowBeamReach=118.f;
 inline constexpr float trafficHeadlampActivation=158.f;
 // Preserve the daylight running ring. At night the projector must still

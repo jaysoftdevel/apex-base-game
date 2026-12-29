@@ -1,3 +1,4 @@
+#include "city/tunnels.hpp"
 #include "scene.hpp"
 #include "geometry.hpp"
 #include "city_environment.hpp"
@@ -126,7 +127,20 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
     environment.contactShadows=graphics.shadows>=gfx::Quality::High && options_.localLights>=2u;
     cityStreamGuard_=view.textureGuard(camera,aspect_,buildingTextureReach);
     const auto submitWorld=[&](const OutdoorLight& outdoor) {
+        const bool lit=renderer_.inspectionStage()>=gfx::InspectionStage::Lighting;
+        if (lit) {
+            const float covered=tunnels::enclosure(cityLayout(),camera.position);
+            environment.sunIntensity*=1.f-.96f*covered;
+            environment.ambientIntensity*=1.f-.42f*covered;
+        }
         renderer_.begin(camera,environment);
+        if (lit) for (auto light:world.tunnelLights) {
+            const auto v=camera.position-light.position;
+            const float d2=rf::dot(v,v);
+            if (d2>=10000.f || v.y>1.3f) continue;
+            light.intensity*=1.f-smooth(68.f,100.f,std::sqrt(d2));
+            renderer_.light(light);
+        }
         primeCityView(view);
         drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);
         if (race) drawParkedCars(race->parkedTraffic(),view,weather.wetness);
@@ -234,6 +248,7 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
 
 void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
                           V3 eye,float distance,unsigned carIndex) {
+    if (art.hasAuthoredLights()) return;
     if (!look.indicators || distance>=108.f) return;
     const auto& damage=*look.damage;
     constexpr Color amber{1.f,.34f,.038f,1.f};

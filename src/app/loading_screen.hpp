@@ -32,7 +32,7 @@ private:
     std::optional<LoadingCar> car_;
     LoadingClock clock_;
     std::string lastPhase_;
-    float completion_=0.f,lastOpening_=-1.f;
+    float completion_=0.f,displayed_=0.f,lastOpening_=-1.f;
     int lastPercent_=-1;
     int lastWidth_=0,lastHeight_=0;
     bool cancelable_{},skipRequested_{};

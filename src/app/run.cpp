@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <frontier/jobs.hpp>
+#include <future>
 #include <iostream>
 #include <jsd/asset_package.hpp>
 #include <jsd/assets.hpp>
@@ -350,6 +351,15 @@ int runApexRelay(int argc,char** argv) {
             loadingScreen->screenshots().setFormat(prefs.menu.screenshotFormat);
             loadingScreen->begin("Starting Apex Relay",true);
         }
+        // Asset packages are mounted and preferences resolved. Start the very
+        // first car while the host prepares audio, shaders, the UI and world.
+        Scene::OpeningCar firstCar;
+        if (interactive) {
+            firstCar.model=availableModel(prefs.menu.model);
+            if (rf::availableHardwareThreads()>1u)
+                firstCar.asset=std::async(std::launch::async|std::launch::deferred,
+                                          &VehicleArt::prepareAsset,firstCar.model);
+        }
         const auto shaderProgress=[&](const rf::gfx::ShaderBuildProgress& step,float start,float progressSpan) {
             if (!loadingScreen) return;
             const float fraction=step.planned?float(step.completed)/float(step.planned):0.f;
@@ -389,7 +399,7 @@ int runApexRelay(int argc,char** argv) {
         std::optional<PerformanceTrace> trace;
         if (tracePerformance) trace.emplace(platform,jsd::utf8_path(argv[2]));
         Game game(platform,renderer,audio,ui,data,std::move(prefs));
-        if (interactive) game.startInteractive(trace?&*trace:nullptr,*loadingScreen);
+        if (interactive) game.startInteractive(trace?&*trace:nullptr,*loadingScreen,std::move(firstCar));
         if (loadingScreen || (drive && !software)) {
             if (!loadingScreen || !loadingScreen->skipRequested()) {
                 struct YieldOptionalShaders {};
@@ -410,7 +420,10 @@ int runApexRelay(int argc,char** argv) {
                     // The renderer can compile the remaining optional programs when needed.
                 }
             }
-            if (interactive) game.preloadMenuCity();
+            if (interactive) {
+                game.preloadMenuCity();
+                game.openShowroom();
+            }
             const auto& cache=renderer.shaderCacheStatistics();
             if (cache.enabled || cache.compiled || cache.loaded)
                 std::clog<<"Apex Relay shader startup  "<<cache.loaded<<" restored, "

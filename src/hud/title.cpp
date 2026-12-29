@@ -7,6 +7,16 @@
 namespace relay {
 using namespace hud_detail;
 
+void Interface::previewPending(float seconds,bool title) {
+    const float x=title?764.f:535.f;
+    renderer_.rect(x,459,210,39,{.011f,.021f,.029f,.80f});
+    label("LOADING PREVIEW",x+44,470,13,white,Mono);
+    for (unsigned i=0;i<3u;++i) {
+        const float h=6.f+10.f*(.5f+.5f*std::sin(seconds*7.f-float(i)*1.5f));
+        renderer_.rect(x+13.f+float(i)*7.f,478.f-h*.5f,4.f,h,lime);
+    }
+}
+
 void Interface::loadingStrip(const LoadingCar& car,std::string_view phase,float completion,
                              float seconds,bool cancelable) {
     const auto& spec=carSpec(car.model);

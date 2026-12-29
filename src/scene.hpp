@@ -16,15 +16,20 @@
 #include "surface_maps.hpp"
 #include "vehicle_art.hpp"
 #include "world_art.hpp"
+#include <future>
 
 namespace relay {
 struct LoadingCar;
 
 enum class CareerCharacter : unsigned char;
-namespace scene_detail { struct ViewBounds; }
+namespace scene_detail { struct ViewBounds; template<class> class VehicleJob; }
 
 // Keep existing indices stable for saved camera preferences.
 enum class CameraView { Chase, Close, Hood, Cockpit, Bumper, FarChase, Count };
+
+constexpr CameraView nextCameraView(CameraView view) {
+    return static_cast<CameraView>((unsigned(view)+1u)%unsigned(CameraView::Count));
+}
 
 class Scene {
 public:
@@ -63,15 +68,22 @@ public:
                        const OrbitInput& input={},float dt=1.f/60.f,const BodyStyle& style={},float rideOffset=0.f,
                        CarClass model=productionCar,std::optional<Facility> showroom={},
                        std::optional<WorkshopRoom> workshop={},bool headlights=false,const Damage* wear=nullptr,
-                       const GarageSite* site=nullptr);
+                       const GarageSite* site=nullptr,bool livePreview=false);
     gfx::Camera race(const Race&,RaceEffects&,CameraView view,float alpha,float dt,const OrbitInput& orbit={},
                      const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr,
                      std::optional<CareerCharacter> character=std::nullopt,bool preloadView=false);
     VehicleArt& vehicleArt(CarClass);
+    bool streamGarage(CarClass,std::span<const CarClass> order,int direction);
+    struct OpeningCar {
+        CarClass model{};
+        std::future<jsd::SceneAsset> asset;
+    };
+    void startGarage(OpeningCar);
+    bool streamLoadingCar(CarClass);
     void preparePreviewRoom(WorkshopRoom);
     void previewGarage(const gfx::Camera&,V3 target,float time,float dt,CarClass=productionCar,
                        WorkshopRoom=WorkshopRoom::Performance,float headlights=0.f);
-    void loadingShot(const LoadingCar&,float seconds);
+    void loadingShot(const LoadingCar&,float seconds,bool livePreview=false);
     void cameraCut();
     float cityCameraSurface(V3 position) const;
     static constexpr float garageCameraMinimum=.22f;
@@ -137,11 +149,22 @@ private:
     void drawRoute(const Race&,const scene_detail::ViewBounds&);
     void drawNavigation(const Navigation&);
     void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
-                           const VehicleLook&,float rideOffset,bool cinema=false);
+                           const VehicleLook&,float rideOffset,bool cinema=false,bool livePreview=false);
+    enum class VehicleUse { Drive, Preview, Predict };
+    bool advanceVehicle(CarClass,VehicleUse,std::future<jsd::SceneAsset> first={});
+    bool serviceVehicle(bool wait,CarClass requested,bool predictive);
+    void retainPreview(CarClass);
+    void touchPreview(CarClass);
     gfx::Renderer& renderer_;
     const OpenWorld& map_;
     DriverArt drivers_;
     std::array<std::unique_ptr<VehicleArt>,carModelCount> vehicles_;
+    // A small LRU owns only cars prepared for the gallery. The race and
+    // traffic pools remove their cars from this list before use.
+    std::vector<CarClass> previewCars_;
+    std::unique_ptr<scene_detail::VehicleJob<VehicleArt>> vehicleJob_;
+    CarClass buildingModel_{};
+    std::array<bool,carModelCount> predictionFailed_{};
     bool trafficPrepared_{};
     bool minimalPreset_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);

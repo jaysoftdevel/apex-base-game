@@ -421,7 +421,7 @@ Career Career::read(std::istream& in) {
         }
         if (format>=7) {
             unsigned paint{};
-            if (!(in>>paint) || paint>=paintFinishes.size()) throw std::runtime_error("Invalid saved paint finish");
+            if (!(in>>paint) || !validPaint(paint)) throw std::runtime_error("Invalid saved paint finish");
             car.body.installed.paint=static_cast<unsigned char>(paint);
         }
         if (format>=8 && !readPartFinishes(in,car.body.installed))

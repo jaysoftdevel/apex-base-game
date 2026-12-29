@@ -1,6 +1,8 @@
 """Cook self-contained static glTF 2.0 cars into the Apex rigid vehicle format."""
 import copy
 import json
+import re
+from io import BytesIO
 import struct
 from collections import defaultdict
 
@@ -74,7 +76,7 @@ class Scene:
             seen.add(i)
             node = element(g['nodes'], i)
             m = parent @ affine(node)
-            if 'vehicle' in node.get('extras', {}):
+            if isinstance(node.get('extras'), dict) and 'vehicle' in node['extras']:
                 require(not self.meta, 'Provide one vehicle per GLB')
                 self.meta = dict(node['extras']['vehicle'])
                 self.meta.setdefault('name', node.get('name') or path.stem)
@@ -355,17 +357,45 @@ def running_gear(p, f, meta, *, public_transport=False):
     return corner, hubs, bases, fitted
 
 
+def validate_light(light, m):
+    """Check every active instance, including unnamed and centre-mounted lights."""
+    kind = light.get('type')
+    require(kind in ('point', 'spot', 'directional'), 'Unknown KHR_lights_punctual type')
+    def number(x):
+        return type(x) in (float, int) and np.isfinite(x)
+    color = light.get('color', [1., 1., 1.])
+    require(isinstance(color, list) and len(color) == 3 and
+            all(number(v) and 0 <= v <= 1 for v in color), 'Invalid punctual light color')
+    intensity = light.get('intensity', 1.)
+    require(number(intensity) and intensity >= 0, 'Invalid punctual light intensity')
+    if 'range' in light:
+        require(number(light['range']) and light['range'] > 0, 'Invalid punctual light range')
+    require(np.isfinite(m).all() and (kind == 'point' or np.linalg.norm(m[:3, 2]) > 0),
+            'Invalid punctual light transform')
+    if kind == 'spot':
+        spot = light.get('spot')
+        require(isinstance(spot, dict), 'Missing spot parameters')
+        inner, outer = spot.get('innerConeAngle', 0.), spot.get('outerConeAngle', np.pi/4)
+        require(number(inner) and number(outer) and 0 <= inner < outer <= np.pi/2,
+                'Invalid punctual spot cone angles')
+
+
 def optics(scene, p, f, corner):
     """Fit an optical plane to each side. glTF light emission is along local -Z."""
     result = {}
-    # RGB and normalized peak output for the native dynamic lamp circuits.
+    # Legacy catalog entries are for lens identification only. Keep the original values.
     # Preserve absolute photometry and spot angles separately on the KHR nodes.
     photometry = [[0., 0., 0., 0.] for _ in range(10)]
     for node, m in scene.lights:
-        info = node.get('extras', {}).get('vehicleLight', {})
+        extra = node.get('extras')
+        info = extra.get('vehicleLight') if isinstance(extra, dict) else None
         index = node['extensions']['KHR_lights_punctual']['light']
         light = element(scene.g['extensions']['KHR_lights_punctual']['lights'], index)
-        name = (info.get('role') or node.get('name') or light.get('name', '')).lower()
+        validate_light(light, m)
+        if not isinstance(info, dict):
+            info = {}
+        role = info.get('role')
+        name = (role if isinstance(role, str) and role else node.get('name') or light.get('name', '')).lower()
         front = info.get('end', 'front' if m[2, 3] > 0 else 'rear') == 'front'
         if 'indicator' in name or 'signal' in name:
             kind = 'front_signal' if front else 'rear_signal'
@@ -380,14 +410,12 @@ def optics(scene, p, f, corner):
         pos = m[:3, 3]
         if abs(pos[0]) > .01:
             side = int(pos[0] > 0)
-            result[kind, side] = (pos, unit(-m[:3, 2]))
-            reference = {'head': 1100., 'tail': 60., 'reverse': 120.}.get(kind, 90.)
-            cd = float(info.get('onIntensityCd') or light.get('intensity') or reference)
-            tint = np.asarray(light.get('color', [1., 1., 1.]), float)
-            require(tint.shape == (3,) and np.isfinite(tint).all() and (tint >= 0).all() and
-                    np.isfinite(cd) and cd >= 0, 'Invalid vehicle lamp color or intensity')
-            gain = float(np.clip(np.sqrt(cd/reference), .25, 2.))
-            photometry[2*list(LENSES).index(kind)+side] = [*np.clip(tint, 0, 1).tolist(), gain]
+            axis = -m[:3, 2] if light['type'] != 'point' else np.array([0., 0., 1. if front else -1.])
+            result[kind, side] = (pos, unit(axis))
+            photometry[2*list(LENSES).index(kind)+side] = [
+                *light.get('color', [1., 1., 1.]), light.get('intensity', 1.)]
+    authored = set(result)
+    # Keep the damage and mesh attachment points, even for an incomplete rig.
     dims = np.ptp(p, axis=0)
     surface = p[f[corner < 0]].mean(axis=1)
     for kind in LENSES:
@@ -409,7 +437,7 @@ def optics(scene, p, f, corner):
             d = surface-pos
             closest = np.argmin(d[:, 0]**2+d[:, 1]**2+.32*d[:, 2]**2)
             result[key] = surface[closest], facing
-    return result, photometry
+    return result, photometry, authored
 
 
 def reduce_mesh(p, uv, f, cell):
@@ -433,6 +461,7 @@ class Writer:
                   'scene': 0, 'scenes': [{'nodes': []}], 'nodes': [], 'meshes': [], 'materials': [],
                   'bufferViews': [], 'accessors': []}
         self.mapping = {}
+        self.paint_weight = None
         self.source = source
         for key in ('textures', 'samplers', 'extensionsUsed', 'extensionsRequired', 'extensions'):
             if key in source.g:
@@ -453,7 +482,7 @@ class Writer:
         self.data.extend(data)
         return len(views)-1
 
-    def accessor(self, data, kind, position=False):
+    def accessor(self, data, kind, position=False, *, coverage=False):
         index = kind == 'SCALAR'
         arr = np.asarray(data, dtype='<u4' if index else '<f4')
         # Keep seam-critical positions and repeating UVs in float32. Each
@@ -470,6 +499,10 @@ class Writer:
                 extensions = self.g.setdefault(key, [])
                 if 'KHR_mesh_quantization' not in extensions:
                     extensions.append('KHR_mesh_quantization')
+        elif coverage and np.all(arr[:, :3] == 1) and arr.min() >= 0. and arr.max() <= 1.:
+            # Opaque paint coverage needs only a byte. Never quantize authored RGB to this precision.
+            arr = np.rint(arr*255.).astype('u1')
+            component, normalized = 5121, True
         elif kind in ('VEC2', 'VEC4') and arr.size and arr.min() >= 0. and arr.max() <= 1.:
             arr = np.rint(arr * 65535.).astype('<u2')
             component, normalized = 5123, True
@@ -520,8 +553,15 @@ class Writer:
                 attrs = dict(POSITION=self.accessor(positions, 'VEC3', True),
                              NORMAL=self.accessor(normals, 'VEC3'),
                              TEXCOORD_0=self.accessor(uv[ids], 'VEC2'))
-                if np.any(color[ids] != 1):
-                    attrs['COLOR_0'] = self.accessor(color[ids], 'VEC4')
+                tint = color[ids]
+                # MASK and BLEND require the authored alpha, including when
+                # a shared texture spans the body and transparent glazing.
+                coverage = label.startswith('Paint atlas ') and (
+                    original < 0 or self.source.g['materials'][original].get('alphaMode','OPAQUE') == 'OPAQUE')
+                if coverage:
+                    tint[:, 3] = self.paint_weight[ids]
+                if np.any(tint != 1):
+                    attrs['COLOR_0'] = self.accessor(tint, 'VEC4', coverage=coverage)
                 prims.append(dict(attributes=attrs, material=self.material(original, label),
                                   indices=self.accessor(indices.ravel(), 'SCALAR')))
         m = np.eye(4)
@@ -542,6 +582,126 @@ class Writer:
             out.write(doc)
             out.write(struct.pack('<I4s', len(self.data), b'BIN\0'))
             out.write(self.data)
+
+
+# The renderer uses the same colour key at all mesh levels. Sample surface area,
+# not vertex count. Dense wheels, cabin stitching and unused UV padding otherwise
+# outvote the door and bonnet on many single-atlas scans.
+def linear_rgb(value):
+    return np.where(value <= .04045, value/12.92, ((value+.055)/1.055)**2.4)
+
+
+def paint_labels(scene, p, uv, color, f, material, corner):
+    override = scene.meta.get('paintMaterials')
+    reference = scene.meta.get('paintSample')
+    require(override is None or (isinstance(override, list) and override and
+            all(type(v) in (str, int) for v in override)), 'paintMaterials needs material names or indices')
+    require(reference is None or (isinstance(reference, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', reference)),
+            'paintSample needs an sRGB colour such as "#1262b2"')
+    body = corner == -1
+    height = p[:, 1].max()
+    labels, candidates, found = {}, [], set()
+    weights_by_vertex = None
+    ids_body = np.unique(material[body])
+    for idx in ids_body:
+        mat = scene.g['materials'][idx] if idx >= 0 else {}
+        name = mat.get('name', '')
+        words = re.sub(r'([a-z])([A-Z])', r'\1 \2', name).lower()
+        words = set(re.findall('[a-z]+', words))
+        pbr = mat.get('pbrMetallicRoughness', {})
+        if override is not None:
+            match = {int(idx), name}.intersection(override)
+            if not match:
+                continue
+            found.update(match)
+        elif ((len(ids_body) > 1 and (mat.get('alphaMode', 'OPAQUE') != 'OPAQUE' or
+              'KHR_materials_transmission' in mat.get('extensions', {}) or
+              any(mat.get('emissiveFactor', [])) or 'emissiveTexture' in mat))
+              or words.intersection(('glass window windows windscreen windshield windshieldglass chrome grille radiator '
+                       'trim tyre tire rim wheel lamp headlamp taillamp light headlight taillight lens brake rubber '
+                       'interior cabin seat leather dashboard mirrorplate plate logo decal carbon plastic exhaust '
+                       'underside chassis undercarriage blacktrim badge reflector').split())):
+            continue
+        named = bool(words.intersection('paint carpaint bodypaint paintwork body bodywork exterior shell bonnet '
+                                        'hood door doors fender bumper roof quarter tailgate trunk'.split()))
+        ids = np.flatnonzero(body & (material == idx))
+        count = len(ids)
+        # Cap work per material irrespective of mesh density. Resolve the mask at
+        # texture resolution in the shader, without new textures or geometry.
+        if len(ids) > 32768:
+            ids = ids[np.linspace(0, len(ids)-1, 32768, dtype=int)]
+        tri = f[ids]
+        a, b, c = p[tri].transpose(1, 0, 2)
+        center = (a+b+c)/3
+        area = np.linalg.norm(np.cross(b-a, c-a), axis=1)
+        area *= np.where(center[:, 1] < height*.19, .05, 1.)
+        total = area.sum()
+        if total <= 1e-12:
+            continue
+        factor = pbr.get('baseColorFactor', [1.,1.,1.,1.])[:3]
+        albedo = color[tri, :3].mean(axis=1) * factor
+        bitmap = None
+        texture = pbr.get('baseColorTexture')
+        if texture is not None:
+            try:
+                from PIL import Image
+            except ImportError as exc:
+                raise ValueError('The vehicle paint processor requires Pillow from the offline build environment') from exc
+            tex = element(scene.g.get('textures', []), texture['index'])
+            image = element(scene.g.get('images', []), tex['source'])
+            data, _ = scene.view(image['bufferView'])
+            with Image.open(BytesIO(data)) as im:
+                bitmap = np.asarray(im.convert('RGB'))
+            size = np.array(bitmap.shape[1::-1])
+            coords = (uv[tri].mean(axis=1) % 1 * size).astype(int) % size
+            albedo *= linear_rgb(bitmap[coords[:, 1], coords[:, 0]]/255.)
+        samples = np.sqrt(np.clip(albedo, 0, 1))
+        if reference:
+            rgb = np.array(list(bytes.fromhex(reference[1:])))/255.
+            key = np.sqrt(linear_rgb(rgb))
+        else:
+            # Favour a repeated coloured coating over dark, neutral cabin parts.
+            strength = samples.max(axis=1)
+            saturation = np.ptp(samples, axis=1)/np.maximum(strength,.001)
+            weights = area*(1+3*saturation)*np.where(strength < .18, .24, 1.)
+            bins = (samples*15.99).astype(int) @ np.array([256,16,1])
+            peak = np.bincount(bins, weights).argmax()
+            key = np.average(samples[bins == peak], axis=0, weights=area[bins == peak])
+        spread = np.linalg.norm(samples-key, axis=1)
+        mixed = bool(reference) or (override is None and np.sum(area[spread > .14]) > total*.025)
+        tag = ('Paint atlas ' if mixed else 'Paint panel ') + bytes(np.rint(key*255).astype('u1')).hex()
+        if mixed and mat.get('alphaMode', 'OPAQUE') == 'OPAQUE':
+            # Coarse mip levels can blend trim or glazing with neighbouring
+            # body UV islands. Store high-resolution eligibility in the unused
+            # vertex alpha of the opaque body only. All three LODs reuse it.
+            if weights_by_vertex is None:
+                weights_by_vertex = np.zeros(len(p), dtype=np.float32)
+            vertices = np.unique(f[body & (material == idx)])
+            peak = max(.015, key.max())
+            neutral = np.ptp(key)/peak < .33
+            for start in range(0, len(vertices), 65536):
+                chunk = vertices[start:start+65536]
+                rgb = color[chunk,:3]*factor
+                if bitmap is not None:
+                    texel = (uv[chunk] % 1 * size).astype(int) % size
+                    rgb *= linear_rgb(bitmap[texel[:,1],texel[:,0]]/255.)
+                values = np.sqrt(np.clip(rgb,0,1))
+                high = np.maximum(.015, values.max(axis=1))
+                distance = np.linalg.norm(values/high[:,None] - key/peak, axis=1)
+                hue = np.clip(((.31 if neutral else .53)-distance)/.23,0,1)
+                light = np.clip((high/peak-(.46 if neutral else .17))/.25,0,1)
+                dark = np.clip(((1.56 if neutral else 2.15)-high/peak)/.32,0,1)
+                weights_by_vertex[chunk] = hue*light*dark
+        if named or override is not None:
+            labels[int(idx)] = tag
+        else:
+            candidates.append((total*count/len(ids), int(idx), tag))
+    if override is not None:
+        require(found == set(override), 'paintMaterials contains a missing or wheel-only material')
+    if not labels and candidates:
+        _, idx, tag = max(candidates)
+        labels[idx] = tag
+    return labels, weights_by_vertex
 
 
 def vehicle_ratings(meta):
@@ -567,7 +727,8 @@ def cook(path, target, *, npc=False, public_transport=False):
     corner, hubs, bases, fitted = running_gear(p, f, scene.meta, public_transport=public_transport)
     if fitted:
         print('  Fitted joined wheels ' + ', '.join(map(str, fitted)) + ' from tyre geometry', flush=True)
-    lights, photometry = optics(scene, p, f, corner)
+    lights, photometry, authored = optics(scene, p, f, corner)
+    coatings, coverage = ({}, None) if npc else paint_labels(scene, p, uv, color, f, material, corner)
     width, height, length = np.ptp(p, axis=0)
     ride = max(height*.375, hubs[:, 3].max()+.09)
     axle = hubs.reshape(2, 2, 5).mean(axis=1)
@@ -578,12 +739,21 @@ def cook(path, target, *, npc=False, public_transport=False):
     if public_transport:
         require(spec[4]+spec[5] < length, 'Rear bus axle is outside the body')
     out = Writer(scene)
+    out.paint_weight = coverage
     out.g['asset']['extras'] = {'vehicle': scene.meta}
     offset = np.array([0., ride, 0.])
-    for node, matrix in scene.lights:
+    light_names = set()
+    for i, (node, matrix) in enumerate(scene.lights):
+        # Reserved geometry names and duplicate light names must not clash
+        # with LOD or damage locators in the cooked asset.
+        name = node.get('name', '')
+        if not name or name in light_names or name.startswith(('Optics/', 'LOD', 'Punctual/')):
+            name = f'Punctual/{i}/' + name
+        light_names.add(name)
         m = matrix.copy()
         m[:3, 3] -= offset
-        out.node(node.get('name', 'Source light'), m, extensions=node['extensions'], extras=node.get('extras', {}))
+        out.node(name, m, extensions={'KHR_lights_punctual': node['extensions']['KHR_lights_punctual']},
+                 extras=node.get('extras', {}))
     totals = []
     draws = {}
     for level in range(3):
@@ -620,6 +790,8 @@ def cook(path, target, *, npc=False, public_transport=False):
                     center[start:start+len(block)] = p[block].mean(axis=1)
                 assigned = np.zeros(len(tri), bool)
                 for (kind, side), (pos, facing) in lights.items():
+                    if scene.lights and (kind, side) not in authored:
+                        continue
                     major = kind in ('head', 'tail')
                     dx, dy, dz = (center-pos).T
                     mask = ((dx/(.095 if major else .04))**2 + (dy/(.05 if major else .034))**2 +
@@ -628,7 +800,7 @@ def cook(path, target, *, npc=False, public_transport=False):
                         parts[PANELS[kind]+('_pos' if side else '_neg')].append((int(mat), LENSES[kind], tri[mask]))
                         assigned |= mask
                 if (~assigned).any():
-                    parts['body'].append((int(mat), 'Satin exterior', tri[~assigned]))
+                    parts['body'].append((int(mat), coatings.get(int(mat), 'Satin exterior'), tri[~assigned]))
             require(('body' if body else f'wheel{group}') in parts, 'Incomplete body or wheels')
             for name, batches in parts.items():
                 draws[name] = max(draws.get(name, 0), out.mesh(f'LOD{level}/{name}', origin-offset,

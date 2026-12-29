@@ -18,6 +18,7 @@ V3 damagedDirection(const VehicleArt& art,const Damage& damage,V3 point,V3 defor
 
 void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
                             const CityLighting& lighting,std::span<const Wheel> wheels,V3 eye) {
+    if (art.hasAuthoredLights()) return;
     const auto& damage=*look.damage;
     const float power=look.headlight*(1.f-damage.engine*.61f);
     const float candela=11600.f*lighting.beamPower*power;
@@ -30,7 +31,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         const auto& lens=art.lamp(VehicleLampKind::Head,side,lod);
         const auto deformed=art.deformedPoint(damage,lens.position);
         const auto position=rf::transformPoint(pose,deformed);
-        const float yaw=(side==0u?-1.f:1.f)*(.009f+.065f*(1.f-intact));
+        const float yaw=projectorYaw(lens.position.x,intact);
         const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-playerBeamDip-.10f*(1.f-intact),1.f});
         const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,intact);
         auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim,road),
@@ -70,6 +71,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
 
 void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,float headlight,
                        const Damage& damage,unsigned carIndex) {
+    if (art.hasAuthoredLights()) return;
     const float left=art.lampOutput(damage,0u,true,lod);
     const float right=art.lampOutput(damage,1u,true,lod);
     const float strength=left+right;
@@ -101,6 +103,7 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
 void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& pose,const Damage& damage,
                                const ViewBounds& view,float pixelsAtOneMetre,float distance,float power,float night,
                                float reach,bool player) {
+    if (art.hasAuthoredLights()) return;
     if (power<=.004f || (distance<=22.f && (player || night<=0.f)) || distance>=reach) return;
     const auto tint=art.headlightTint();
     const float relative=distance/270.f;

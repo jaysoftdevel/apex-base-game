@@ -23,6 +23,7 @@ private:
     void dispatch(std::stop_token,std::function<void()>);
     bool serviceUpload();
 
+    gfx::Renderer& renderer_;
     std::mutex mutex_;
     std::condition_variable ready_;
     std::function<void()> upload_;

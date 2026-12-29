@@ -22,6 +22,14 @@ int main() try {
     }
     for (auto model:AmbientTraffic::parkingModels())
         if (publicTransport(model)) throw std::runtime_error("Bus assigned to ambient parking");
+    for (const auto player:playableCars) {
+        const auto visitors=AmbientTraffic::visitingModels(player);
+        if (visitors!=AmbientTraffic::visitingModels(player))
+            throw std::runtime_error("Nondeterministic visitors");
+        for (auto visitor:visitors)
+            if (!playableCar(visitor) || publicTransport(visitor))
+                throw std::runtime_error("Invalid visiting model");
+    }
     for (unsigned seed=0;seed<8192;++seed)
         if (publicTransport(AmbientTraffic::modelFor(seed)) ||
             publicTransport(AmbientTraffic::modelAt(seed,{},true)))

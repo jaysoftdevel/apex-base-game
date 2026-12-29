@@ -64,6 +64,10 @@ void Game::startCityPreload(V3 origin) {
 }
 
 void Game::preloadMenuCity() {
+    // Shader progress callbacks are also an opportunity to advance the
+    // selected model before the first live frame, ahead of city uploads.
+    if (loadingScreen_ && screen_==Screen::Title && !race_ && !quit_)
+        scene_.streamLoadingCar(menu_.model);
     const bool beforeDrive=screen_==Screen::Title || screen_==Screen::Difficulty ||
         screen_==Screen::CareerRoster;
     if (!loadingScreen_ || !beforeDrive || scene_.cityReady() || race_ || quit_ || preloadUnavailable_) return;

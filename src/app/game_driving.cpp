@@ -319,7 +319,7 @@ void Game::tick(float dt,const Input& input,const DrivingAdvance* prepared) {
     }
     if (input.lights) race_->carLights=lightsOn_=!lightsOn_;
     if (input.camera) {
-        view_=static_cast<CameraView>(cycle(unsigned(view_),1,unsigned(CameraView::Count)));
+        view_=nextCameraView(view_);
         scene_.cameraCut();
     }
     if (input.transmission && !player.spec().electric) toggleTransmission();

@@ -3,6 +3,9 @@
 #include "scene/driving_optics.hpp"
 #include "scene/stream_window.hpp"
 #include "shadow_work.hpp"
+#include "traffic_window.hpp"
+#include "app/temporal_scale_budget.hpp"
+#include "mesh_residency.hpp"
 #include <frontier/detail/driving_shutter.hpp>
 #include <atomic>
 #include <memory>
@@ -115,6 +118,84 @@ void horizon() {
     }
 }
 
+void motionWindow() {
+    using relay::traffic_detail::window;
+    for (bool highway:{false,true}) {
+        auto previous=window(highway,0);
+        for (int kmh=1;kmh<=400;++kmh) {
+            const float speed=float(kmh)/3.6f;
+            const auto view=window(highway,speed);
+            require(view.body>=previous.body && view.interval<=previous.interval,"inverted traffic lead");
+            require(view.forwardStart>view.body+12.f+(speed+28.f)*view.interval,
+                "oncoming vehicle can spawn inside current draw interval");
+            require(view.forwardStart<view.forwardEnd && view.forwardEnd+35.f<view.retire,
+                "invalid traffic replenishment band");
+            require(view.reserved<=9u,"unbounded traffic forecast");
+            previous=view;
+        }
+    }
+    const auto motorway=window(true,200.f/3.6f);
+    const auto ramp=window(false,15.f,motorway.body);
+    require(motorway.body>410.f && ramp.body>motorway.body-12.f,"sudden highway traffic cut");
+    require(ramp.forwardStart>ramp.body+50.f && ramp.forwardEnd<ramp.retire,"ramp carry");
+}
+
+void pressure() {
+    using namespace relay::app;
+    rf::gfx::Statistics stats{};
+    stats.gpuMemoryBudgetBytes=12ull<<30;
+    stats.gpuMemoryUsageBytes=stats.gpuMemoryBudgetBytes-(64u<<20);
+    stats.gpuMilliseconds=10.;
+    TemporalScaleBudget budget;
+    const auto initial=budget.reset(1.f,MaxScaleMode::RtxTemporal,3840,2160,12ull<<30);
+    auto step=[&](unsigned frame) {
+        stats.frameId=stats.gpuTimingFrameId=frame;
+        return budget.observe(stats,stats.gpuMilliseconds);
+    };
+    float scale=initial;
+    for (unsigned i=1;i<=360;++i) scale=step(i);
+    require(scale==initial,"4K promotion while VRAM is full");
+    stats.gpuMemoryUsageBytes=4ull<<30;
+    for (unsigned i=361;i<=526;++i) scale=step(i);
+    require(scale>initial,"lost recovery on clear road");
+    stats.gpuMilliseconds=49.;
+    for (unsigned i=527;i<=532;++i) scale=step(i);
+    require(scale<=initial,"overloaded resolution did not retreat");
+    const auto fallback=scale;
+    stats.gpuMilliseconds=10.;
+    for (unsigned i=533;i<=850;++i) scale=step(i);
+    require(scale==fallback,"allocation retry loop after failed rise");
+    for (unsigned i=851;i<=1500;++i) scale=step(i);
+    require(scale==1.f,"quality never returned");
+    budget.reset(1.f,MaxScaleMode::Fixed,3840,2160);
+    stats.gpuMilliseconds=99.;
+    for (unsigned i=1501;i<=1900;++i) require(step(i)==1.f,"native target changed");
+}
+
+void residency() {
+    using Cache=rf::gfx::detail::MeshResidency;
+    Cache queue;
+    std::vector<Cache::Ticket> slots(8192);
+    for (unsigned i=0;i<slots.size();++i) queue.use(slots[i],i,0,128);
+    require(!queue.oldest(0) && queue.pinned(0)==slots.size()*128u,"initial residency pins");
+    // Interleaved prefetch and draw calls must count a pin only once.
+    for (unsigned i=0;i<slots.size();i+=2) {
+        queue.use(slots[i],i,1,128);
+        queue.use(slots[i],i,1,128);
+    }
+    require(queue.pinned(1)==slots.size()*64u && queue.pinned(2)==0,"duplicate or stale pins");
+    for (unsigned i=1;i<slots.size();i+=2) {
+        require(queue.oldest(1)==i,"resident eviction order");
+        queue.remove(slots[i],128);
+    }
+    require(!queue.oldest(1) && queue.size()==slots.size()/2u,"evicted live geometry");
+    queue.remove(slots[0],128);
+    queue.remove(slots[0],128);
+    require(queue.oldest(2)==2u && queue.pinned(1)==queue.size()*128u,"destroying a pinned mesh");
+    queue.use(slots[0],0,2,128);
+    require(queue.pinned(2)==128u,"restoring a retired mesh");
+}
+
 void shutter() {
     using namespace relay::scene_detail;
     using namespace rf::gfx::detail;
@@ -132,9 +213,9 @@ void shutter() {
             require(edge>=0.f && edge<=1.f && combined<=1.f,"radial overdrive");
         }
     }
-    require(roadShutter(1,false)>.42f && drivingShutterGain(1,0)>3.70f,"high speed exposure");
+    require(roadShutter(1,false)>.80f && drivingShutterGain(1,0)>3.70f,"high speed exposure");
     require(shutterPixels(0,1)==0.f && shutterPixels(4,0)==65.f &&
-            shutterPixels(4,1)>84.f && shutterFractionLimit(1)>1.59f,"velocity clamp");
+            shutterPixels(4,1)>102.f && shutterFractionLimit(1)>1.79f,"velocity clamp");
 }
 
 void assets() {
@@ -227,6 +308,9 @@ void sound() {
 }
 int main() try {
     horizon();
+    motionWindow();
+    pressure();
+    residency();
     shutter();
     assets();
     visibility();

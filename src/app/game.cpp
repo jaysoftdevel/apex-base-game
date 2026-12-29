@@ -84,16 +84,23 @@ void Game::syncAudioSettings() {
     audio_.setMaster(audioGain(menu_.audio.master));
     if (menu_.audio.radio==0u) radioToastTime_=0.f;
 }
-void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading) {
+void Game::startInteractive(PerformanceTrace* trace,LoadingScreen& loading,Scene::OpeningCar first) {
     performanceTrace_=trace;
     loadingScreen_=&loading;
     interactiveTuning_=true;
     setGraphics();
     // Let the low priority city worker start at the actual spawn while the
     // renderer prepares the showroom. It never submits GPU work itself.
+    if (first.model==availableModel(menu_.model)) scene_.startGarage(std::move(first));
     preloadMenuCity();
-    loading.select(scene_,ui_,renderer_,LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed));
     loading.update("Preparing showroom",.76f,true);
+}
+
+void Game::openShowroom() {
+    // All synchronous shader link work finishes before the camera starts.
+    loadingScreen_->select(scene_,ui_,renderer_,
+        LoadingCar::selected(menu_.model,menu_.tune,bodyPartsForCar().installed));
+    loadingScreen_->update("Preparing showroom",.93f,true);
 }
 void Game::setGraphics() {
     menu_.graphics.renderer.viewDistance=std::max(cityMinimumViewDistance,menu_.graphics.renderer.viewDistance);

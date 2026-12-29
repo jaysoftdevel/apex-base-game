@@ -56,6 +56,39 @@ private:
 
 // Limit the 3D viewport only. The output chain and the HUD stay native.
 enum class FrameTarget { Default, P1440_60, P2160_60, Native };
+// Full-size HDR, depth and motion targets can coexist with the previous
+// frame until its GPU fence completes. Keep a little headroom for that
+// transient allocation and avoid retrying a failed promotion in a loop.
+class LargeTargetGuard {
+public:
+    void reset(unsigned width,unsigned height) {
+        *this={};
+        large_=std::uint64_t(width)*height>=3200ull*1800ull;
+    }
+    void sample(const gfx::Statistics& stats) {
+        if (!large_ || stats.frameId<=last_) return;
+        last_=stats.frameId;
+        const auto limit=stats.gpuMemoryBudgetBytes;
+        const auto reserve=std::min<std::uint64_t>(limit/8u,768ull<<20);
+        if ((limit && stats.gpuMemoryUsageBytes>limit-reserve) ||
+            stats.uploadFenceWaitMilliseconds>4. || stats.pendingStreamedMeshes>96u)
+            holdUntil_=std::max(holdUntil_,last_+90u);
+    }
+    void changed(float from,float to,std::uint64_t frame) {
+        if (!large_) return;
+        settleUntil_=frame+8u;
+        if (to>from) lastRise_=frame;
+        else if (to<from && lastRise_ && frame>=lastRise_ && frame-lastRise_<150u) {
+            holdUntil_=std::max(holdUntil_,frame+600u);
+            lastRise_=0;
+        }
+    }
+    bool settling(std::uint64_t frame) const { return frame<settleUntil_; }
+    bool canRaise(std::uint64_t frame) const { return frame>=holdUntil_; }
+private:
+    bool large_{};
+    std::uint64_t last_{},lastRise_{},holdUntil_{},settleUntil_{};
+};
 class SixtyHzBudget {
 public:
     float reset(int width,int height,FrameTarget target) noexcept {
@@ -63,6 +96,7 @@ public:
         width_=width;
         height_=height;
         target_=target;
+        guard_.reset(unsigned(std::max(width,0)),unsigned(std::max(height,0)));
         const float h=target==FrameTarget::P1440_60?1440.f:2160.f;
         ceiling_=std::clamp(std::min(h/float(std::max(1,height)),
             (h*16.f/9.f)/float(std::max(1,width))),.25f,1.f);
@@ -72,6 +106,7 @@ public:
         if (width!=width_ || height!=height_) return reset(width,height,target_);
         if (stats.frameId<=lastFrame_) return scale_;
         lastFrame_=stats.frameId;
+        guard_.sample(stats);
         const bool measured=stats.gpuTimingFrameId>lastGpu_ && stats.gpuTimingFrameId<=lastFrame_ &&
             lastFrame_-stats.gpuTimingFrameId<=8 && std::isfinite(stats.gpuMilliseconds) && stats.gpuMilliseconds>0.;
         if (measured) {
@@ -92,11 +127,12 @@ public:
         // input ratio. Preserve this rung when using the 60 Hz override.
         const float step=ceiling_/18.f;
         const float next=std::min(ceiling_,scale_+step);
+        const float previous=scale_;
         if (ratio>(measured?.985:1.04) && scale_>floor) {
             fast_=0;
             if (++slow_<4) return scale_;
             scale_=std::max(floor,scale_-(ratio>1.3?2.f:1.f)*step);
-        } else if (next>scale_ && ratio*double(next/scale_)*double(next/scale_)<.92) {
+        } else if (next>scale_ && guard_.canRaise(lastFrame_) && ratio*double(next/scale_)*double(next/scale_)<.92) {
             slow_=0;
             if (++fast_<48) return scale_;
             scale_=next;
@@ -105,12 +141,14 @@ public:
             return scale_;
         }
         // Ignore queued work from the previous resolution.
+        guard_.changed(previous,scale_,lastFrame_);
         settle_=8;
         slow_=fast_=0;
         filtered_=0.;
         return scale_;
     }
 private:
+    LargeTargetGuard guard_;
     FrameTarget target_{};
     int width_{},height_{};
     float ceiling_{1.f},scale_{1.f};
@@ -144,6 +182,7 @@ public:
                 unsigned width=0,unsigned height=0,std::uint64_t dedicatedBytes=0) noexcept {
         *this={};
         mode_=mode;
+        guard_.reset(width,height);
         ceiling_=scale_=requested;
         // A 4K swap chain at 2/3 starts near 1440p. Keep the requested
         // ceiling so a fast adapter can return to full detail on this run.
@@ -153,6 +192,7 @@ public:
         return scale_;
     }
     float observe(const gfx::Statistics& stats,double frameMs) noexcept {
+        guard_.sample(stats);
         // If NGX was available at startup but failed to reconstruct, let
         // engine TAA use intermediate scales on its way back to native.
         if (mode_==MaxScaleMode::DlssQuality && scale_==dlssQualityScale &&
@@ -161,7 +201,9 @@ public:
         return observe(stats.frameId,stats.gpuTimingFrameId,stats.gpuMilliseconds,frameMs);
     }
     float observe(std::uint64_t current,std::uint64_t gpuFrame,double gpuMs,double frameMs=0.) noexcept {
-        if (mode_==MaxScaleMode::Fixed) return scale_;
+        // Old queued samples and first-use target work are not a
+        // representative cost for another allocation decision at 4K.
+        if (mode_==MaxScaleMode::Fixed || guard_.settling(current)) return scale_;
         const bool valid=gpuFrame && gpuFrame<=current && gpuFrame>lastFrame_ &&
             gpuMs>0. && std::isfinite(gpuMs);
         if (mode_!=MaxScaleMode::Temporal) {
@@ -185,7 +227,9 @@ public:
         if (gpuMs>31. && scale_>floor) {
             fast_=0;
             if (++slow_>=24u) {
-                scale_=std::max(floor,step(-1));
+                const float lower=std::max(floor,step(-1));
+                guard_.changed(scale_,lower,current);
+                scale_=lower;
                 lastFrame_=current;
                 slow_=0;
             }
@@ -194,8 +238,9 @@ public:
         slow_=0;
         const float next=std::min(ceiling_,step(1));
         const double ratio=double(next)/double(scale_);
-        if (next>scale_ && gpuMs*ratio*ratio<24.) {
+        if (next>scale_ && guard_.canRaise(current) && gpuMs*ratio*ratio<24.) {
             if (++fast_>=180u) {
+                guard_.changed(scale_,next,current);
                 scale_=next;
                 lastFrame_=current;
                 fast_=0;
@@ -206,6 +251,7 @@ public:
 private:
     // The RTX renderer adjusts ray, reflection and fog work at these scales.
     // Keep an exact 2/3 input for DLSS and stay there until it too runs late.
+    LargeTargetGuard guard_;
     static constexpr std::array rungs{1.f,.85f,.75f,dlssQualityScale,.60f,.55f,.50f};
     float observeRtx(std::uint64_t current,double ms,bool wall) noexcept {
         if (wall!=wallTiming_) {
@@ -248,11 +294,12 @@ private:
                 if (rung>scale_ && rung<higher && (!neural || rung<=dlssQualityScale)) higher=rung;
             }
             const double ratio=double(higher)/double(scale_);
-            if (higher>scale_ && cost*ratio*ratio<26.) {
+            if (higher>scale_ && guard_.canRaise(current) && cost*ratio*ratio<26.) {
                 if (++fast_>=60u) next=higher;
             } else fast_=0;
         }
         if (next!=scale_) {
+            guard_.changed(scale_,next,current);
             // All earlier GPU samples belong to the previous dimensions.
             lastFrame_=current;
             count_=nextSample_=fast_=0;

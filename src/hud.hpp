@@ -50,7 +50,7 @@ enum TitleRow { TitleContinue, TitleOpenWorld, TitleGarage, TitleSettings, Title
     TitleLoad, TitleCareer, TitleExit };
 enum SettingsRow { SettingsGraphics, SettingsAudio, SettingsUnits, SettingsTransmission, SettingsHud, SettingsFps, SettingsScreenshot, SettingsCredits, SettingsBack };
 enum GarageRow { GarageEngineMap, GarageAero, GarageEconomy, GarageTuning, GaragePaint, GarageBack, GarageModel };
-enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory };
+enum PaintRow { PaintSelect, PaintApply, PaintBack, PaintCategory, PaintCoating };
 enum SafehouseRow { SafehouseBrowse, SafehouseDrive, SafehouseBack };
 constexpr int PauseDayNight=10;
 constexpr int PauseTraffic=PauseDayNight+1;
@@ -165,6 +165,7 @@ class Interface {
 public:
     Interface(gfx::Renderer&,const std::filesystem::path& assets);
     ~Interface();
+    void previewPending(float seconds,bool title);
     void loadingStrip(const LoadingCar&,std::string_view phase,float completion,float seconds,bool cancelable);
     Choice menu(Screen,const MenuState&,const Championship&,const Race*,const UiInput&,int& focus,
         const EventLeaderboard* records=nullptr,const RecordedRun* result=nullptr,std::string_view recordsStatus={},

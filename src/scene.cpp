@@ -1,5 +1,6 @@
 #include "scene.hpp"
-#include "scene/asset_pipeline.hpp"
+#include "scene/vehicle_job.hpp"
+#include <iostream>
 #include <frontier/jobs.hpp>
 #include "scene/navigation_art.hpp"
 
@@ -102,10 +103,115 @@ Scene::Scene(gfx::Renderer& renderer,const OpenWorld& map)
 }
 VehicleArt& Scene::vehicleArt(CarClass model) {
     model=availableModel(model);
+    if (!previewCars_.empty()) std::erase(previewCars_,model);
     auto& art=vehicles_.at(unsigned(model));
     if (!art) art=std::make_unique<VehicleArt>(renderer_,model);
     return *art;
 }
+void Scene::touchPreview(CarClass model) {
+    auto entry=std::ranges::find(previewCars_,model);
+    if (entry!=previewCars_.end()) std::rotate(entry,entry+1,previewCars_.end());
+}
+void Scene::retainPreview(CarClass model) {
+    // Selected car, one neighbour on each side and a recently seen car.
+    if (previewCars_.size()>=4u) {
+        const auto oldest=previewCars_.front();
+        previewCars_.erase(previewCars_.begin());
+        vehicles_[unsigned(oldest)].reset();
+    }
+    previewCars_.push_back(model);
+}
+
+bool Scene::serviceVehicle(bool wait,CarClass requested,bool predictive) {
+    using namespace std::chrono;
+    using Upload=jsd::RigidUpload;
+    if (!vehicleJob_) return true;
+    const auto deadline=steady_clock::now()+microseconds(wait?1500:predictive?1100:2250);
+    const bool ready=vehicleJob_->service(deadline,[&](Upload::Task task) {
+        if (task.kind==Upload::Kind::Stage) {
+            auto slot=renderer_.tryBackgroundMeshStaging();
+            if (!slot) return false;
+            task();
+        } else task();
+        return true;
+    },wait);
+    if (!ready) return false;
+    auto completed=std::move(vehicleJob_);
+    const auto index=unsigned(buildingModel_);
+    try {
+        auto output=completed->take();
+        if (output && !vehicles_[index]) {
+            retainPreview(buildingModel_);
+            vehicles_[index]=std::move(output);
+        }
+    } catch (const std::exception& error) {
+        // A failed prediction cannot take down a different selected car.
+        // Retry and surface its normal diagnostic if selected explicitly.
+        if (!predictive && requested==buildingModel_) throw;
+        predictionFailed_[index]=true;
+        std::clog<<"Apex Relay preview "<<carSpec(buildingModel_).name<<": "<<error.what()<<'\n';
+    }
+    return true;
+}
+
+bool Scene::advanceVehicle(CarClass model,VehicleUse use,std::future<jsd::SceneAsset> first) {
+    model=availableModel(model);
+    auto& art=vehicles_[unsigned(model)];
+    const bool predict=use==VehicleUse::Predict;
+    if (!art) {
+        if (vehicleJob_ && buildingModel_!=model) vehicleJob_->cancel();
+        if (!vehicleJob_) {
+            buildingModel_=model;
+            try {
+                vehicleJob_=std::make_unique<scene_detail::VehicleJob<VehicleArt>>(
+                    [this,model,first=std::move(first)]() mutable {
+                        // This future can still be reading a packed vehicle when
+                        // shader startup is fast. Only the worker may wait for it.
+                        auto asset=first.valid()?first.get():VehicleArt::prepareAsset(model);
+                        jsd::RigidUpload::checkpoint();
+                        return std::make_unique<VehicleArt>(renderer_,model,std::move(asset));
+                    });
+            } catch (const std::system_error&) {
+                if (predict) { predictionFailed_[unsigned(model)]=true; return false; }
+                vehicleArt(model); // Single-thread fallback on thread exhaustion.
+            }
+        }
+        serviceVehicle(use==VehicleUse::Drive,model,predict);
+    }
+    if (!art) return false;
+    if (use==VehicleUse::Drive) std::erase(previewCars_,model);
+    else if (!predict) touchPreview(model);
+    return true;
+}
+
+void Scene::startGarage(OpeningCar first) {
+    advanceVehicle(first.model,VehicleUse::Preview,std::move(first.asset));
+}
+
+bool Scene::streamLoadingCar(CarClass model) {
+    return advanceVehicle(model,VehicleUse::Preview);
+}
+
+bool Scene::streamGarage(CarClass model,std::span<const CarClass> order,int direction) {
+    model=availableModel(model);
+    if (!advanceVehicle(model,VehicleUse::Preview)) return false;
+    const auto here=std::ranges::find(order,model);
+    if (here!=order.end() && order.size()>1u) {
+        const auto index=std::size_t(here-order.begin());
+        for (const int step:{direction,-direction}) {
+            const auto neighbour=order[(index+(step<0?order.size()-1u:1u))%order.size()];
+            if (vehicles_[unsigned(neighbour)] || predictionFailed_[unsigned(neighbour)]) continue;
+            advanceVehicle(neighbour,VehicleUse::Predict);
+            return true;
+        }
+    }
+    if (vehicleJob_) {
+        vehicleJob_->cancel();
+        serviceVehicle(false,model,true);
+    }
+    return true;
+}
+
 void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loading) {
     // Construct the current field and the spawn fleet before their first visible frame.
     // Only the player's finest LOD is made resident here; traffic still streams it near the camera.
@@ -114,12 +220,17 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
         model=availableModel(model);
         const auto index=unsigned(model);
         if (!vehicles_.at(index)) missingModels.set(index);
+        else std::erase(previewCars_,model);
     };
     for (const auto& racer:race.racers) queue(racer.vehicle.model);
     if (race.openWorld() || (city_ && !city_->parkingBays.empty()))
         for (const auto model:AmbientTraffic::parkingModels()) queue(model);
 
     if (race.openWorld()) {
+        // A rare player-spec car used to trigger a full synchronous GLB
+        // decode, material conversion and GPU allocation on first sight.
+        if (!race.racers.empty())
+            for (auto model:AmbientTraffic::visitingModels(race.racers.front().vehicle.model)) queue(model);
         for (unsigned i=unsigned(CarClass::GritlineLorry);i<carModelCount;++i)
             if (installedTraffic(CarClass(i))) queue(CarClass(i));
     }
@@ -128,47 +239,37 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
     const auto total=missingModels.count()+std::size_t(prepareTraffic)+std::size_t(preparePlayer);
     std::size_t completed=0;
     const auto report=[&](std::string_view phase) {
-        if (loading) loading(phase,float(completed)/float(total));
+        if (loading) loading(phase,float(completed)/float(std::max<std::size_t>(total,1)));
     };
     const auto threads=rf::availableHardwareThreads();
     std::future<void> network;
     if (prepareTraffic && loading && threads>=3u)
         network=std::async(std::launch::async|std::launch::deferred,[]{ AmbientTraffic::prepareNetwork(); });
 
-    // The loading scene may itself need the selected car. Keep it on the
-    // owner thread and leave asset preparation for the other cars to a worker.
-    std::array<CarClass,carModelCount> pending{};
-    std::size_t count=0;
-    for (unsigned index=0;index<carModelCount;++index) {
-        if (!missingModels.test(index)) continue;
-        const auto model=static_cast<CarClass>(index);
-        if (!loading || (!race.racers.empty() && model==availableModel(race.racers.front().vehicle.model))) {
-            report("Preparing vehicle models");
-            vehicleArt(model);
-            ++completed;
-        } else pending[count++]=model;
-    }
-    const auto allowOverlap=[&](const jsd::SceneAsset& asset) {
-        if (threads<2u) return false;
-        // Bound the *additional* in-flight memory by the size of the
-        // current model. An unusually large decode always installs alone.
-        std::size_t bytes=0;
-        for (const auto& image:asset.images) bytes+=image.rgba.capacity();
-        for (const auto& mesh:asset.meshes)
-            bytes+=mesh.vertices.capacity()*sizeof(gfx::Vertex)+mesh.indices.capacity()*sizeof(unsigned)+
-                mesh.weights.capacity()*sizeof(jsd::SkinWeight);
-        return bytes<=48u*1024u*1024u;
+    // Give the selected vehicle priority over a prediction or the NPC pool.
+    // The loading shot can use the completed medium LOD as the fine meshes
+    // arrive. No progress callback is made inside a renderer operation.
+    const auto build=[&](CarClass model) {
+        if (!missingModels.test(unsigned(model))) return;
+        report("Preparing vehicle models");
+        if (loading) {
+            while (!advanceVehicle(model,VehicleUse::Drive)) report("Preparing vehicle models");
+        } else vehicleArt(model);
+        missingModels.reset(unsigned(model));
+        ++completed;
     };
-    prepareInOrder(std::span<const CarClass>(pending.data(),count),
-        [](CarClass model){ return VehicleArt::prepareAsset(model); },
-        [&](CarClass model,jsd::SceneAsset asset) {
-            auto& slot=vehicles_.at(unsigned(model));
-            if (!slot) slot=std::make_unique<VehicleArt>(renderer_,model,std::move(asset));
-            ++completed;
-        },allowOverlap,[&]{ report("Preparing vehicle models"); });
+    if (!race.racers.empty()) build(availableModel(race.racers.front().vehicle.model));
+    for (unsigned index=0;index<carModelCount;++index)
+        if (missingModels.test(index)) build(CarClass(index));
+    if (vehicleJob_) {
+        vehicleJob_->cancel();
+        while (!serviceVehicle(true,buildingModel_,true)) report("Preparing vehicle models");
+    }
     if (preparePlayer) {
         report("Preparing player car geometry");
-        vehicleArt(race.racers.front().vehicle.model).preloadParked(0.f,options_.geometry);
+        auto& art=vehicleArt(race.racers.front().vehicle.model);
+        if (!loading) art.preloadParked(0.f,options_.geometry);
+        else art.requestParked(0.f,options_.geometry);
         ++completed;
     }
     if (prepareTraffic) {
@@ -176,7 +277,7 @@ void Scene::prepareDrivingVehicles(const Race& race,const LoadingProgress& loadi
         if (loading) {
             if (!network.valid())
                 network=std::async(std::launch::async|std::launch::deferred,[]{ AmbientTraffic::prepareNetwork(); });
-            while (network.wait_for(std::chrono::milliseconds(3))==std::future_status::timeout)
+            while (network.wait_for(std::chrono::milliseconds(1))==std::future_status::timeout)
                 report("Preparing city traffic");
             network.get();
         } else AmbientTraffic::prepareNetwork();
@@ -205,6 +306,7 @@ void Scene::releaseWorldArt(const WorldArt& world) {
         if (world.sunset.value) renderer_.destroyEnvironment(world.sunset);
 }
 Scene::~Scene() {
+    vehicleJob_.reset();
     if (tyreShade_.value) renderer_.destroyMesh(tyreShade_);
     if (markerMesh_.value) renderer_.destroyMesh(markerMesh_);
     renderer_.destroyMesh(trafficConeMesh_);
@@ -287,22 +389,27 @@ bool Scene::preloadDrivingView(const Race& drive,RaceEffects& effects,CameraView
                               std::optional<CareerCharacter> character,const LoadingProgress& loading) {
     cameraCut();
     ViewWarmup warmup;
-    constexpr unsigned maxSlices=192u;
+    // Short, time-limited uploads can need more passes than the old byte-only
+    // budget. The no-progress guard still applies to every pass.
+    const unsigned maxSlices=loading?768u:192u;
     for (unsigned slice=0;slice<maxSlices;++slice) {
         if (loading && slice==0u) loading("Loading visible textures",0.f);
         race(drive,effects,view,1.f,0.f,{},nullptr,false,nullptr,character,true);
-        renderer_.preloadSceneResources();
+        renderer_.preloadSceneResources(bool(loading));
         const auto uploads=renderer_.statistics();
         const unsigned missing=missingProfiledCityMeshes();
+        const bool preparing=uploads.texturePreparedPending || uploads.copyMipInFlightTextures;
         const auto state=warmup.step(missing,uploads.pendingVisibleTextures,uploads.meshUploadBytes!=0,
-                                     uploads.mipUploadBytes!=0,uploads.texturePreparedPending);
+                                     uploads.mipUploadBytes!=0,preparing);
         if (state==ViewWarmup::State::Ready) {
-            renderer_.waitForGpu();
+            // Uploads and subsequent scene draws share queue ordering. Only
+            // offline callers need the queue drained before returning.
+            if (!loading) renderer_.waitForGpu();
             return true;
         }
         if (state==ViewWarmup::State::Stalled) return false;
         if (loading) loading(missing?"Loading road and bridge geometry":"Loading visible textures",warmup.progress);
-        if (!uploads.mipUploadBytes && !uploads.meshUploadBytes && uploads.texturePreparedPending)
+        if (!uploads.mipUploadBytes && !uploads.meshUploadBytes && preparing)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return false;

@@ -27,7 +27,7 @@ void LoadingScreen::beginCancelable(std::string_view phase) {
 }
 
 void LoadingScreen::start(std::string_view phase,bool animate,bool cancelable) {
-    completion_=0.f;
+    completion_=displayed_=0.f;
     clock_={};
     if (car_) scene_->cameraCut();
     cancelable_=cancelable;
@@ -44,23 +44,25 @@ void LoadingScreen::update(std::string_view phase,float completion,bool force) {
     if (cancelable_ && skipRequested_ && !screenshot) return;
     if (std::isfinite(completion))
         completion_=std::max(completion_,std::clamp(completion,0.f,1.f));
-    const auto now=std::chrono::steady_clock::now();
     if (car_) {
-        // Leave an upload window even when a live draw takes longer than
-        // the refresh interval. Forced frames (including F12) bypass both gates.
-        if (!force && now-lastDraw_<std::chrono::milliseconds(6)) return;
-        if (!clock_.sample(now,force)) return;
+        // Upload slices also run between presentations. Do not make a
+        // frame deadline depend on the speed of the asset worker.
+        const bool ready=scene_->streamLoadingCar(car_->model);
+        if (!clock_.sample(std::chrono::steady_clock::now(),force)) return;
         platform_.dimensions();
         if (platform_.width<=0 || platform_.height<=0) return;
         scene_->setViewport(platform_.width,platform_.height);
-        scene_->loadingShot(*car_,clock_.elapsed);
-        ui_->loadingStrip(*car_,phase,completion_,clock_.elapsed,cancelable_);
+        scene_->loadingShot(*car_,clock_.elapsed,true);
+        if (force || completion_>=1.f) displayed_=completion_;
+        else displayed_+=(completion_-displayed_)*(1.f-std::exp(-clock_.delta*14.f));
+        ui_->loadingStrip(*car_,ready?phase:"Preparing car",displayed_,clock_.elapsed,cancelable_);
         renderer_->end();
         if (screenshot) screenshots_.submit([this]{return renderer_->captureRgba();});
         platform_.present();
         lastDraw_=std::chrono::steady_clock::now();
         return;
     }
+    const auto now=std::chrono::steady_clock::now();
     const bool phaseChanged=phase!=lastPhase_;
     if (!force && now-lastDraw_<std::chrono::milliseconds(16)) return;
 

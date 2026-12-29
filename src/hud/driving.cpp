@@ -908,7 +908,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
         label(alert,left+(width-measure(alert,12.5f,Display))*.5f,alertY+5.f,12.5f,alertColor,Display);
     }
     constexpr std::array<std::string_view,unsigned(CameraView::Count)> cameraNames{
-        "Chase","Close chase","Hood","Cockpit","Front bumper","Far chase"};
+        "Chase","Close chase","Hood","First person","Front bumper","Far chase"};
     if (!glance) right(frontView?"Front view":cameraNames[unsigned(view)],1251.f,695.f,11.f,muted);
     if (drive) {
         // Use the shortcut strip while steering and reset controls are scripted.

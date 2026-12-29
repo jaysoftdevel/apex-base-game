@@ -233,7 +233,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
                     std::istringstream finishes(option.substr(paintTag.size()));
                     for (unsigned car=0;car<savedCars;++car) {
                         unsigned index{};
-                        if (!(finishes>>index) || index>=paintFinishes.size()) return {};
+                        if (!(finishes>>index) || !validPaint(index)) return {};
                         if (car<carCount) result.body[car].installed.paint=static_cast<unsigned char>(index);
                     }
                 }
