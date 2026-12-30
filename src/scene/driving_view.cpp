@@ -544,6 +544,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.indicators=distance<108.f?race.litIndicators(i):0u;
         if (i) {
             look.npc=true;
+            look.drawInCamera=!vehicleOccluded(art,pose,distance);
+            if (!look.drawInCamera && !lightsEnabled) continue;
             look.headlampGain=trafficHeadlampGain(tailNight);
             npcLensGain(look,distance,racerTailReach,racerBodyReach,1.f);
             look.frontLampFill=npcFrontLights-npcHeadlights;
@@ -649,6 +651,10 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             paintFilm(vehicle,center),vehicle.bodyDirt,vehicle.steering,vehicle.gear<0,vehicle.speed,vehicle.rpm,
             vehicle.spoilerDeployment};
         look.npc=true;
+        // Suppress only the camera mesh. A hidden truck can still cast a
+        // shadow or illuminate the street visible around a corner.
+        look.drawInCamera=!vehicleOccluded(art,pose,distance);
+        if (!look.drawInCamera && !lightsEnabled) continue;
         look.headlampGain=trafficHeadlampGain(tailNight)*lightFade;
         npcLensGain(look,distance,trafficTailReach,trafficBodyReach,lightFade);
         look.frontLampFill=npcFrontLights-npcHeadlights;
@@ -656,7 +662,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.stableShadow=nearby && shadowSettings.shadows!=gfx::Quality::Off;
         look.indicators=traffic.litIndicators();
         auto wheels=vehicle.renderWheels(alpha,physicalPose);
-        if (nearby) contactShades(vehicle,physicalPose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
+        if (nearby && look.drawInCamera) contactShades(vehicle,physicalPose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
         if (art.model()!=vehicle.model) {
             const auto& source=carSpec(art.model());
             for (unsigned w=0;w<wheels.size();++w) {

@@ -137,11 +137,12 @@ struct Fleet {
     std::vector<CarClass> occasional;
     Fleet() {
         for (unsigned i=firstNpc;i<carModelCount;++i)
-            if (!publicTransport(CarClass(i))) groups[truckSize(CarClass(i))].push_back(CarClass(i));
+            if (!publicTransport(CarClass(i))) groups[AmbientTraffic::freightClass(CarClass(i))].push_back(CarClass(i));
         const auto dedicated=std::array{!groups[0].empty(),!groups[1].empty(),!groups[2].empty()};
         for (unsigned i=unsigned(CarClass::GritlineCompact);i<firstNpc;++i) {
             const auto model=CarClass(i);
-            if (installedTraffic(model) && !dedicated[truckSize(model)]) groups[truckSize(model)].push_back(model);
+            const auto group=AmbientTraffic::freightClass(model);
+            if (installedTraffic(model) && !dedicated[group]) groups[group].push_back(model);
         }
         for (const auto model:playableCars) {
             const unsigned weight=1u+maximumRaceClass-careerCarRating(model).raceClass;
@@ -193,6 +194,7 @@ struct TrafficNetwork {
         for (unsigned i=0;i<streets.size();++i) addStreet(city,i,streets[i]);
         for (unsigned i=0;i<city.junctions().size();++i) addJunction(city,i,streets);
         addHighways(city.highway(),streets);
+        limitTruckTurns();
         removeRoutesToDeadEnds(0);
         removeRoutesToDeadEnds(1);
         removeRoutesToDeadEnds(2);
@@ -222,6 +224,33 @@ struct TrafficNetwork {
         const unsigned steps=std::max(1u,unsigned(std::ceil(std::abs(end-start)/spacing)));
         lanes[lane].points.reserve(lanes[lane].points.size()+steps+1u);
         for (unsigned i=0;i<=steps;++i) lanes[lane].add(position(rf::mix(start,end,float(i)/float(steps))));
+    }
+
+    // A legal street may still require a turn tighter than the steering
+    // rack allows. Compute once for each shared freight route class, then
+    // prune unreachable approaches before choosing spawns or reroutes.
+    void limitTruckTurns() {
+        std::array<float,3> radius{};
+        for (unsigned size=1;size<=2;++size) {
+            radius[size]=radius[size-1];
+            for (const auto model:trafficFleet().groups[size]) {
+                const auto& spec=carSpec(model);
+                const float rear=spec.wheelbase/std::tan(spec.steeringLockDegrees*rf::pi/180.f);
+                radius[size]=std::max(radius[size],std::hypot(rear,spec.massCenter()-spec.axlePosition(false)));
+            }
+        }
+        for (auto& lane:lanes) {
+            if (lane.travel!=Travel::Junction && lane.travel!=Travel::ExpressFork) continue;
+            // Circumradius in the road plane, using the same samples as steering.
+            for (size_t i=1;i+1<lane.points.size() && lane.maxTruck;++i) {
+                const auto& a=lane.points[i-1];
+                const auto& b=lane.points[i];
+                const auto& c=lane.points[i+1];
+                const float area=std::abs(rightTurn(b.position-a.position,c.position-a.position));
+                const float chords=(b.station-a.station)*(c.station-b.station)*rf::flatDistance(a.position,c.position);
+                while (lane.maxTruck && 2.f*area*radius[lane.maxTruck]>chords) --lane.maxTruck;
+            }
+        }
     }
 
     // Prune backwards through turns and ramps too. A legal first turn
@@ -755,8 +784,8 @@ unsigned AmbientTraffic::occupantsFor(CarClass model,unsigned seed) {
 TrafficCar::TrafficCar(jsd::PhysicsWorld& world,CarClass model,Color color,unsigned serial):
     vehicle(world,model,{},color,carSpec(model).tank*.58f),id(serial),
     occupiedSeats(AmbientTraffic::occupantsFor(model,serial)),
-    airportDelivery((model==CarClass::GritlineVan || truckSize(model)==1u) &&
-        unit(serial^0x5c680fb3u)<(truckSize(model)==1u?.67f:.32f)) {
+    airportDelivery((model==CarClass::GritlineVan || AmbientTraffic::freightClass(model)==1u) &&
+        unit(serial^0x5c680fb3u)<(AmbientTraffic::freightClass(model)==1u?.67f:.32f)) {
     if (airportDelivery && !npcGlb(model)) vehicle.color={.075f,.265f,.329f,1.f};
 }
 
@@ -845,7 +874,7 @@ bool AmbientTraffic::passObstruction(jsd::PhysicsWorld& world,TrafficCar& car,co
     for (const auto id:lane.adjacent) {
         if (id==noLane) continue;
         const auto& other=graph.lanes[id];
-        const auto size=truckSize(vehicle.model);
+        const auto size=freightClass(vehicle.model);
         if (size && other.choices(car.airportDelivery,size).empty()) continue;
         const float station=other.project(ground,car.station*other.length()/lane.length());
         if (other.length()-station<22.f || (other.freightOnly && !car.airportDelivery)) continue;
@@ -884,7 +913,7 @@ bool AmbientTraffic::passObstruction(jsd::PhysicsWorld& world,TrafficCar& car,co
         const auto destinationGround=other.at(station+3.1f);
         const jsd::QueryFilter filter{.ignore=vehicle.body};
         if (world.sweep(vehicle.body,destinationGround-ground,filter)) continue;
-        const auto next=destination(graph,other,car.id*61u+id*2131u,car.airportDelivery,truckSize(vehicle.model));
+        const auto next=destination(graph,other,car.id*61u+id*2131u,car.airportDelivery,freightClass(vehicle.model));
         if (next==noLane) continue;
         car.lane=id;
         car.station=car.progressMark=station;
@@ -1092,7 +1121,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
             const unsigned capacity=!longBay?0u:!lane.truckNext[1].empty()?2u:!lane.truckNext[0].empty()?1u:0u;
             const auto model=line?line->models[mixBits(serial)%line->models.size()]:
                 chooseTraffic(serial*1291u+choice->lane*9871u,choice->position,capacity,visitors);
-            if (truckSize(model)) {
+            if (freightClass(model)) {
                 const float half=carSpec(model).length*.5f;
                 const auto tooClose=[&](const Vehicle& v) {
                     return rf::flatDistance(v.state.position,choice->position)<half+v.spec().length*.5f+2.5f;
@@ -1108,7 +1137,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
                 car.serviceSegment=service->segment;
                 car.stopServed=car.station>line->route.stops[service->segment]+.8f;
                 car.next=line->next(service->segment);
-            } else car.next=destination(graph,lane,serial,car.airportDelivery,truckSize(model));
+            } else car.next=destination(graph,lane,serial,car.airportDelivery,freightClass(model));
             auto& vehicle=car.vehicle;
             const auto heading=lane.heading(car.station);
             vehicle.place(world,choice->position,heading);
@@ -1162,7 +1191,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
                 car.stopServed=false;
                 car.serviceDwell=0.f;
                 car.next=line.next(car.serviceSegment);
-            } else car.next=destination(graph,next,car.id*61u+car.lane*2131u,car.airportDelivery,truckSize(vehicle.model));
+            } else car.next=destination(graph,next,car.id*61u+car.lane*2131u,car.airportDelivery,freightClass(vehicle.model));
             car.wait=0.f;
             car.junctionGrant=false;
             planTime_=0.f;
@@ -1377,7 +1406,12 @@ void constrainTraffic(jsd::PhysicsWorld& world,Vehicle& car,const Lane& lane,flo
     move(right,lower-lateral);
     if (lower<=upper) move(right*-1.f,lateral-upper);
     if (boundedTurn) {
-        for (const auto& edge:lane.turnEdges) {
+        // A long chassis can straddle both arms. Applying an infinite
+        // extension of the outgoing stripe as well as the progressive
+        // exit constraint below pins its nose against the opposite arc.
+        const unsigned edges=car.spec().wheelbase>=3.6f?1u:2u;
+        for (unsigned i=0;i<edges;++i) {
+            const auto& edge=lane.turnEdges[i];
             const float edgeDistance=rf::dot(box.center+shift-edge.origin,edge.inward);
             move(edge.inward,box.radius(edge.inward)+.10f-edgeDistance);
         }
@@ -1673,7 +1707,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
         const float remaining=approach.length()-car.station;
         if (!car.inService() && !reservedLane.empty() && remaining>18.f && remaining<45.f &&
             !car.junctionGrant && joinsRoute(car.next)) {
-            const auto& allowed=approach.choices(car.airportDelivery,truckSize(car.vehicle.model));
+            const auto& allowed=approach.choices(car.airportDelivery,freightClass(car.vehicle.model));
             for (const auto option:allowed) {
                 if (option!=car.next && graph.lanes[option].travel==Travel::Junction && !joinsRoute(option)) {
                     car.next=option;
@@ -1683,7 +1717,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
         }
         clearToCross[i]=junctionClear(i,approach,graph.lanes[car.next],remaining,playerInCrossing[i]);
         if (!car.inService() && !clearToCross[i] && !car.signalStop && car.wait>1.5f && remaining<9.f) {
-            const auto& allowed=approach.choices(car.airportDelivery,truckSize(car.vehicle.model));
+            const auto& allowed=approach.choices(car.airportDelivery,freightClass(car.vehicle.model));
             for (const auto alternate:allowed) {
                 if (alternate==car.next || graph.lanes[alternate].travel!=Travel::Junction) continue;
                 bool blocked=false;
@@ -1829,7 +1863,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             if (nextSpeed<speed)
                 speed=std::min(speed,std::sqrt(nextSpeed*nextSpeed+2.f*gripBrake*std::max(0.f,remaining-2.f)));
         }
-        if (heavy) speed=std::min(speed,vehicle.spec().upgrades.speedLimit);
+        if (heavy) speed=governedSpeed(speed,vehicle.spec().upgrades.speedLimit);
         float freeSpeed=std::min(headway,speed);
         if (!car.enterNext) {
             const float room=approachRoom(lane,remaining,vehicle.spec(),weather);

@@ -647,6 +647,24 @@ Scene::CityResidency Scene::cityResidency(V3 center,float radius) const {
     return result;
 }
 
+bool Scene::vehicleOccluded(const VehicleArt& art,const Mat4& pose,float distance) const {
+    // Stay conservative near the camera and during streaming. Enclose
+    // the measured shell AND the catalog dimensions, including the
+    // displacement from the asset origin to the physical centre of mass.
+    if (!cityOcclusion_ || distance<16.f) return false;
+    const auto& box=art.fitment().body();
+    if (!box.valid) return false;
+    const auto& spec=carSpec(art.model());
+    const V3 lo{std::min(box.min.x,-.5f*spec.width),std::min(box.min.y,-spec.ride),
+                std::min(box.min.z,-.5f*spec.length)};
+    const V3 hi{std::max(box.max.x,.5f*spec.width),std::max(box.max.y,spec.height-spec.ride),
+                std::max(box.max.z,.5f*spec.length)};
+    // Include tyre travel, steering, mirrors, wings and local deformation.
+    const float margin=std::max(.75f,std::max(spec.radius(true),spec.radius(false))+.35f);
+    return cityOcclusion_->hidesTransformed(pose,{(lo+hi)*.5f-V3{0,0,spec.massCenter()},
+                                               (hi-lo)*.5f+V3{margin,margin,margin}});
+}
+
 void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds& view,
                       float time,V3 reflectionAnchor,const OutdoorLight* outdoor,float fixtureGain) {
     sceneSprites_.clear();
@@ -1290,8 +1308,11 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     const auto facadeOverlay=[](const BuildingLod* tile,bool skyline) {
         return skyline && tile && tile->detailed && tile->detailBlend>0.f && tile->detailBlend<1.f;
     };
-    OcclusionGrid occlusion(rasterMatrix);
-    if (outdoor && !settings.wireframe) world.facadeVisibility.queryFrustum(
+    // Rebuild every frame, including wireframe. Inspection changes raster
+    // style, not the physical visibility of a street behind a solid wall.
+    // Reuse the sealed grid for vehicles in the same camera pass.
+    auto& occlusion=cityOcclusion_.emplace(rasterMatrix,camera.nearPlane);
+    if (outdoor) world.facadeVisibility.queryFrustum(
         viewport,eye,std::min(limit,OcclusionGrid::reachMetres),[&](unsigned index,const rf::VisibilityBounds& bounds) {
         const auto& face=world.opaqueFacades[index];
         // A detailed wall is not an occluder while its simpler skyline shell

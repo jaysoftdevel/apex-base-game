@@ -66,8 +66,19 @@ public:
         // Keep low limits for terminal roads, checkpoints and paddocks.
         return std::min(posted,50.f/3.6f)*(.90f+.10f*driverFactor);
     }
+    static constexpr float governedSpeed(float speed,float governor) {
+        // A zero governor means no mechanical limiter, including long GLB light trucks.
+        return governor>0.f?std::min(speed,governor):speed;
+    }
+    static constexpr unsigned freightClass(CarClass model) {
+        // Some light commercial GLBs are shorter than the importer's truck
+        // threshold but still have a long wheelbase and a truck turning circle.
+        if (npcGlb(model) && !publicTransport(model) && vehicleEntry(model).wheelbase>=3.6f)
+            return std::max(1u,truckSize(model));
+        return truckSize(model);
+    }
     static constexpr float motorwayLimit(CarClass model) {
-        return (truckSize(model)?80.f:100.f)/3.6f;
+        return (freightClass(model)?80.f:100.f)/3.6f;
     }
     static void prepareNetwork();
     static unsigned publicTransportRoutes(CarClass);

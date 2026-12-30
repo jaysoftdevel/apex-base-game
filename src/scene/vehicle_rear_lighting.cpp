@@ -18,22 +18,26 @@ void Scene::drawRearLensGlow(const RearLights& rear,float gain,float night) {
     const auto& shape=art.brakes(rear.lod);
     // Both circuits share the actual curved lens samples. The centre stop
     // lamp belongs exclusively to the brake circuit.
-    const float running=night*rear.running*(rear.index==0u?.32f:.42f);
-    const auto draw=[&](const BrakeLens& lens,V3 axis,float output,float base) {
+    const bool player=rear.index==0u;
+    const auto halo=rearHalo(rear.brake,player);
+    const float running=night*rear.running*(player?.32f:.42f);
+    const auto draw=[&](const BrakeLens& lens,V3 axis,float output,float base,unsigned bank) {
         if (!lens.count || output<=0.f) return;
+        auto color=art.hasAuthoredLights()?colored(shape.brakeTint[bank],2.54f):Color{2.54f,.024f,.008f,1.f};
+        if (std::max({color.r,color.g,color.b})<=0.f) return;
         const auto normal=rf::normalized(rf::transformVector(rear.pose,axis));
         const auto eye=rear.eye-rf::transformPoint(rear.pose,lens.centre);
         const float facing=smooth(.04f,.66f,rf::dot(normal,rf::normalized(eye)));
-        const float energy=gain*(base+rear.brake*brakeGlowGain)*rear.visibility*output*facing;
+        const float energy=gain*(base+halo.brake*brakeGlowGain)*rear.visibility*output*facing;
         if (energy<.002f) return;
         // Weight a continuous strip by covered length. Changing tessellation
         // or detail level must not multiply the energy of the halo.
         for (unsigned j=0;j<lens.count;++j) {
             const auto& section=lens.sections[j];
-            const float size=std::clamp(.047f+1.6f*section.thickness,.066f,.22f);
-            const float alpha=energy*rf::mix(.42f,.54f,night)*std::min(.45f,lens.pitch/size);
+            const float size=halo.radius(section.thickness);
+            color.a=energy*rf::mix(.42f,.54f,night)*std::min(.45f,lens.pitch/size);
             const auto point=rf::transformPoint(rear.pose,art.deformedPoint(damage,section.point));
-            sceneSprites_.push_back({point+normal*.026f,{},{2.54f,.024f,.008f,alpha},
+            sceneSprites_.push_back({point+normal*.026f,{},color,
                 size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
         }
     };
@@ -41,10 +45,10 @@ void Scene::drawRearLensGlow(const RearLights& rear,float gain,float night) {
     for (unsigned side=0;side<2;++side) {
         const float output=art.lampOutput(damage,side,false,rear.lod);
         intact+=.5f*output;
-        draw(shape.side[side],art.lamp(VehicleLampKind::Tail,side,rear.lod).normal,output,running);
+        draw(shape.side[side],art.lamp(VehicleLampKind::Tail,side,rear.lod).normal,output,running,side);
     }
     if (rear.brake>0.f && shape.stop.count && !damage.missing(shape.onBumper?CrashPart::RearBumper:CrashPart::RearDeck))
-        draw(shape.stop,{0,0,-1},shape.onBumper?1.f:intact,0.f);
+        draw(shape.stop,{0,0,-1},shape.onBumper?1.f:intact,0.f,2u);
 }
 
 void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float pixelsAtOneMetre,

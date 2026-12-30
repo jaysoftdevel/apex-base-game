@@ -4,12 +4,17 @@
 
 int main() try {
     using namespace relay;
+    static_assert(AmbientTraffic::governedSpeed(13.f,0.f)==13.f);
+    static_assert(AmbientTraffic::governedSpeed(22.f,17.f)==17.f);
+    static_assert(AmbientTraffic::governedSpeed(0.f,17.f)==0.f);
     AmbientTraffic::prepareNetwork();
     unsigned failures=0;
     for (unsigned i=0;i<carModelCount;++i) {
         const auto model=CarClass(i);
         const auto routes=AmbientTraffic::publicTransportRoutes(model);
         if (!publicTransport(model)) {
+            if (npcGlb(model) && vehicleEntry(model).wheelbase>=3.6f && !AmbientTraffic::freightClass(model))
+                throw std::runtime_error("Long wheelbase NPC routed onto unrestricted turns");
             if (routes) throw std::runtime_error("Non-transit model assigned to scheduled service");
             continue;
         }
@@ -21,7 +26,8 @@ int main() try {
         if (!routes) ++failures;
     }
     for (auto model:AmbientTraffic::parkingModels())
-        if (publicTransport(model)) throw std::runtime_error("Bus assigned to ambient parking");
+        if (publicTransport(model) || AmbientTraffic::freightClass(model))
+            throw std::runtime_error("Bus or truck assigned to ambient parking");
     for (const auto player:playableCars) {
         const auto visitors=AmbientTraffic::visitingModels(player);
         if (visitors!=AmbientTraffic::visitingModels(player))

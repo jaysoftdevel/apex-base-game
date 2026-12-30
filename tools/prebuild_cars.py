@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT/'car-assets'
 SLOT_LIMIT = 190  # traffic starts after the persistent catalog
 SOURCES = [Path(__file__), Path(__file__).with_name('vehicle_pillow.py'), Path(__file__).with_name('glb_vehicle.py'), Path(__file__).with_name('check_assets.py'),
+           Path(__file__).with_name('spar_body.py'), Path(__file__).with_name('registration_plate.py'),
            Path(__file__).with_name('vehicle_inputs.py'), Path(__file__).with_name('zip_vehicles.py')]
 # Preserve the numeric save/calibration IDs of recognized, already-baked assets.
 # This map does not add a single vehicle to the active inventory.

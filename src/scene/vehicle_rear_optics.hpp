@@ -10,6 +10,19 @@ inline float rearRamp(float start,float end,float value) {
     return t*t*(3.f-2.f*t);
 }
 
+// Light sprites already have a soft two-Gaussian profile. Broaden that
+// profile around the player's LEDs without blurring the emissive mesh.
+struct RearHalo {
+    float brake,spread;
+    float radius(float thickness) const {
+        const float core=std::clamp(.047f+1.6f*thickness,.066f,.22f);
+        return std::min(.30f,core*spread);
+    }
+};
+inline RearHalo rearHalo(float brake,bool player) {
+    return player?RearHalo{1.28f*brake,1.f+.72f*brake}:RearHalo{brake,1.f};
+}
+
 // Project the virtual image of the lamp through the eye onto the local
 // road plane. The receiver shader still evaluates its own normal, water
 // coverage and roughness. This point only bounds the light's influence.

@@ -175,6 +175,38 @@ void visibility() {
     require(grid.hides(gap) && !grid.hides({{0,0,8},{1,1,1}}),"near geometry was culled");
 }
 
+void streetOcclusion() {
+    // Side wall crossing the eye plane. Its visible portion covers the
+    // right-hand street, including a box with its centre off screen.
+    const auto camera=rf::cameraVisibilityMatrix({},{0,0,1},90.f,1.f,.1f,600.f,1.f);
+    relay::OcclusionGrid grid(camera);
+    const relay::OpaqueFacade wall{{4,-9,-8},{0,0,32},{0,18,0},{-1,0,0}};
+    grid.add(wall,{},300.f);
+    grid.seal();
+    require(grid.hides({{15,0,32},{2,2,2}}),"camera-plane wall lost its visible section");
+    require(grid.hides({{33,0,32},{2,1,1}}),"covered edge object reached the draw list");
+    require(!grid.hides({{2,0,6},{.4f,1,1}}),"geometry on the near side disappeared");
+    require(!grid.hides({{5,0,32},{2,2,2}}),"open corner was sealed");
+    require(!grid.hides({{-15,0,32},{2,2,2}}),"wall projected behind the eye");
+    require(!grid.hides({{1,0,1},{1,1,1}}),"near-plane crossing must fail open");
+    const rf::VisibilityBounds van{{},{1,1,4}};
+    const auto upright=rf::compose({10,0,32});
+    require(grid.hidesTransformed(upright,van),"hidden van reached the camera");
+    const auto across=rf::compose({10,0,32},{0,.7071068f,0,.7071068f},{1,1,1.6f});
+    require(!grid.hidesTransformed(across,van),"exposed end of a rotated vehicle disappeared");
+    // No depth history survives a camera cut. Reject walls fully behind
+    // the camera and walls on the far side of the opening.
+    const auto back=rf::cameraVisibilityMatrix({},{0,0,-1},90.f,1.f,.1f,600.f,1.f);
+    relay::OcclusionGrid reverse(back);
+    reverse.add({{-10,-10,2},{20,0,0},{0,20,0},{0,0,-1}},{},300.f);
+    reverse.seal();
+    require(!reverse.hides({{0,0,-18},{2,1,1}}),"reversed camera retained stale occlusion");
+    relay::OcclusionGrid cut(camera,2.f);
+    cut.add({{-10,-10,1},{20,0,0},{0,20,0},{0,0,-1}},{},300.f);
+    cut.seal();
+    require(!cut.hides({{0,0,18},{2,1,1}}),"near-clipped facade hid a visible street");
+}
+
 void horizon() {
     using namespace relay::scene_detail;
     constexpr auto rest=streamWindow(0,false,false,false);
@@ -418,6 +450,7 @@ int main() try {
     facadeFades();
     forecastReversal();
     visibility();
+    streetOcclusion();
     clumps();
     pool();
     sound();

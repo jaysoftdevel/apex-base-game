@@ -133,7 +133,14 @@ void layers() {
         d.material.windStrength=.3f;
         d.material.emissiveTexture.value=9;
         d.tireContact.radius=.3f;
+        auto split=d,other=d;
+        split.mesh.value=124;
+        other.mesh.value=125;
         require(r.filter(d) && d.mesh.value==123);
+        require(r.filter(split,d.mesh) && split.mesh.value==124);
+        require(r.filter(other) && other.mesh.value==125);
+        require(split.material.emissive.b==d.material.emissive.b);
+        require((other.material.emissive.b!=d.material.emissive.b)==(i==2));
         require((d.tireContact.radius>0)==(i>=3));
         require((d.material.windStrength>0)==(i>=3));
         require((d.material.albedoTexture.value!=0)==(i>=4));

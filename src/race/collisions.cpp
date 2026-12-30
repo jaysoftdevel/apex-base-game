@@ -1,4 +1,5 @@
 #include "race.hpp"
+#include "paint_finishes.hpp"
 #include "wall_contact.hpp"
 #include "legacy_vehicle_limits.hpp"
 
@@ -144,7 +145,9 @@ void Race::fragment(const Vehicle& vehicle,const Impact& impact,CrashPart panel)
     const auto lever=impact.point-shape.position;
     const auto twist=wheel?V3{}:rf::cross(lever,separation)*(.62f+impact.severity*.35f);
     world_.angularVelocity(body,vehicle.state.angularVelocity+tumble+twist);
-    debris_.push_back({body,vehicle.model,panel,vehicle.bodyStyle,vehicle.setup.aeroTier,vehicle.color,pivot,
+    auto style=vehicle.bodyStyle;
+    style.paint=vehiclePaint(style.paint,&vehicle!=&racers.front().vehicle);
+    debris_.push_back({body,vehicle.model,panel,style,vehicle.setup.aeroTier,vehicle.color,pivot,
         vehicle.damage.scars,wheel?uint8_t{}:vehicle.damage.scarCount,extents,meshRotation,0.f});
 }
 void Race::collisions(float dt,DriveTimes* timing) {
@@ -322,7 +325,7 @@ void Race::updateDebris(float dt) {
         const float halfHeight=wheel
             ?piece.halfExtent.x*std::sqrt(std::max(0.f,1.f-axial*axial))+piece.halfExtent.y*axial
             :piece.halfExtent.x*std::abs(rotation.m[1])+piece.halfExtent.y*axial+piece.halfExtent.z*std::abs(rotation.m[9]);
-        const float floor=terrain().elevation(state.position.x,state.position.z)+halfHeight;
+        const float floor=terrain().elevationAt(state.position)+halfHeight;
         if (state.position.y<floor && state.velocity.y<0) {
             world_.teleport(piece.body,{state.position.x,floor,state.position.z},state.rotation,false);
             const float drag=wheel?.93f:.73f;

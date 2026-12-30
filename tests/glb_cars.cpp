@@ -152,6 +152,17 @@ void checkLightRig() {
     const auto& bank=npc.rearBank(1,night);
     require(bank.intensity==8.f && std::abs(bank.position.x-.45f)<1.e-5f && bank.sourceSpan.x>.17f);
     using namespace relay::scene_detail;
+    // The wider brake halo follows the pedal. The running profile and
+    // the traffic profile keep their original size and gain.
+    const auto released=rearHalo(0.f,true),halfBrake=rearHalo(.5f,true);
+    const auto fullBrake=rearHalo(1.f,true),trafficBrake=rearHalo(1.f,false);
+    require(released.brake==0.f && trafficBrake.brake==1.f && fullBrake.brake>trafficBrake.brake);
+    for (float thickness:{.003f,.025f,.12f}) {
+        const float base=std::clamp(.047f+1.6f*thickness,.066f,.22f);
+        require(released.radius(thickness)==base && trafficBrake.radius(thickness)==base);
+        require(halfBrake.radius(thickness)>base && fullBrake.radius(thickness)>halfBrake.radius(thickness));
+        require(fullBrake.radius(thickness)<=.30f);
+    }
     for (unsigned quality=0;quality<4;++quality) {
         for (const float mist:{.04f,.56f,.93f}) {
             const float edge=npcRearRange(470.f,mist);
@@ -297,6 +308,28 @@ void checkLightRig() {
         lower|=y<.36f;
     }
     require(upper && lower);
+
+    // Author a separate brake strip between the two running guides.
+    // Its tint and location must both follow the stop circuit.
+    traffic.nodes.emplace_back().name="LOD0/taillamp_pos";
+    traffic.nodes.back().meshes={0,1};
+    traffic.materials=bands.materials;
+    traffic.materials.emplace_back().name="Stop lens";
+    traffic.meshes=bands.meshes;
+    auto& cells=traffic.meshes.emplace_back();
+    cells.material=1;
+    for (auto v:{V3{.4f,.55f,-2},V3{.7f,.55f,-2},V3{.7f,.57f,-2},V3{.4f,.57f,-2}})
+        cells.vertices.emplace_back().p=v;
+    cells.indices={0,1,2,2,3,0};
+    const auto segmented=readBrakeLenses(traffic,0.f);
+    const auto& stops=segmented[0].side[1];
+    require(stops.count>0 && segmented[0].brakeTint[0].r==0.f);
+    require(segmented[0].brakeTint[1].g==.04f && segmented[0].brakeTint[2].r==1.f);
+    for (unsigned j=0;j<stops.count;++j)
+        require(std::abs(stops.sections[j].point.y-.56f)<.001f);
+    traffic.lights[2].light.intensity=0.f;
+    const auto unpowered=readBrakeLenses(traffic,0.f);
+    require(unpowered[0].brakeTint[1].r==0.f && unpowered[0].brakeTint[2].r==1.f);
 }
 
 void checkBatches(jsd::MeshAsset& input) {
@@ -323,6 +356,28 @@ void checkBatches(jsd::MeshAsset& input) {
         && batches!=1) throw std::runtime_error("Small mesh was needlessly split");
 }
 
+void checkBodyEngineIntegrity() {
+    relay::Damage wear;
+    wear.tires.fill(1.f);
+    wear.aero=1.f;
+    wear.alignment=-.9f;
+    if (wear.bodyEngineIntegrity()!=1.f)
+        throw std::runtime_error("Wear alone triggered a HUD damage warning");
+    wear.body=.25f;
+    if (wear.bodyEngineIntegrity()!=.75f)
+        throw std::runtime_error("Body damage did not affect HUD status");
+    wear.engine=.875f;
+    if (wear.bodyEngineIntegrity()!=.125f)
+        throw std::runtime_error("Critical engine damage was hidden by body status");
+    wear.engine=.98f;
+    if (wear.bodyEngineIntegrity()!=0.f)
+        throw std::runtime_error("Failed engine did not register as wrecked");
+    wear.engine=0.f;
+    wear.body=.995f;
+    if (wear.bodyEngineIntegrity()!=0.f)
+        throw std::runtime_error("Destroyed body did not register as wrecked");
+}
+
 void checkPaint() {
     using namespace relay;
     using namespace relay::vehicle_material;
@@ -332,6 +387,33 @@ void checkPaint() {
         bodyPigment("Paint panel zz0000").imported || validPaint(paintCount))
         throw std::runtime_error("Invalid paint material classification");
     Career career;
+    constexpr Color source{.68f,.12f,.09f,1.f};
+    const auto initial=career.car().body.installed;
+    const auto black=paintColor(initial.paint,source);
+    if (initial.paint!=0u || paintPrice(initial.paint)!=0u || black.r>.01f || black.g>.01f || black.b>.01f ||
+        paintColor(vehiclePaint(0u,true),source).r!=source.r || partFinishColor(1u,source).r!=source.r)
+        throw std::runtime_error("Player default, NPC livery or factory part color changed");
+    const auto panel=[&](unsigned code,float dirt,BodyPigment mask={}) {
+        BodyStyle style;
+        style.paint=static_cast<unsigned char>(code);
+        rf::gfx::Material m;
+        installedPaint(m,paintColor(code,source),style,CrashPart::Count,0.f,dirt,mask);
+        return m;
+    };
+    const auto clean=panel(0u,0.f), dusty=panel(0u,1.f);
+    const auto matte=panel(selectPaint(0u,unsigned(Coating::Matte)),0.f);
+    const auto satin=panel(selectPaint(0u,unsigned(Coating::Satin)),0.f);
+    if (clean.clearcoat<.99f || clean.indirectSpecular<.99f || clean.roughness>.20f || clean.clearcoatRoughness>.09f ||
+        clean.clearcoatRoughness>=dusty.clearcoatRoughness || clean.clearcoat<=dusty.clearcoat ||
+        matte.clearcoat>.05f || satin.clearcoat>.35f || matte.roughness<satin.roughness)
+        throw std::runtime_error("Invalid lacquer, dirt or low-gloss response");
+    for (const auto mask:{pigment,bodyPigment("Paint panel ffffff")}) {
+        const auto m=panel(0u,0.f,mask);
+        const auto flags=unsigned(m.refinish[3])>>8u;
+        if ((flags&8u) || bool(flags&4u)!=mask.mixed || m.refinish[1]!=clean.refinish[1] ||
+            m.refinish[2]!=clean.refinish[2] || (unsigned(m.refinish[3])&255u)>23u)
+            throw std::runtime_error("Imported panel did not receive the black pigment and polished coat");
+    }
     std::set<std::array<float,4>> modes;
     for (unsigned code=0;code<paintCount;++code) {
         auto& style=career.car().body.installed;
@@ -345,7 +427,9 @@ void checkPaint() {
         rf::gfx::Material m;
         m.albedoTexture={5}; m.normalTexture={8}; m.ormTexture={3};
         installedPaint(m,paintColor(code,{1,1,1,1}),style,CrashPart::Count,0.f,0.f,pigment);
-        if ((m.refinish[3]!=0.f)!=(code!=0u) || m.albedoTexture.value!=5 ||
+        if (code && code<63u && (paintMode(code)!=code/9u || paintBase(code)!=(code%9u?code%9u:factorySwatch)))
+            throw std::runtime_error("Existing color or coating ID changed");
+        if ((m.refinish[3]!=0.f)!=(code!=factoryPaintCode) || m.albedoTexture.value!=5 ||
             m.normalTexture.value!=8 || m.ormTexture.value!=3)
             throw std::runtime_error("Paint changed the source atlas");
         if (paintBase(code)==5 && paintMode(code)) modes.insert(m.refinish);
@@ -381,6 +465,7 @@ int main(int argc,char** argv) try {
     checkTrafficStreaming();
     checkLightRig();
     checkBoundaries();
+    checkBodyEngineIntegrity();
     checkPaint();
     if (argc!=2 && argc!=3) throw std::invalid_argument("Provide the vehicle asset root and optional package");
     const auto root=jsd::utf8_path(argv[1]);
@@ -429,7 +514,7 @@ int main(int argc,char** argv) try {
         const VehicleFitment fit(model,asset);
         if (!fit.body().valid || (!npcGlb(model) && !importedCarPrice(model))) throw std::runtime_error("Missing body or price");
         const auto lamps=readVehicleLamps(asset,spec.massCenter());
-        const auto brakes=readBrakeLenses(asset,spec.massCenter());
+        const auto brakes=readBrakeLenses(asset,spec.massCenter(),rig);
         for (unsigned i=0;i<4;++i)
             if (!fit.wheel(i).tyre.valid) throw std::runtime_error("Missing tyre bounds");
         for (unsigned i=0;i<vehicleMeshLods;++i) {

@@ -264,6 +264,41 @@ class Cars(unittest.TestCase):
             np.testing.assert_array_equal(reduced, triangles)
             self.assertLess(len(reduce_mesh(p, uv, triangles, cell)), len(triangles))
 
+    def test_truck_panels_keep_both_skins_at_distance(self):
+        import numpy as np
+        from glb_vehicle import Scene, cook
+
+        # Enough 4 mm cargo partitions in a single batch to trigger clustering.
+        # Both faces of the centre partition fall into one cell at either LOD.
+        chassis = [(0, .66, 0, 1.8, .42, 7.2)]
+        wheels = [(x, .33, z, .21, .66, .66) for x in (-.77, .77) for z in (-2., 2.)]
+        panels = [(0, 1.8, i*.25, 1.7, 1.6, .004) for i in range(-7, 8)]
+        box_model(self.a, 'delivery', chassis + wheels + panels)
+        output = self.root/'cooked.glb'
+        row = cook(self.a, output, npc=True)
+        self.assertEqual(row['trafficSize'], 1)
+        scene = Scene(output)
+        for level in range(3):
+            body = next(m for m in scene.g['meshes'] if m['name'] == f'LOD{level}/body')
+            part, = body['primitives']
+            xyz = scene.read(part['attributes']['POSITION'], [3])
+            triangles = xyz[scene.read(part['indices'], [1], True)].reshape(-1, 3, 3)
+            self.assertEqual(len(triangles), 12 * (1 + len(panels)))
+            for z in (-.002, .002):
+                self.assertEqual(np.isclose(triangles[:, :, 2], z).all(axis=1).sum(), 2)
+
+    def test_two_sided_detail_drops_reverse_copy_only_when_requested(self):
+        import numpy as np
+        from glb_vehicle import reduce_mesh
+
+        p = np.array([[0., 0., 0.], [.08, 0., 0.], [0., .08, 0.]])
+        p = np.vstack([p, p + [0., 0., .002]])
+        uv = np.zeros((len(p), 2))
+        faces = np.array([[0, 1, 2], [5, 4, 3]] * 80)
+        for cell in (.014, .038):
+            self.assertEqual(len(reduce_mesh(p, uv, faces, cell)), len(faces))
+            np.testing.assert_array_equal(reduce_mesh(p, uv, faces, cell, deduplicate=True), [[0, 1, 2]])
+
     def test_paint_on_every_lod_and_wheels_protected(self):
         fixture(self.a, 'stock')
         self.build()

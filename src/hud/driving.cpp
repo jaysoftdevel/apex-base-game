@@ -100,7 +100,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
     const unsigned carClass=rating.raceClass;
     const bool freeRoam=race.freeDrive() && open;
     constexpr float topInset=drivingStatusHeight;
-    const float integrity=v.condition();
+    const float integrity=v.damage.bodyEngineIntegrity();
     const unsigned driverLevel=career?career->level():careerMaximumLevel;
     constexpr Color backing{.024f,.039f,.051f,.60f}, tier{.047f,.074f,.090f,.62f};
     constexpr Color line{.49f,.65f,.73f,.56f};
@@ -763,7 +763,7 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
     std::string_view road=track.name;
     if (link) {
         const auto& section=city.highway().sections()[link->section];
-        road=section.mainline()?section.name:"Highway";
+        road=(section.mainline() || section.stadiumBranch())?section.name:"Highway";
     } else if (atMotorPark) {
         road=northstar::parkingEdge(playerPosition)<=0.f?"P1 Visitor Parking":
             playerPosition.x>=northstar::origin.x+390.f?"Main Gate":"Paddock";

@@ -21,7 +21,6 @@ void Game::captureLoading(const std::filesystem::path& out) {
     tune.parts[unsigned(UpgradePart::Suspension)]=UpgradeTier::Racing;
     tune.parts[unsigned(UpgradePart::Engine)]=UpgradeTier::Performance;
     BodyStyle style;
-    style.paint=5;
     style.options[unsigned(BodyPart::Rims)]=2;
     style.options[unsigned(BodyPart::Tint)]=2;
     style.options[unsigned(BodyPart::FrontBumper)]=2;

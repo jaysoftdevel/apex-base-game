@@ -109,7 +109,8 @@ float Scene::cityCameraSurface(V3 position) const {
     if (city_) {
         if (const auto deck=city_->promenade.top(position.x,position.z)) height=std::max(height,deck->height);
     }
-    if (const auto deck=layout.highway().contact(position,1.20f)) height=std::max(height,deck->height);
+    if (const auto deck=layout.highway().contact(position,1.20f))
+        height=layout.highway().sections()[deck->section].stadiumBranch()?deck->height:std::max(height,deck->height);
     if (height<CityLayout::waterLevel && layout.waterDistance(position.x,position.z)<0.f)
         height=CityLayout::waterLevel;
     return height;

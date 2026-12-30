@@ -217,7 +217,7 @@ void Game::act(Choice choice) {
         const bool paint=bodyCategory_==0u || !menu_.careerMode;
         const auto part=paint?BodyPart::Count:bodyKitParts[bodyCategory_-1u];
         if (row==PaintSelect) {
-            paintSelection_=paint?selectPaint(cycle(paintBase(paintSelection_),choice.direction,paintStride),
+            paintSelection_=paint?selectPaint(cycle(paintBase(paintSelection_),choice.direction,paintColorCount),
                                                 paintMode(paintSelection_)):
                 cycle(paintSelection_,choice.direction,bodyOptionCount);
             menu_.status.clear();
@@ -250,7 +250,10 @@ void Game::act(Choice choice) {
             else body.apply(part,paintSelection_,level);
             if (menu_.driveInGarage && race_ && race_->racers.front().vehicle.model==menu_.model)
                 race_->racers.front().vehicle.bodyStyle=style;
-            menu_.status=price?"Fitted for "+dollars(price):paintSelection_?"Fitted from inventory":"Factory finish restored";
+            if (price) menu_.status="Fitted for "+dollars(price);
+            else if (paint && !paintSelection_) menu_.status="Jet black restored";
+            else if (paint || !paintSelection_) menu_.status="Factory finish restored";
+            else menu_.status="Fitted from inventory";
             if (menu_.careerMode) saveCareer();
             else {
                 menu_.shopSpend+=price;

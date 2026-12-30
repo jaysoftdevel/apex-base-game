@@ -69,6 +69,14 @@ class Scene:
                 'KHR_mesh_quantization', 'KHR_materials_emissive_strength'}, 'Unsupported required glTF extension')
         require(not any('EXT_meshopt_compression' in b.get('extensions', {}) for b in g['bufferViews']),
                 'Export without mesh compression')
+        # Migrate the original model in memory, including imports from ZIPs.
+        # Subsequent exports already have the new panel and plate meshes.
+        self.spar_body = False
+        if g.get('asset', {}).get('generator') == 'Spar • surface studio':
+            from spar_body import upgrade
+            self.raw = upgrade(g, data, self.raw)
+            extras = g['asset'].get('extras')
+            self.spar_body = isinstance(extras, dict) and extras.get('sparBodyRevision') == 1
         self.instances, self.lights, self.meta = [], [], {}
         self.instance_names = []
         seen = set()
@@ -664,7 +672,7 @@ def optics(scene, p, f, corner):
     return result, photometry, parts, assigned
 
 
-def reduce_mesh(p, uv, f, cell, protected=None):
+def reduce_mesh(p, uv, f, cell, protected=None, *, deduplicate=False):
     if not cell or len(f) < 160:
         return f
     # Reuse actual vertex samples and avoid collapsing across large UV discontinuities.
@@ -678,6 +686,12 @@ def reduce_mesh(p, uv, f, cell, protected=None):
     reduced = representatives[f]
     a, b, c = reduced.T
     reduced = reduced[(a != b) & (b != c) & (a != c)]
+    if deduplicate and len(reduced):
+        # A smaller detail can collapse to two copies of the same triangle
+        # with opposite winding. On opaque two-sided surfaces these compete
+        # at identical depth with opposite lighting. Keep the first winding.
+        _, keep = np.unique(np.sort(reduced, axis=1), axis=0, return_index=True)
+        reduced = reduced[np.sort(keep)]
     return reduced if len(reduced) else f
 
 
@@ -989,6 +1003,21 @@ def cook(path, target, *, npc=False, public_transport=False):
     # Freeze the adjacent shell too. A simplified gasket or body edge can
     # otherwise bridge an aperture, including the high brake strip.
     protected = np.zeros(len(p), bool)
+    # Keep a tagged registration face on its authored rear mount. Protect
+    # the small bezel and the surrounding pocket from the coarse LOD grid.
+    for i, mat in enumerate(scene.g.get('materials', [])):
+        extras = mat.get('extras')
+        if not isinstance(extras, dict) or extras.get('apexRegistrationFace') is not True:
+            continue
+        plate = f[body_faces & (material == i)]
+        if not len(plate):
+            continue
+        coatings[i] = 'Registration plate'
+        points = p[plate.ravel()]
+        lo, hi = points.min(0)-.045, points.max(0)+.045
+        for start in range(0, len(p), 65536):
+            chunk = p[start:start+65536]
+            protected[start:start+len(chunk)] |= ((chunk >= lo) & (chunk <= hi)).all(axis=1)
     if optical:
         # Keep the seam band narrow so remote LODs can still reduce the
         # broad bonnet, bumper and deck surfaces around each opening.
@@ -997,8 +1026,36 @@ def cook(path, target, *, npc=False, public_transport=False):
         for start in range(0, len(p), 65536):
             chunk = p[start:start+65536]
             dist, _ = border.query(chunk, distance_upper_bound=.009)
-            protected[start:start+len(chunk)] = np.isfinite(dist)
-    for level in range(3):
+            protected[start:start+len(chunk)] |= np.isfinite(dist)
+    category = 0
+    if public_transport:
+        category = 2
+    elif npc:
+        kind = str(scene.meta.get('trafficClass', 'auto')).strip().lower().replace('_', '-')
+        require(kind in ('auto', 'car', 'large', 'extra-large'), 'trafficClass must be auto, car, large or extra-large')
+        label = (path.stem + ' ' + str(scene.meta['name'])).lower().replace('_', ' ').replace('-', ' ')
+        if length >= 8.5 or kind == 'extra-large' or (kind == 'auto' and any(
+                word in label for word in ('extra large', 'portliner', 'container truck', 'semi truck', 'xl truck'))):
+            category = 2
+        elif length >= 6 or kind == 'large' or (kind == 'auto' and
+                ('lorry' in label or ('truck' in label and 'pickup' not in label))):
+            category = 1
+    # Small delivery trucks can be classed as cars for routing. Identify
+    # their load beds by the source mesh or node before batching by material.
+    truck = npc and not public_transport and (category > 0 or any(
+        re.search(r'(?<![a-z])(?:cargo|trailer|truck[ _-]?bed|container)(?![a-z])', (mesh+' '+node).lower())
+        for _, _, mesh, node in scene.primitive_ranges))
+    body_cells = (0, .014, .038)
+    if truck:
+        # The 38 mm grid can weld the front and back of a thin door, or
+        # flatten a raised stripe onto the tank. Retain the corners of panels
+        # spanning at least four cells. Dense details still simplify normally.
+        for start in range(0, len(f), 65536):
+            span = slice(start, start+65536)
+            faces = f[span][body_faces[span]]
+            wide = np.ptp(p[faces], axis=1).max(axis=1) >= 4*body_cells[-1]
+            protected[faces[wide]] = True
+    for level, body_cell in enumerate(body_cells):
         # Share the exact light guide and liner geometry among LODs. A 38 mm
         # body clustering cell can erase both arms of an LED loop.
         total = int(assigned.sum())
@@ -1028,34 +1085,27 @@ def cook(path, target, *, npc=False, public_transport=False):
                 tri = triangles
                 if level:
                     ids, local = np.unique(triangles.ravel(), return_inverse=True)
-                    cell = (0, .014, .038)[level]*(1 if body else .58)
+                    cell = body_cell*(1 if body else .58)
                     freeze = protected[ids] if body else None
-                    tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell, freeze)]
-                total += len(tri)
+                    source = scene.g['materials'][mat] if truck and body and mat >= 0 else {}
+                    two_sided = source.get('doubleSided', False) and source.get('alphaMode', 'OPAQUE') == 'OPAQUE'
+                    tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell, freeze,
+                                          deduplicate=two_sided)]
                 if not body:
                     parts[f'wheel{group}'].append((int(mat), 'Tyre', tri))
                     continue
                 parts['body'].append((int(mat), coatings.get(int(mat), 'Satin exterior'), tri))
             require(('body' if body else f'wheel{group}') in parts, 'Incomplete body or wheels')
             for name, batches in parts.items():
+                if level and scene.spar_body:
+                    from spar_body import compact_spar_batches
+                    batches = compact_spar_batches(p, normal, batches, scene.g['materials'])
+                total += sum(len(tri) for _, _, tri in batches)
                 draws[name] = max(draws.get(name, 0), out.mesh(f'LOD{level}/{name}', origin-offset,
                                   p, normal, uv, color, batches, None if body else bases[group], origin))
         totals.append(total)
     require(sum(draws.values()) <= 1024, f'Too many material batches ({sum(draws.values())}, maximum 1024).')
     require(totals[0] == len(f), 'Lost triangles during near detail conversion')
-    category = 0
-    if public_transport:
-        category = 2
-    elif npc:
-        kind = str(scene.meta.get('trafficClass', 'auto')).strip().lower().replace('_', '-')
-        require(kind in ('auto', 'car', 'large', 'extra-large'), 'trafficClass must be auto, car, large or extra-large')
-        label = (path.stem + ' ' + str(scene.meta['name'])).lower().replace('_', ' ').replace('-', ' ')
-        if length >= 8.5 or kind == 'extra-large' or (kind == 'auto' and any(
-                word in label for word in ('extra large', 'portliner', 'container truck', 'semi truck', 'xl truck'))):
-            category = 2
-        elif length >= 6 or kind == 'large' or (kind == 'auto' and
-                ('lorry' in label or ('truck' in label and 'pickup' not in label))):
-            category = 1
     out.save(target)
     return dict(id=str(scene.meta['id']), name=str(scene.meta['name']), spec=np.round(spec, 7).tolist(),
                 trafficSize=category, ratings=ratings, triangles=totals, photometry=photometry, lights=len(scene.lights), images=len(out.g.get('images', [])),

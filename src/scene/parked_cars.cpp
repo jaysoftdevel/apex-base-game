@@ -22,6 +22,8 @@ void Scene::drawParkedCars(const ParkedTraffic& parking,const scene_detail::View
         const auto id=(1ull<<50)+std::uint64_t(index)*256u;
         auto pose=car.pose();
         auto& art=trafficArt(car.model,id,distance,true,distance*1.35f,pose);
+        look.drawInCamera=!vehicleOccluded(art,pose,distance);
+        if (!look.drawInCamera && renderer_.inspectionStage()<gfx::InspectionStage::Lighting) return;
         // Parked vehicles have their switched circuits off. Unswitched KHR
         // emitters retain their authored state.
         art.drawAuthoredLights(pose,{},(1ull<<32)+index);

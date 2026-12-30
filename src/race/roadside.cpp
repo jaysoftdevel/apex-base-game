@@ -61,7 +61,7 @@ std::array<GroundContact,8> support(const TerrainSurface& terrain,const jsd::Bod
     unsigned index=0;
     for (const float x:{-half.x,half.x}) for (const float y:{-half.y,half.y}) for (const float z:{-half.z,half.z}) {
         const auto point=state.position+rf::transformVector(basis,{x,y,z});
-        const float depth=terrain.elevation(point.x,point.z)-point.y;
+        const float depth=terrain.elevationAt(point)-point.y;
         contacts[index++]={point,depth};
     }
     std::sort(contacts.begin(),contacts.end(),[](const GroundContact& a,const GroundContact& b) {

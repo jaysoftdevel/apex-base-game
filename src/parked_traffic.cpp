@@ -1,6 +1,7 @@
 #include "parked_traffic.hpp"
 #include "race.hpp"
 #include "traffic.hpp"
+#include "city/stadium.hpp"
 #include "world_art.hpp"
 
 #include <algorithm>
@@ -38,16 +39,29 @@ ParkedTraffic populateParking(std::span<const ParkingBay> bays,jsd::PhysicsWorld
         Color{.168f,.196f,.173f,1.f},Color{.487f,.083f,.074f,1.f},Color{.230f,.264f,.291f,1.f},
         Color{.044f,.058f,.067f,1.f},Color{.678f,.681f,.644f,1.f},Color{.083f,.188f,.295f,1.f}};
     std::map<std::pair<int,int>,std::vector<jsd::StaticBox>> tiles;
+    const auto models=AmbientTraffic::parkingModels();
+    if (models.empty()) return result;
     for (const auto& bay:bays) {
         if (!airport::vehicleAccess(bay.position,false)) continue;
         const unsigned roll=hash(bay.seed^0xf679a54du);
-        const unsigned occupancy=airport::contains(bay.position)?(bay.sheltered?20u:28u):
+        // The stadium has thousands of spaces on exposed terraces. Keep
+        // their local draw density comparable to a city block, not a garage.
+        const bool arena=!bay.sheltered && stadium::reserved(bay.position);
+        const unsigned occupancy=arena?5u:airport::contains(bay.position)?(bay.sheltered?20u:28u):
             (bay.sheltered?56u:48u);
         if (roll%100u>=occupancy) continue;
-        const auto models=AmbientTraffic::parkingModels();
-        const auto model=models[hash(roll)%models.size()];
+        const auto first=hash(roll)%models.size();
+        auto model=models[first];
+        const auto fits=[&](CarClass candidate) {
+            const auto& car=carSpec(candidate);
+            return car.length+.34f<=bay.length && car.width+.13f<=bay.width;
+        };
+        // A long pickup in the random draw must never reach into the aisle.
+        // Retry with a fitting road car only in the new stadium lots.
+        if (arena) for (std::size_t i=1;i<models.size() && !fits(model);++i)
+            model=models[(first+i)%models.size()];
+        if (!fits(model)) continue;
         const auto& spec=carSpec(model);
-        if (spec.length+.34f>bay.length || spec.width+.13f>bay.width) continue;
 
         const auto rotation=parkingRotation(bay.forward);
         auto& car=result.cars.emplace_back(ParkedCar{model,colors[(roll>>12u)%colors.size()],bay.position,rotation,bay.sheltered});

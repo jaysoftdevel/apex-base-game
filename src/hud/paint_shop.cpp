@@ -42,17 +42,17 @@ Choice Interface::paintShop(const MenuState& menu,const BodyProgress& progress,u
     if (paint) {
         // The GLB factory colour can be a multicolour atlas. Mark that
         // swatch with an F instead of promising a guessed catalogue RGB.
-        for (unsigned i=0;i<paintStride;++i) {
-            const float x=61.f+33.f*i;
-            const bool hovered=input.x>=x && input.x<x+31.f && input.y>=259.f && input.y<293.f;
-            if (hovered || i==paintBase(preview)) renderer_.rect(x,259,31,34,hovered?accent:white);
+        for (unsigned i=0;i<paintColorCount;++i) {
+            const float x=63.f+30.f*i;
+            const bool hovered=input.x>=x && input.x<x+28.f && input.y>=259.f && input.y<293.f;
+            renderer_.rect(x,259,28,34,hovered?accent:i==paintBase(preview)?white:rule);
             if (hovered && input.click) {
                 focus=menu.careerMode?1:0;
                 swatch={PaintSelect,int(i)-int(paintBase(preview))};
             }
-            renderer_.rect(x+2,261,27,30,i?paintColor(i,spec.color):slate);
+            renderer_.rect(x+2,261,24,30,i==factorySwatch?slate:paintFinishes[i].color);
+            if (i==factorySwatch) label("F",x+10,268,13,white,Mono);
         }
-        label("F",72,268,13,white,Mono);
     } else {
         const auto description=finish.description;
         constexpr float detailSize=13.f;

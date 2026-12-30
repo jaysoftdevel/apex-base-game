@@ -18,8 +18,15 @@ V3 damagedDirection(const VehicleArt& art,const Damage& damage,V3 point,V3 defor
 
 void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
                             const CityLighting& lighting,std::span<const Wheel> wheels,V3 eye) {
-    if (art.hasAuthoredLights()) return;
     const auto& damage=*look.damage;
+    const bool authored=art.hasAuthoredLights();
+    const RearLights rear{&art,&damage,pose,lod,0u,0.f,smooth(.015f,.86f,look.brake),
+        authored?0.f:look.headlight,1.f,eye,wheels};
+    // Authored emitters already illuminate the scene. Only add the optical
+    // halo of the active brake circuit, leaving the running lights alone.
+    if (look.drawInCamera && (rear.brake>0.f || rear.running*lighting.night>0.f))
+        drawRearLensGlow(rear,look.brakeLampGain,lighting.night);
+    if (authored) return;
     const float power=look.headlight*(1.f-damage.engine*.61f);
     const float candela=11600.f*lighting.beamPower*power;
     const float reach=playerBeamThrow*rf::mix(105.f,156.f,lighting.beamPower);
@@ -66,10 +73,7 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         lamp.contactShadowReach=0.f;
         renderer_.light(lamp);
     }
-    const RearLights rear{&art,&damage,pose,lod,0u,0.f,smooth(.015f,.86f,look.brake),look.headlight,1.f,eye,wheels};
     drawRearLightSpill(rear,lighting.rearRoadFilm,1.f,true);
-    if (look.drawInCamera && (rear.brake>0.f || rear.running*lighting.night>0.f))
-        drawRearLensGlow(rear,look.brakeLampGain,lighting.night);
 }
 
 void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,float distance,float headlight,

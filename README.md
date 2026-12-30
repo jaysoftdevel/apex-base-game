@@ -1,8 +1,29 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.174 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.175 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## 17 Spar in 0.1.85
+
+- The original 17 Spar LED model gets a continuous front corner profile on each side and clean rear quarters. The lower intakes, wheel arches, paint, cockpit and 63 authored lights stay in place.
+- A recessed plate surround fits the rear bumper. The game places the dynamic registration on its enamel face at every distance.
+- The model processor removes coincident and collapsed faces from the two reduced detail levels and preserves distinct glass, trim and light guides.
+- In benchmark layer 2, the solid colour follows the painted surface across upload batches. The renderer keeps each draw's original mesh and motion identity.
+
+## Stadium Express in 0.1.84
+
+- The lower-right damage warning and upper integrity meter use the worse of body and engine damage. Tyres and alignment retain separate readings. Tyre wear still affects grip, and the fuel warning still works.
+- Trucks with no configured speed governor can drive normally. Freight routes account for turning radius, and long trucks have a progressive steering boundary at junction exits.
+- Stadium stalls use the street fleet and parked-car colliders. A bay stays empty when no installed NPC car fits.
+- City and airport parking garages have open decks, angled façade fins, switchback stair towers, revised ramps, marked aisles, pedestrian crossings and illuminated entrances.
+- M45 Stadium Express replaces the former local stadium tunnel. Two one-way bores with two lanes each link the M40 and M5 under the stadium district. Separate entry and exit ramps serve each direction. Follow the illuminated overhead signs to the stadium or stay on the main carriageway.
+
+## Vehicle finishes and visibility in 0.1.83
+
+The player car defaults to glossy Jet black. Choose **F** and **Original** together in the paint shop to restore the model's original finish. Previously selected custom colors and finishes are preserved. The brake halo follows the active lamp geometry, including separate LED stop cells.
+
+Rebuild once to regenerate vehicle detail levels. The converter protects thin truck panels from overlapping when viewed at a distance. Wireframe and normal views now share the current camera's opaque wall coverage. Fully hidden vehicles and scenery can skip the camera pass while still contributing to visible shadows, light spill and reflections.
 
 ## Frame pacing in 0.1.82
 
@@ -80,7 +101,7 @@ Player cars, racers, traffic and garage previews share one light rig per model. 
 
 ## Body paint in 0.1.71
 
-In the garage paint studio or a career body workshop, select a color swatch and choose a finish. Rotate the car to preview the reflections. Apply commits both choices to the selected vehicle. The F swatch uses the factory color with any finish. Combine F with Original to restore the stock material. Existing saved colors retain their IDs and use Original.
+In the garage paint studio or a career body workshop, select a color swatch and choose a finish. Rotate the car to preview the reflections. Apply commits both choices to the selected vehicle. The F swatch uses the factory color with any finish. Combine F with Original to restore the stock material. Saved custom colors retain their IDs.
 
 Rebuild after installing this update. The vehicle converter finds paintable surfaces in imported player cars and prepares coverage for cars that share a single texture across multiple parts. See [VEHICLES.md](VEHICLES.md#body-paint) for optional overrides.
 

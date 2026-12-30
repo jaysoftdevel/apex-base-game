@@ -151,6 +151,7 @@ private:
     void drawRearLightSpill(const RearLights&,float roadFilm,float capacityFade,bool player=false);
     void drawWorld(WorldArt&,const gfx::Camera&,const scene_detail::ViewBounds&,float time,V3 reflectionAnchor,const OutdoorLight* outdoor=nullptr,float fixtureGain=1.f);
     void drawPedestrians(const WorldArt&,const scene_detail::ViewBounds&,const WeatherFrame&);
+    bool vehicleOccluded(const VehicleArt&,const Mat4&,float distance) const;
     void drawParkedCars(const ParkedTraffic&,const scene_detail::ViewBounds&,float wetness);
     void drawRoute(const Race&,const scene_detail::ViewBounds&);
     void drawNavigation(const Navigation&);
@@ -222,6 +223,7 @@ private:
     };
     CityStreamingStats cityStreamingStats_{};
     scene_detail::CityPreparation cityPreparation_;
+    std::optional<OcclusionGrid> cityOcclusion_;
     std::vector<gfx::MeshId> profiledCityMeshes_;
     uint64_t worldTextureFrame_{};
     std::vector<WorldTextureDemand> worldTextureDemands_;
