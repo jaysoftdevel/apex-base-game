@@ -454,6 +454,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         const float gain=spawn*npcRearVisibility(distance,weather.fog,reach)*
             (1.f-smooth(.78f*bodyReach,bodyReach,distance));
         look.brakeLampGain=1.26f*gain;
+        look.indicatorVisibility=gain;
         look.tailLampGain=npcTailLampGain*gain;
         look.rearLampFill=npcTailFill*gain;
     };

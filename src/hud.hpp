@@ -12,7 +12,7 @@
 #include "screenshot_format.hpp"
 #include "hud/speed_display.hpp"
 #include "hud/drive_timeline.hpp"
-#include "hud/map_district.hpp"
+#include "hud/minimap_location.hpp"
 #include "hud/vehicle_diagram.hpp"
 #include <algorithm>
 #include <array>
@@ -289,7 +289,7 @@ private:
     float pointerTime_{};
     float minimapRange_{};
     const Race* minimapRace_{};
-    hud_detail::MinimapDistrict minimapDistrict_;
+    hud_detail::MinimapLocation minimapLocation_;
     std::span<const MapBuilding> minimapBuildingSource_;
     std::vector<std::size_t> minimapBuildings_;
     V3 minimapBuildingCenter_{};

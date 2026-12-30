@@ -135,6 +135,20 @@ int main(int argc,char** argv) try {
     const auto& bore=roads[entry->section];
     require(bore.stadiumBranch() && bore.connector() && roads[bore.sourceHighway].ring() &&
             entry->station==bore.portalStart && exitPin->station==bore.portalEnd,"Missing M45 northbound traverse");
+    // The full-width collector uses 4 m lanes. At the throat the route
+    // transitions to the narrower connector, then stays in its right lane.
+    const auto& ring=roads[bore.sourceHighway];
+    unsigned collectorSamples=0;
+    for (auto i=route.indexAt(route.ends[Route::Centre]);i<route.indexAt(route.ends[Route::TunnelEntry]);++i) {
+        const auto hit=hw.contact(route.frames[i].position);
+        if (!hit || hit->section!=bore.sourceHighway) continue;
+        const float gap=ring.station((bore.sourceMergeDistance-hit->distance)*Highway::travelSign(bore.sourceMergeSide));
+        if (gap<80.f || gap>300.f) continue;
+        const float lane=Highway::auxiliaryLaneCenter+Highway::auxiliaryLaneWidth;
+        require(std::abs(hit->offset-bore.sourceMergeSide*lane)<.025f,"Benchmark drifts in the M45 approach lane");
+        ++collectorSamples;
+    }
+    require(collectorSamples>60,"Missing outer collector before M45");
     const auto sampled=route.schedule(true);
     unsigned timed=0;
     const auto end=route.indexAt(route.ends[Route::TunnelExit]);
@@ -143,6 +157,7 @@ int main(int argc,char** argv) try {
         const auto hit=hw.contact(pose.position);
         require(hit && hit->section==entry->section && std::abs(hit->height-pose.position.y)<.06f &&
                 rf::dot(hit->direction,pose.heading)>.98f,"Benchmark leaves the M45 tunnel");
+        require(std::abs(hit->offset+Highway::rampLaneWidth*.5f)<.025f,"Benchmark drifts in the M45 bore");
         require(pose.sector=="M45 tunnel" && route.stadiumYaw(pose)==0.f,"Invalid tunnel overview");
         if (sampled[i]==Route::Kind::Timed) ++timed;
     }

@@ -5,6 +5,7 @@
 #include "view_bounds.hpp"
 #include "street_lighting.hpp"
 #include "driving_optics.hpp"
+#include "vehicle_rear_optics.hpp"
 
 namespace relay {
 
@@ -242,8 +243,11 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
 
 void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,const VehicleLook& look,
                           V3 eye,float distance,unsigned carIndex) {
-    if (art.hasAuthoredLights()) return;
     if (!look.indicators || distance>=108.f) return;
+    const bool authored=art.hasAuthoredLights();
+    if (authored && !look.npc) return;
+    const bool halos=look.drawInCamera && renderer_.inspectionStage()>=gfx::InspectionStage::Effects;
+    if (look.npc && (!halos && (authored || distance>=23.f))) return;
     const auto& damage=*look.damage;
     constexpr Color amber{1.f,.34f,.038f,1.f};
     for (unsigned side=0;side<2;++side) {
@@ -251,15 +255,40 @@ void Scene::drawTurnLights(const VehicleArt& art,unsigned lod,const Mat4& pose,c
         for (const bool front:{true,false}) {
             const float intact=art.lampOutput(damage,side,front,lod);
             if (intact<=0.f) continue;
-            const auto& optic=art.lamp(front?VehicleLampKind::FrontSignal:VehicleLampKind::RearSignal,side,lod);
+            const auto kind=front?VehicleLampKind::FrontSignal:VehicleLampKind::RearSignal;
+            const auto& optic=art.lamp(kind,side,lod);
             const auto position=rf::transformPoint(pose,art.deformedPoint(damage,optic.position));
             const auto normal=rf::normalized(rf::transformVector(pose,optic.normal));
-            const float visible=smooth(.03f,.56f,rf::dot(normal,rf::normalized(eye-position)))*
-                smooth(12.f,38.f,distance)*(1.f-smooth(88.f,108.f,distance))*intact;
-            if (renderer_.inspectionStage()>=gfx::InspectionStage::Effects && visible>.004f) sceneSprites_.push_back({position+normal*.072f,{}, {4.1f,1.30f,.07f,visible},
-                std::max(.063f,optic.radius()*.88f),0.f,0.f,.063f,0.f,gfx::ParticleStyle::Light,{}});
-            if (distance>=23.f) continue;
-            auto light=gfx::pointLightLumens(position,19.f*intact,3.8f,amber);
+            const float strength=intact*(look.npc?look.indicatorVisibility:1.f);
+            if (strength<=0.f) continue;
+            if (halos) {
+                const float facing=rf::dot(normal,rf::normalized(eye-position));
+                if (look.npc) {
+                    const auto halo=npcTurnHalo(optic.radius(),facing,distance,strength);
+                    if (halo.alpha>.004f) {
+                        const auto tint=authored?art.indicatorTint(kind,side,look.indicators):
+                            Color{1.f,.31f,.018f,1.f};
+                        const auto glow=[&](float radius,float power,float alpha) {
+                            sceneSprites_.push_back({position+normal*.072f,{},
+                                {power*tint.r,power*tint.g,power*tint.b,alpha},
+                                radius,0.f,0.f,.063f,0.f,gfx::ParticleStyle::Light,{}});
+                        };
+                        if (std::max({tint.r,tint.g,tint.b})>0.f) {
+                            glow(halo.spread,2.6f,.23f*halo.alpha);
+                            glow(halo.core,5.6f,halo.alpha);
+                        }
+                    }
+                } else {
+                    const float visible=smooth(.03f,.56f,facing)*smooth(12.f,38.f,distance)*
+                        (1.f-smooth(88.f,108.f,distance))*intact;
+                    if (visible>.004f) sceneSprites_.push_back({position+normal*.072f,{}, {4.1f,1.30f,.07f,visible},
+                        std::max(.063f,optic.radius()*.88f),0.f,0.f,.063f,0.f,gfx::ParticleStyle::Light,{}});
+                }
+            }
+            // Authored KHR rigs submit their physical light once in driving_view.
+            if (authored || distance>=23.f) continue;
+            const float lumens=look.npc?29.f*(1.f-smooth(18.f,23.f,distance)):19.f;
+            auto light=gfx::pointLightLumens(position,lumens*strength,look.npc?4.2f:3.8f,amber);
             light.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u+6u+side+(front?0u:2u);
             light.sourceRadiusMetres=optic.radius();
             light.contactShadowReach=0.f;

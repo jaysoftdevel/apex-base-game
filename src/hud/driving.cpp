@@ -373,15 +373,15 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
     if (!compactDrivingHud_) dashboard({minimapLeft,minimapTop,minimapWidth,minimapHeight},routeColor);
     else {
         disk(renderer_,mx,my,mr+1.6f,{routeColor.r,routeColor.g,routeColor.b,.18f});
-        capsule(minimapLeft+6.f,653.f,minimapWidth-12.f,glance?22.f:36.f,8.f,{.008f,.016f,.020f,.58f});
-        if (!glance) capsule(minimapLeft+6.f,475.f,minimapWidth-12.f,21.f,8.f,{.008f,.016f,.020f,.58f});
+        capsule(minimapLeft+6.f,653.f,minimapWidth-12.f,36.f,8.f,{.008f,.016f,.020f,.58f});
+        capsule(minimapLeft+6.f,475.f,minimapWidth-12.f,21.f,8.f,{.008f,.016f,.020f,.58f});
     }
     disk(renderer_,mx,my,mr,{.024f,.047f,.061f,compactDrivingHud_?.53f:.25f});
     const float zoom=rf::clamp(v.speed/56.f);
     const float targetRange=open?rf::mix(104.f,294.f,zoom*(2.f-zoom)):rf::mix(89.f,205.f,zoom*(2.f-zoom));
     if (minimapRace_!=&race || minimapRange_<=0.f) {
         minimapRange_=targetRange;
-        minimapDistrict_.reset();
+        minimapLocation_.reset();
     }
     minimapRace_=&race;
     minimapRange_=rf::mix(minimapRange_,targetRange,rf::dampingWeight(4.2f,dt));
@@ -757,38 +757,20 @@ void Interface::driving(const Race& race,const OpenWorld& mapWorld,const Vehicle
         if (north) disk(renderer_,rim.x,rim.z,7.3f,routeColor);
         label(point.label,rim.x-measure(point.label,11.f,Mono)*.5f,rim.z-7.f,11.f,north?ink:white,Mono);
     }
-    const auto surface=race.terrain().ground(v.state.position.x,v.state.position.z).material.surface;
-    const auto link=open?city.highway().contact(v.state.position):std::nullopt;
-    const bool atMotorPark=open && northstar::reserved(playerPosition);
-    std::string_view road=track.name;
-    if (link) {
-        const auto& section=city.highway().sections()[link->section];
-        road=(section.mainline() || section.stadiumBranch())?section.name:"Highway";
-    } else if (atMotorPark) {
-        road=northstar::parkingEdge(playerPosition)<=0.f?"P1 Visitor Parking":
-            playerPosition.x>=northstar::origin.x+390.f?"Main Gate":"Paddock";
-        for (auto route:northstar::routes) if (northstar::edge(playerPosition,route)<=0.f) {
-            road=northstar::routeNames[unsigned(route)];
-            break;
-        }
-    } else if (open) {
-        const auto& street=city.streets()[city.nearestRoad(v.state.position).street];
-        road=street.rampDirection?"Highway":street.name;
-    }
-    const auto streetName=upper(road);
+    const auto surface=race.terrain().ground(playerPosition.x,playerPosition.z).material.surface;
+    const auto location=minimapLocation_.update(city,playerPosition,carForward,open!=nullptr,track.name);
+    const auto streetName=upper(location.road);
     const auto surfaceName=upper(surfaceSpec(surface).name);
-    const auto localDistrict=minimapDistrict_.update(playerPosition);
-    const auto districtName=atMotorPark?"NORTHSTAR MOTOR PARK":
-        open && airport::contains(playerPosition)?"GLASSPORT AIRPORT":localDistrict;
-    if (!glance) {
+    const auto districtName=location.district;
+    {
         const float size=std::min(13.f,13.f*(minimapWidth-30.f)/std::max(1.f,measure(districtName,13.f,Mono)));
         const float start=mx-measure(districtName,size,Mono)*.5f+6.f;
-        disk(renderer_,start-9.f,486.f,3.3f,minimapDistrict_.current().ink);
+        disk(renderer_,start-9.f,486.f,3.3f,location.ink);
         label(districtName,start,478.f,size,white,Mono);
     }
     const float roadSize=std::min(12.f,12.f*(minimapWidth-16.f)/std::max(1.f,measure(streetName,12.f,Mono)));
     label(streetName,mx-measure(streetName,roadSize,Mono)*.5f,656.f,roadSize,white,Mono);
-    if (!glance) label(surfaceName,mx-measure(surfaceName,10.f,Mono)*.5f,673.f,10.f,{.65f,.75f,.80f,1},Mono);
+    label(surfaceName,mx-measure(surfaceName,10.f,Mono)*.5f,673.f,10.f,{.65f,.75f,.80f,1},Mono);
 
     // Keep the same instruments at rest, under throttle and across HUD modes.
     // The outer half-circle is reserved for nitrous. The inner scale reads RPM.

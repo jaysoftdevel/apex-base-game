@@ -75,34 +75,3 @@ float serviceSpeed(const ServiceLine& line,unsigned segment,float station,bool s
 
 const SpawnPoint& pointOf(const SpawnPoint& p) { return p; }
 const SpawnPoint& pointOf(const ServiceSpawn& p) { return p.point; }
-
-// Bound steering drift to the swept path checked during line construction.
-// Keep suspension roll, pitch, vertical motion and longitudinal physics.
-// Leave impacts and off-route recovery to the ordinary traffic controller.
-void guideBus(jsd::PhysicsWorld& world,Vehicle& bus,const Lane& lane,float hint) {
-    auto& motion=bus.state;
-    const float s=lane.project(motion.position,hint);
-    const auto offset=motion.position-lane.at(s);
-    if (std::hypot(offset.x,offset.z)>1.2f || std::abs(offset.y)>3.f) return;
-    const auto tangent=lane.heading(s);
-    const auto across=rf::normalized(rf::cross(tangent,up));
-    const auto heading=rf::transformVector(bus.pose(1.f),{0,0,1});
-    if (rf::dot(tangent,heading)<.93f) return;
-    const float delta=rf::dot(offset,across);
-    const float correction=std::clamp(delta,-.045f,.045f)-delta;
-    const float error=std::atan2(rf::dot(heading,across),rf::dot(heading,tangent));
-    const float yaw=error-std::clamp(error,-.008f,.008f);
-    if (std::abs(yaw)<.00001f && std::abs(correction)<.0001f) return;
-    if (correction!=0.f) {
-        motion.position+=across*correction;
-        const float lateral=rf::dot(motion.velocity,across);
-        if (lateral*correction<0.f) {
-            motion.velocity=motion.velocity-across*lateral;
-            world.velocity(bus.body,motion.velocity);
-        }
-    }
-    const float a=std::sin(yaw*.5f),b=std::cos(yaw*.5f);
-    const auto q=motion.rotation;
-    motion.rotation=rf::normalize(Quat{b*q.x+a*q.z,b*q.y+a*q.w,b*q.z-a*q.x,b*q.w-a*q.y});
-    world.teleport(bus.body,motion.position,motion.rotation,false);
-}

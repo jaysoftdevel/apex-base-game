@@ -167,9 +167,9 @@ void Race::collisions(float dt,DriveTimes* timing) {
     };
     struct Scuff {
         Participant actor;
-        V3 point{}, normal{}, tangent{};
+        V3 point{}, normal{}, tangent{}, localPoint{};
+        jsd::Body other{};
         float strength{};
-        std::optional<V3> localPoint;
         float wallMetal=-1.f;
     };
     constexpr std::size_t participants=fieldSize+AmbientTraffic::maxCars;
@@ -189,7 +189,9 @@ void Race::collisions(float dt,DriveTimes* timing) {
     const auto isTrafficCone=[&](jsd::Body body) {
         return std::ranges::any_of(trafficCones_,[&](const TrafficCone& cone) { return cone.body==body; });
     };
-    const auto scrapeStrength=[](float speed) { return rf::clamp((speed-1.45f)/14.f,.07f,1.f); };
+    const auto scrapeStrength=[](float speed,float load) {
+        return rf::clamp(speed/16.f)*(.55f+.45f*rf::clamp(load));
+    };
     const auto roadside=[&](jsd::Body body)->RoadsideSign* {
         const auto found=roadsideSignBodies_.find(body.value);
         return found==roadsideSignBodies_.end()?nullptr:&roadsideSigns_[found->second];
@@ -243,7 +245,7 @@ void Race::collisions(float dt,DriveTimes* timing) {
     WallContact sliding;
     auto& player=racers.front().vehicle;
     for (const auto& contact:world_.contactMotion()) {
-        if (contact.slidingSpeedMps<.55f) continue;
+        if (contact.separationMetres>0.f || contact.slidingSpeedMps<.55f) continue;
         const bool playerFirst=contact.a==player.body;
         const bool playerContact=playerFirst || contact.b==player.body;
         const float metal=playerContact?wallMetal(playerFirst?contact.b:contact.a,contact.normal):-1.f;
@@ -251,39 +253,45 @@ void Race::collisions(float dt,DriveTimes* timing) {
             const auto candidate=wall::sample(player,contact,playerFirst,metal);
             if (candidate.load*candidate.speed>sliding.load*sliding.speed) sliding=candidate;
         }
-        if (contact.slidingSpeedMps<2.25f || contact.normalImpulseNs>2200.f) continue;
         const auto a=actor(contact.a),b=actor(contact.b);
         if ((!a.vehicle && !b.vehicle) || isTrafficCone(a.vehicle?contact.b:contact.a)) continue;
         for (const bool first:{true,false}) {
             const auto& hit=first?a:b;
             if (!hit.vehicle) continue;
-            const auto cooldown=hit.racer?hit.racer->scrapeCooldown:hit.traffic->scrapeCooldown;
-            if (cooldown>0.f) continue;
             const auto index=slot(hit);
-            // Off-axis motion leaves paint wear, even when normal energy never reaches crush severity.
-            const float strength=scrapeStrength(contact.slidingSpeedMps);
+            // Jolt reports A relative to B. Both the sliding direction and the
+            // inward normal reverse on the second body. Its anchor is its own
+            // surface point, before simulation moves the cars apart.
             const float sign=first?-1.f:1.f;
+            const auto normal=contact.normal*sign;
+            const auto& vehicle=*hit.vehicle;
+            const float compression=contact.normalImpulseNs/(vehicle.spec().mass*1.35f);
+            const float pressure=wall::tirePressure(vehicle,normal)/(vehicle.spec().mass*7.8f);
+            const float strength=scrapeStrength(contact.slidingSpeedMps,std::max(compression,pressure));
             if (strength>scuffs[index].strength)
-                scuffs[index]={hit,contact.position,contact.normal*sign,contact.tangent*(-sign),strength,{},metal};
+                scuffs[index]={hit,contact.position,normal,contact.tangent*(-sign),
+                    first?contact.localPointA:contact.localPointB,first?contact.b:contact.a,strength,metal};
         }
     }
     wall::advance(wallContact_,wallGap_,sliding,player.state.position,dt);
     const auto useTerrainContact=[&](Participant hit) {
         const auto i=slot(hit);
         const float impactCooldown=hit.racer?hit.racer->impactCooldown:hit.traffic->impactCooldown;
-        const float scrapeCooldown=hit.racer?hit.racer->scrapeCooldown:hit.traffic->scrapeCooldown;
         const auto& strike=hit.vehicle->groundStrike;
         if (impactCooldown<=0.f && strike.speed>crashes[i].equivalentSpeed)
             crashes[i]={hit,strike.point,strike.normal,strike.tangent,strike.localPoint,strike.speed,false};
         const auto& scrape=hit.vehicle->groundScrape;
-        if (scrapeCooldown<=0.f && scrape.speed>0.f && scrapeStrength(scrape.speed)>scuffs[i].strength)
-            scuffs[i]={hit,scrape.point,scrape.normal,scrape.tangent,scrapeStrength(scrape.speed),scrape.localPoint};
+        // The chassis sampler requires a ground reaction at the point. Wheel
+        // slip and nearby terrain alone never qualify for paint wear.
+        const float strength=scrapeStrength(scrape.speed,1.f);
+        if (strength>scuffs[i].strength)
+            scuffs[i]={hit,scrape.point,scrape.normal,scrape.tangent,scrape.localPoint,{},strength};
+        if (!scuffs[i].actor.vehicle) hit.vehicle->endScrape();
     };
     for (unsigned i=0;i<racers.size();++i)
         useTerrainContact({&racers[i].vehicle,&racers[i],nullptr,i});
-    for (const auto& car:traffic_.cars())
-        if (car.vehicle.groundStrike.speed>0.f || car.vehicle.groundScrape.speed>0.f)
-            useTerrainContact(actor(car.vehicle.body));
+    for (auto& car:traffic_.cars())
+        useTerrainContact({&car.vehicle,nullptr,&car});
     for (const auto& crash:crashes) {
         if (!crash.actor.vehicle) continue;
         const auto& hit=crash.actor;
@@ -307,11 +315,16 @@ void Race::collisions(float dt,DriveTimes* timing) {
     for (std::size_t i=0;i<scuffs.size();++i) {
         const auto& scuff=scuffs[i];
         const auto& hit=scuff.actor;
-        if (!hit.vehicle || crashes[i].equivalentSpeed>7.f) continue;
-        impacts_.push_back({hit.racerIndex,
-            hit.vehicle->scrape(scuff.point,scuff.normal,scuff.tangent,scuff.strength,scuff.localPoint),
-            ~0u,scuff.wallMetal});
+        if (!hit.vehicle) continue;
+        // Preserve the full contact trail, including the first tick of a
+        // heavy sideswipe. Only the sound and particle events are throttled.
+        hit.vehicle->traceScrape(scuff.point,scuff.normal,scuff.tangent,scuff.strength,
+            scuff.localPoint,scuff.other.value,dt);
         auto& cooldown=hit.racer?hit.racer->scrapeCooldown:hit.traffic->scrapeCooldown;
+        if (cooldown>0.f || crashes[i].equivalentSpeed>7.f || rf::length(scuff.tangent)<2.25f) continue;
+        impacts_.push_back({hit.racerIndex,
+            Impact{.point=scuff.point,.normal=scuff.normal,.scrape=scuff.strength,.tangent=scuff.tangent},
+            ~0u,scuff.wallMetal});
         cooldown=rf::mix(.17f,.083f,scuff.strength);
     }
 }

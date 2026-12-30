@@ -51,7 +51,14 @@ void readWear(std::istream& in,Damage& damage,unsigned format) {
     for (auto& tire:damage.tires)
         if (!(in>>tire) || !checkRange(tire,0,1))
             throw std::runtime_error("Invalid career tire condition");
-    if (format<2) return;
+    if (format<2) {
+        damage.detached=0;
+        damage.scarCount=0;
+        return;
+    }
+    // Local contact coordinates are measured from the chassis origin.
+    // The longest GLB vehicles can reach 20 x 3.6 x 5 m, plus panel margins.
+    constexpr float maxContactDistance=12.f;
     unsigned count{};
     if (!(in>>damage.detached>>count) || (damage.detached&~(allCrashParts&~classicCrashParts)) || count>damage.scars.size())
         throw std::runtime_error("Invalid career panel condition");
@@ -59,7 +66,7 @@ void readWear(std::istream& in,Damage& damage,unsigned format) {
     for (auto& scar:std::span(damage.scars).first(count)) {
         if (!(in>>scar.center.x>>scar.center.y>>scar.center.z>>scar.offset.x>>scar.offset.y>>scar.offset.z
               >>scar.travel.x>>scar.travel.y>>scar.travel.z>>scar.radius>>scar.abrasion) ||
-            !checkRange(rf::length(scar.center),0.f,5.f) || !checkRange(scar.radius,.02f,1.3f) ||
+            !checkRange(rf::length(scar.center),0.f,maxContactDistance) || !checkRange(scar.radius,.02f,1.3f) ||
             !checkRange(rf::length(scar.offset),0.f,scar.radius*.48f) ||
             !checkRange(rf::length(scar.travel),.9f,1.1f) || !checkRange(scar.abrasion,0.f,1.f))
             throw std::runtime_error("Invalid career panel damage coordinates");
@@ -267,8 +274,15 @@ unsigned Career::quote(Service service) const {
     constexpr float scale=1.65f;
     const float fuel=std::max(0.f,carSpec(active()).tank*(service==Service::Restore?.90f:.55f)-condition.fuel);
     const float nitrous=std::max(0.f,setupFor(carSpec(active()),condition.tune).nitrousCapacity-condition.nitrous);
+    // A scrape can strip paint without structural damage. Include every
+    // retained stroke, with refinishing already covered by major bodywork.
+    float refinishing=0.f;
+    if (service==Service::Restore) {
+        for (const auto& scar:std::span(wear.scars).first(wear.scarCount))
+            if (scar.abrasion>0.f) refinishing+=6.f+scar.abrasion*(8.f+24.f*scar.radius);
+    }
     const float work=service==Service::Restore?
-        2700.f*wear.body+3100.f*wear.engine+550.f*wear.aero+390.f*std::abs(wear.alignment)+
+        std::max(2700.f*wear.body,refinishing)+3100.f*wear.engine+550.f*wear.aero+390.f*std::abs(wear.alignment)+
         540.f*tire+(wear.hoodLost?290.f:0.f)+(wear.wingLost?260.f:0.f):
         475.f*std::max(0.f,wear.body-.44f)+940.f*std::max(0.f,wear.engine-.22f)+
         375.f*std::max(0.f,tire-.36f)+200.f*std::max(0.f,std::abs(wear.alignment)-.075f);

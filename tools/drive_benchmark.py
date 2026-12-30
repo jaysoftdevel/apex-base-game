@@ -1,7 +1,9 @@
 """Launch and analyse the fixed Glassport route. Python 3.10+, standard library only."""
 import argparse
 import csv
+from datetime import datetime
 from html import escape
+from itertools import count
 import json
 import math
 import os
@@ -10,14 +12,15 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 
 import benchmark_book
+from build_versions import read_version
 
 ROOT = Path(__file__).resolve().parents[1]
 PRESETS = ("minimal", "performance", "high", "max")
 INTERVAL = "frame_interval_ms"
+RECIPES = frozenset(f"glassport-{i}" for i in range(1, 12))
 
 
 def read_rows(path):
@@ -67,7 +70,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7", "glassport-8", "glassport-9", "glassport-10"}:
+    if run.get("complete") != "1" or run.get("recipe") not in RECIPES:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -617,6 +620,20 @@ def scenario_key(value):
     return value.strip().lower().replace("_", "-").replace(" ", "-")
 
 
+def session_directory(dest, preset):
+    """Claim a fresh group of runs even for simultaneous launches."""
+    version = read_version(ROOT / "VERSION")
+    name = f"drive-{preset}-{datetime.now():%Y-%m-%d_%H-%M-%S}-v{version}"
+    dest.mkdir(parents=True, exist_ok=True)
+    for index in count():
+        folder = dest / (name if not index else f"{name}-{index}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+
+
 def main():
     parser = argparse.ArgumentParser(description="Drive Glassport live on the desktop with traffic, HUD and audio.")
     parser.add_argument("--list-cars", action="store_true", help="List playable IDs and showroom names, then exit.")
@@ -677,8 +694,7 @@ def main():
             parser.error("Fullscreen uses desktop resolution. Omit --fullscreen to select a custom window size.")
         args.windowed = not args.offscreen
     preset = args.preset or select_preset()
-    dest.mkdir(parents=True, exist_ok=True)
-    session = Path(tempfile.mkdtemp(prefix=f"drive-{preset}-", dir=dest))
+    session = session_directory(dest, preset)
     opts = []
     for key in ("car", "time", "weather"):
         value = getattr(args, key)

@@ -86,6 +86,7 @@ public:
     void apply(jsd::PhysicsWorld&,const TerrainSurface&,const Vehicle& player,const WeatherFrame&,float dt,
                std::span<const V3> reservedLane={});
     void finishTick(jsd::PhysicsWorld&);
+    std::span<TrafficCar> cars() { return cars_; }
     std::span<const TrafficCar> cars() const { return cars_; }
     float bodyVisibilityReach() const { return bodyVisibilityReach_; }
     float tailVisibilityReach() const { return tailVisibilityReach_; }

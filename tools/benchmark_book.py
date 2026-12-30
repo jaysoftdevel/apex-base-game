@@ -33,10 +33,13 @@ def stadium_clock(run):
 
 def record(folder, run, total, sections, stages):
     """Use the game trace's start time even when importing a report days later."""
-    match = re.fullmatch(r"ApexRelay-FPS-(\d{13})(?:-\d+)?", folder.name)
-    if match:
-        started = datetime.fromtimestamp(int(match[1]) / 1000)
-        trace = folder.name
+    trace = folder.name
+    local = re.fullmatch(r"ApexRelay-FPS-(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-\d{3}-v\d+\.\d+\.\d+(?:-\d+)?", trace)
+    legacy = re.fullmatch(r"ApexRelay-FPS-(\d{13})(?:-\d+)?", trace)
+    if local:
+        started = datetime.strptime(local[1], "%Y-%m-%d_%H-%M-%S")
+    elif legacy:
+        started = datetime.fromtimestamp(int(legacy[1]) / 1000)
     else:
         metadata = folder / "run.txt"
         started = datetime.fromtimestamp(metadata.stat().st_mtime)

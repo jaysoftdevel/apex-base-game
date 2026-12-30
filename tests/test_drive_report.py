@@ -1,4 +1,5 @@
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 from xml.etree import ElementTree as ET
@@ -274,9 +275,29 @@ class DriveReportTest(unittest.TestCase):
                 else:
                     self.assertNotIn(option, observed)
 
+    def test_session_folders(self):
+        root = self.directory / "Output with spaces"
+        version = (bench.ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        name = f"drive-max-2026-12-30_09-08-07-v{version}"
+        with patch.object(bench, "datetime") as clock, ThreadPoolExecutor(max_workers=4) as pool:
+            clock.now.return_value = datetime(2026, 12, 30, 9, 8, 7)
+            folders = list(pool.map(lambda _: bench.session_directory(root, "max"), range(8)))
+        self.assertEqual(set(folders), {root/name, *(root/f"{name}-{i}" for i in range(1, 8))})
+        self.assertTrue(all(path.is_dir() for path in folders))
+
+    def test_route_compatibility(self):
+        for i in range(1, 12):
+            self.metadata["recipe"] = f"glassport-{i}"
+            self.write()
+            self.assertEqual(bench.load_run(self.directory)[0]["recipe"], self.metadata["recipe"])
+        self.metadata["recipe"] = "glassport-12"
+        self.write()
+        with self.assertRaises(ValueError):
+            bench.load_run(self.directory)
+
     def test_m45_tunnel_report(self):
         target = self.directory / history.DEFAULT_NAME
-        self.metadata.update(recipe="glassport-10", mode="live", steps=10, expected_frames=10,
+        self.metadata.update(recipe="glassport-11", mode="live", steps=10, expected_frames=10,
                              timed_ms=260, tunnel_entry_m=19036, tunnel_exit_m=20877,
                              tunnel_m=19732, tunnel_sim_s=785, stadium_m=24945, stadium_sim_s=989)
         # Motorway links occurs twice. Each landmark must have one row.
@@ -447,13 +468,14 @@ class DriveReportTest(unittest.TestCase):
 
     def test_launcher_adds_one_sheet_per_successful_process(self):
         destination = self.directory
-        timestamp = int(datetime(2026, 12, 22, 12).timestamp()*1000)
-        self.metadata.update(presentation="fullscreen", preset="Performance", audio_device=1)
+        stamp = "ApexRelay-FPS-2026-12-22_14-03-02-025-v0.2.0"
+        self.metadata.update(recipe="glassport-11", game="0.2.0", presentation="fullscreen",
+                             preset="Performance", audio_device=1)
         runs = []
 
         def execute(argv, cwd):
             parent = Path(argv[argv.index("--drive-benchmark")+1])
-            self.directory = parent / f"ApexRelay-FPS-{timestamp+len(runs)}"
+            self.directory = parent / (stamp if not runs else f"{stamp}-{len(runs)}")
             self.directory.mkdir()
             self.write()
             runs.append(self.directory)
@@ -467,6 +489,10 @@ class DriveReportTest(unittest.TestCase):
         with ZipFile(destination / history.DEFAULT_NAME) as book:
             names = [s.get("name") for s in ET.fromstring(book.read(history.BOOK)).findall(".//{*}sheet")]
             self.assertEqual(names, ["2026-12-22 Performance"+suffix for suffix in ("", " (2)", " (3)")])
+            tab = ET.fromstring(book.read(history.FIRST))
+            cells = {c.get("r"): history._text(c, []) for c in tab.iter(f"{{{history.MAIN}}}c")}
+            self.assertTrue(cells["C9"].startswith("14:03:02   /   Apex 0.2.0"))
+            self.assertEqual(cells["C52"], stamp)
         self.assertTrue((runs[0].parent / "matched-frames.csv").is_file())
 
     def test_locked_workbook_retries_and_preserves_original(self):

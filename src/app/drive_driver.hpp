@@ -285,13 +285,24 @@ class Driver {
         float mergeEnd{},speed{},cost{};
     };
 
-    // Match the damped steering used by tick(), including the crawl-speed
-    // limit. Each segment is tested in time, so that a car in an intervening
-    // lane matters when we cross that lane, not for the entire overtake.
+    // Brake laterally early enough to settle at the actual lane centre.
+    // The old spring still left 30 cm to travel at the predicted end of a
+    // normal single-lane pass. Use the same profile when testing a gap.
     static float lateralStep(float x,float v,float destination,float speed,float dt) {
-        const float dv=(destination-x)*8.6f-v*5.55f;
+        constexpr float acceleration=7.5f, settle=.075f;
+        const float delta=destination-x;
+        const float distance=std::abs(delta);
+        const float stepLimit=acceleration*dt;
         const float limit=std::min(4.8f,std::max(0.f,speed)*.78f);
-        return std::clamp(v+std::clamp(dv,-7.5f,7.5f)*dt,-limit,limit);
+        if (distance<=stepLimit*dt && std::abs(delta/dt-v)<=stepLimit) return std::clamp(delta/dt,-limit,limit);
+        // A constant deceleration followed by a short linear ease. The
+        // half-step compensates for integrating with the updated velocity.
+        constexpr float tail=acceleration*settle*settle;
+        const float half=.5f*stepLimit;
+        const float approach=distance<=tail?distance/settle:
+            std::sqrt(2.f*acceleration*(distance-.5f*tail+half*settle)+half*half)-half;
+        const float request=std::copysign(approach,delta);
+        return std::clamp(v+std::clamp(request-v,-stepLimit,stepLimit),-limit,limit);
     }
     // Use the same short-horizon veto when ranking candidates and when
     // steering. A blocked first choice must not starve the next free lane.
@@ -514,7 +525,7 @@ class Driver {
                 break;
             }
         }
-        if (!passing_ && !meeting_ && std::abs(slipYaw_)<.025f && std::abs(offset_)<.1f && home.id && home.aligned && approach &&
+        if (!passing_ && !meeting_ && std::abs(slipYaw_)<.025f && std::abs(offset_)<.005f && home.id && home.aligned && approach &&
             home.velocity>=-.35f && home.velocity+(blocked?.65f:1.35f)<cruise && bend>.956f) {
             std::optional<PassPlan> best;
             const auto consider=[&](float speed) {
@@ -604,7 +615,7 @@ class Driver {
             const float safe=std::sqrt(2.f*deceleration*available+reaction*reaction)-reaction;
             target_=std::min(target_,safe);
         }
-        if (passing_ && desiredOffset_==0.f && displacement<.12f) {
+        if (passing_ && desiredOffset_==0.f && displacement<.005f && std::abs(lateral_)<.08f) {
             if (passed_) {
                 ++overtakes;
                 if (blockedPass_) ++blockedOvertakes;

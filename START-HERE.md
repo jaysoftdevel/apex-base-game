@@ -1,10 +1,10 @@
-# Apex Base Game 0.1.86
+# Apex Base Game 0.2.0
 
 The full baseline initializer creates this collector and checks out all five components. The GitHub layout is available with `git clone --recurse-submodules https://github.com/jaysoftdevel/apex-base-game.git` after the repos are published. See `SUBMODULES.md` for links and Git workflows.
 
 | Folder | Owns | Build dependencies |
 |---|---|---|
-| `game-engine/` | JSD 0.5.175, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
+| `game-engine/` | JSD 0.5.176, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
 | `apex-world/` | Glassport playfield, highways, tracks, terrain, navigation and scenery generation | `game-engine` |
 | `apex-car-models/` | Vehicle simulation, tires, drivetrain, damage, model loading and GLB catalog integration | `game-engine`, `apex-world` |
 | `game-assets/` | Level art, textures, fonts, sound effects and music | The engine’s material cooker |
@@ -31,7 +31,7 @@ Standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, a C++20 toolchain and d
 ./build-release.sh --jobs 8
 ```
 
-The package is written to `build/release/release/Release/apex-relay-v0.1.86-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
+The package is written to `build/release/release/Release/apex-relay-v0.2.0-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
 
 ### Windows
 
@@ -41,7 +41,7 @@ Use standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, Visual Studio 2022 
 build-release.bat --jobs 8
 ```
 
-The package is written to `build\win\release\Release\apex-relay-v0.1.86-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
+The package is written to `build\win\release\Release\apex-relay-v0.2.0-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
 
 Both scripts compile the shared CMake dependency graph, cook the three runtime packs and assemble one archive with the executable, launcher, runtime assets and notices. A new archive replaces the output only after staging and compression succeed. `RACE_BUILD_DIR` can select an out-of-source build tree. Run `build.sh` or `build.bat` for a development build with loose assets.
 
@@ -53,12 +53,12 @@ Each standalone component build uses its own build directory. The four Apex modu
 
 ## Bring over changes from Apex Relay 0.100.31
 
-The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.175. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
+The 0.2.x patch series starts from Apex Relay 0.2.0 and uses JSD 0.5.176. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
 
 - Project-level files, race rules, UI and orchestration are at the root. Merge your local changes into the supplied files.
 - Use `SOURCE-MAP.tsv` to locate every previous C++ file. Road marking calculations formerly inside `src/traffic.cpp` moved to `apex-world/src/city/road_markings.cpp`.
 - Move changes under old `assets/glassport/` and other non-vehicle `assets/` paths into the equivalent locations under `game-assets/assets/`.
 - Put all vehicle GLBs in `car-assets/assets/vehicles/`. Keep the audio under `car-assets/assets/audio/`.
-- To build against an existing JSD 0.5.175 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
+- To build against an existing JSD 0.5.176 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
 
 The build imports GLB vehicles before compiling the game. The importer uses the same pip-managed interpreter on both platforms. See the [vehicle input guide](VEHICLES.md). Local Blender projects remain editable and outside the build inputs.

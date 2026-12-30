@@ -9,12 +9,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <locale>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -195,10 +197,24 @@ void field(std::ostream& out,const std::optional<double>& value) {
 
 std::filesystem::path sessionDirectory(const std::filesystem::path& output) {
     std::filesystem::create_directories(output);
-    const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto now=std::chrono::system_clock::now();
+    const auto seconds=std::chrono::floor<std::chrono::seconds>(now);
+    const auto clock=std::chrono::system_clock::to_time_t(seconds);
+    std::tm local{};
+#ifdef _WIN32
+    if (localtime_s(&local,&clock)!=0)
+#else
+    if (!localtime_r(&clock,&local))
+#endif
+        throw std::runtime_error("Cannot determine the local trace start time");
+    std::ostringstream label;
+    label.imbue(std::locale::classic());
+    label<<std::put_time(&local,"ApexRelay-FPS-%Y-%m-%d_%H-%M-%S-")
+         <<std::setfill('0')<<std::setw(3)<<std::chrono::duration_cast<std::chrono::milliseconds>(now-seconds).count()
+         <<"-v" APEX_RELAY_VERSION;
+    const auto base=label.str();
     for (unsigned index=0;;++index) {
-        const auto name="ApexRelay-FPS-"+std::to_string(now)+(index?"-"+std::to_string(index):std::string{});
+        const auto name=index?base+"-"+std::to_string(index):base;
         auto directory=output/name;
         if (std::filesystem::create_directory(directory)) return directory;
     }

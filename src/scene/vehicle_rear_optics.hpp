@@ -23,6 +23,18 @@ inline RearHalo rearHalo(float brake,bool player) {
     return player?RearHalo{1.28f*brake,1.f+.72f*brake}:RearHalo{brake,1.f};
 }
 
+// Both sprites use the depth-tested light profile. Keep the wide lobe
+// faint so amber spill doesn't wash out a brake lamp on the same cluster.
+struct TurnHalo {
+    float alpha,core,spread;
+};
+inline TurnHalo npcTurnHalo(float radius,float facing,float metres,float visibility) {
+    const float alpha=visibility*rearRamp(.03f,.56f,facing)*rearRamp(.35f,3.8f,metres)*
+        (1.f-rearRamp(82.f,108.f,metres));
+    const float core=std::clamp(1.14f*radius,.078f,.14f);
+    return {alpha,core,2.25f*core};
+}
+
 // Project the virtual image of the lamp through the eye onto the local
 // road plane. The receiver shader still evaluates its own normal, water
 // coverage and roughness. This point only bounds the light's influence.

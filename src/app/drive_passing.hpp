@@ -42,7 +42,12 @@ inline PassRoad passRoad(const Pose& p) {
         const auto inner=highway.contact(p.position+inward*(2.f*Highway::laneWidth),.4f);
         if (inner && highway.sections()[inner->section].mainline()) {
             const auto& host=highway.sections()[inner->section];
-            const auto station=host.at(inner->distance);
+            // The inward probe also moves along the road while the guide
+            // crosses a taper. Project back in the host frame so an
+            // overlapping branch cannot steal the selected lane mid-pass.
+            const auto hit=host.at(inner->distance);
+            const float along=rf::dot(p.position-hit.center,inner->direction);
+            const auto station=host.atRouteDistance(inner->distance+along);
             const float offset=rf::dot(p.position-station.center,station.right);
             const float side=std::copysign(1.f,offset);
             const auto point=station.at(offset);
@@ -51,6 +56,7 @@ inline PassRoad passRoad(const Pose& p) {
                 std::abs(point.y-p.position.y)<.42f && rf::flatDistance(point,p.position)<.70f &&
                 rf::dot(inner->direction,p.heading)*Highway::travelSign(side)>.99f) {
                 deck=inner;
+                deck->distance=station.distance;
                 deck->offset=offset;
                 deck->height=point.y;
             }
@@ -85,7 +91,7 @@ inline PassRoad passRoad(const Pose& p) {
             // lanes. Follow the left parallel path along the entire taper.
             // Never offer a right move toward an exit island or shoulder.
             const float shift=Highway::laneWidth;
-            const float paired=Highway::connectorLaneCenter+Highway::rampLaneWidth*.5f;
+            constexpr float paired=Highway::auxiliaryLaneCenter+Highway::auxiliaryLaneWidth;
             const bool pair=width>=2.f*Highway::auxiliaryLaneWidth-.1f && std::abs(d-paired)<1.02f;
             const bool taper=width<2.f*Highway::auxiliaryLaneWidth &&
                 std::abs(d-rf::mix(outer,paired,width/(2.f*Highway::auxiliaryLaneWidth)))<1.16f;
@@ -100,7 +106,10 @@ inline PassRoad passRoad(const Pose& p) {
             // Where a full collector runs parallel to the mainline, the
             // other through lanes can also be reached. A changing offset
             // in the taper invalidates these extra choices in supports().
-            if (r.count && width>=Highway::auxiliaryLaneWidth-.01f) {
+            // A second pass on top of a changing guide would stop between
+            // lanes. Additional candidates require a full, centred collector.
+            const bool centred=std::abs(d-paired)<.04f || std::abs(d-Highway::auxiliaryLaneCenter)<.04f;
+            if (r.count && centred && width>=Highway::auxiliaryLaneWidth-.01f) {
                 for (unsigned i=Highway::lanesPerDirection;i>0;--i) {
                     const float x=d-Highway::laneCenter(i-1);
                     if (x>r.choices[0].shift+2.8f) r.add(x,PassKind::Multiple);

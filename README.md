@@ -1,15 +1,43 @@
-# Apex Game Base
+# Apex Relay
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.175 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+Drive the 17 Spar through Glassport, from the waterfront streets of Exchange to the motorway around the stadium. These three captures follow the benchmark route in heavy rain on the Max preset. Select a screenshot to open it at full resolution.
+
+## Glassport at night
+
+[![A black 17 Spar passing the illuminated Glassport Stadium on the M40 Outer in heavy rain](showcase/glassport-stadium.webp)](showcase/glassport-stadium.webp)
+
+| M2 East–West Motorway · Westbank | West Quayside · Exchange |
+|:---:|:---:|
+| [![The 17 Spar among motorway traffic as headlights reflect on wet asphalt](showcase/m2-westbank.webp)](showcase/m2-westbank.webp) | [![Brake lights on the 17 Spar approaching the lit junction beneath the interchange](showcase/west-quayside.webp)](showcase/west-quayside.webp) |
+
+## Build the game
+
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.176 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Traffic and roads in 0.2.0
+
+Apex Relay 0.2.0 is the baseline for the 0.2.x series. Game patches start at 0.2.1. JSD remains at 0.5.176.
+
+- NPCs and the benchmark driver follow their lane centres and settle back after a pass. Trucks follow their body centre, while buses follow the path checked for their overhang.
+- The M45 and local tunnels get more traffic within the existing vehicle pool. Front and rear NPC indicators have brighter lenses and a wider, softer glow.
+- Speed signs follow the same limits as traffic. Look for changes along streets, reminders after motorway merges and overhead signs in both stadium tunnels.
+- Pavement, curbs and crossing pads follow road edges more closely. The minimap holds the street name through a crossing and updates after the car commits to a new road.
+- The benchmark uses recipe `glassport-11`. Start a new comparison series after upgrading because the traffic mix and driving line have changed.
+
+## Contact damage in 0.1.87
+
+- Collision damage applies to the player, race rivals and moving traffic. Closing speed, the estimated contact impulse, relative mass and impact angle determine how much the panel crushes and where it creases. Repeated hits can deepen a dent.
+- Scratches follow the motion of the object across the panel. Separate contacts, direction reversals and abrupt jumps start new marks. A straight impact can dent and dull the finish without drawing a streak.
+- Body contacts use the imported vehicle surface. A missing or ambiguous surface at an opening can leave a gap in a scratch. Cosmetic marks stay out of the cabin. Full restoration includes paint refinishing, even when the mechanical condition is still good.
 
 ## Tunnel lighting and the M45 benchmark in 0.1.86
 
 - Ceiling strips stay on day and night. Their warm 3200 K glow and road lighting now fade over the same distances as highway lamps at the selected graphics quality. The light on the pavement can remain visible when the fixture itself is above the camera.
 - Continuous guardrails follow both M45 bores, the four slip roads and the three smaller road tunnels. Rounded ramp dividers and smooth collision faces keep cars clear of wall joints and rail details. The rails taper into the approaches.
 - The drive benchmark now takes the M45 from the M40 to the M5 under Glassport Stadium. Seek to 64% for the approach and follow the car to 71% for the exit. The later M40 pass still shows the stadium at 21:00 on the route clock.
-- For comparable performance results, start a new baseline with recipe `glassport-10`. Older reports still open, but the route and sampling windows have changed.
+- Recipe `glassport-10` introduced the tunnel route and its sampling windows. Those reports still open in 0.2.0.
 
 ## 17 Spar in 0.1.85
 
@@ -224,7 +252,7 @@ The guide ranks passing lanes 30 times per second. It predicts the space needed 
 
 The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
 
-The benchmark starts in chase view with the HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. By default, heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe glassport-10 keeps the driver facing the next leg at both surface checkpoints. With the route clock, it reaches the ridge at 18:00 and downtown at 20:00. The M45 enters cover at 19.04 km and emerges at 20.88 km. At 19.73 km the car passes beneath the stadium at about 20:27. The chase camera follows the road underground, then turns toward the stadium on the M40 around kilometre 24.94 at 21:00. Choose **Inspect M45 tunnel** or **Inspect stadium pass** in the HTML report to select the closest measured frame in the corresponding section. The default clock follows distance, so traffic delays leave the stadium lighting unchanged. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
+The benchmark starts in chase view with the HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. By default, heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe `glassport-11` keeps the driver facing the next leg at both surface checkpoints. With the route clock, it reaches the ridge at 18:00 and downtown at 20:00. The M45 enters cover at 19.04 km and emerges at 20.88 km. At 19.73 km the car passes beneath the stadium at about 20:27. The chase camera follows the road underground, then turns toward the stadium on the M40 around kilometre 24.94 at 21:00. Choose **Inspect M45 tunnel** or **Inspect stadium pass** in the HTML report to select the closest measured frame in the corresponding section. The default clock follows distance, so traffic delays leave the stadium lighting unchanged. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
 
 Each scenario option is independent. For example, run `benchmark.bat --preset performance --car camaro-v8 --time night --weather showers` on Windows or `bash benchmark.sh --preset performance --car camaro-v8 --time night --weather showers` on Linux. Omitting all three options uses the last selected car, the distance-based clock and heavy rain. Fixed lighting keeps traffic and physics running. Match the car, time and weather as well as the recipe and graphics settings when comparing runs.
 
@@ -249,13 +277,19 @@ Each scenario option is independent. For example, run `benchmark.bat --preset pe
 | `--output PATH` | Write a fresh session inside this directory. The default is `benchmarks`. |
 | `--report FOLDER` | Rebuild a report from an existing completed trace. |
 
+### Measurement folders
+
+The launcher groups runs by preset, local start date, local time and game version. Each run has its own start time to the millisecond. Simultaneous launches get a numeric suffix if needed.
+
+A Max session might be saved as `benchmarks/drive-max-2026-12-30_19-30-00-v0.2.0/`. Inside it, a measurement folder such as `ApexRelay-FPS-2026-12-30_19-30-04-318-v0.2.0/` contains the trace files. Use the measurement folder with `--report`. Existing folders keep their original names.
+
 ### Excel history
 
 Both launchers write one worksheet per completed run to `benchmarks/Apex-Relay-Benchmarks.xlsx`. If you change `--output`, the workbook follows that directory. Use the same `--workbook` path to collect results from different directories. Only the launchers run the reporting step. They use Python 3.10+ and the layout in `tools/benchmark_template.xlsx`. Excel and additional Python packages are optional.
 
 A two-run benchmark creates two tabs such as `2026-12-22 Minimal` and `2026-12-22 Minimal (2)` using local time. Each tab includes frame times, CPU and GPU load, RAM and VRAM peaks, nine route sections when covered, pass attempts, completed passes, contacts and timing. A clear counts after the guide has passed the blocker and returned to its route. New runs also list passes across two lanes, in opposing lanes and in turn or exit lanes. Unavailable counters show `n.a.`. The measurements finish before Excel export starts.
 
-Close the workbook while testing. If Excel locks the file, the launcher keeps the run in a sibling `.xlsx.pending` directory and retries on the next export. To import a previous trace or retry immediately, pass `--report PATH_TO_TRACE --workbook PATH_TO_XLSX`. Reimporting the same trace skips its existing sheet. The importer supports glassport-1 through glassport-5 and keeps the original worksheet contents. Use a dedicated Apex workbook. Keep the trace ID in each sheet for duplicate detection.
+Close the workbook while testing. If Excel locks the file, the launcher keeps the run in a sibling `.xlsx.pending` directory and retries on the next export. To import a previous trace or retry immediately, pass `--report PATH_TO_TRACE --workbook PATH_TO_XLSX`. Reimporting the same trace skips its existing sheet. The importer supports glassport-1 through glassport-11 and keeps the original worksheet contents. Use a dedicated Apex workbook. Keep the trace ID in each sheet for duplicate detection.
 
 For a quick on-screen check run `benchmark.bat --seconds 30 --snapshot` on Windows or `bash benchmark.sh --seconds 30 --snapshot` on Linux. Timing begins after loading and warmup and stops on a frame boundary. A slow frame can extend the run.
 
@@ -357,7 +391,7 @@ The service brakes distribute pressure according to weight transfer and installe
 
 Jersey barriers protect the shoulders and ramp edges. The render and collision meshes share the same joints through curves, merges and median openings. The cars retain their detailed meshes and use separate materials for lamp reflectors and outer lenses. Tire spray responds to the contact water depth, tire slip and speed.
 
-Collision damage applies to the player, race rivals, and city traffic. Heavy impacts bend the affected bodywork across adjoining factory panels and glass. Lamps and trim follow the deformed body. A glancing scrape can still scour the paint through to the primer and leave a shallow dent. Damaged vehicles retain their shape in the garage, repair preview, and at different mesh detail levels.
+Collision damage applies to the player, race rivals, and city traffic. Heavy impacts bend the affected bodywork across adjoining factory panels and glass. Lamps and trim follow the deformed body. A glancing scrape can expose primer along the path of contact. The force into the panel determines the depth of the dent. Damaged vehicles retain their shape in the garage, repair preview, and at different mesh detail levels.
 
 Highway supports follow elevated deck spans. Their footing, column and cap dimensions account for the deck width, height and span. The bridge layout uses girders where there is room underneath and side trusses for wide crossings with limited clearance. On city streets, green direction signs lead to reachable motorway entrances. Street signs, trash bins, benches, bus shelters, traffic signals and street lights can break loose in a collision. The force needed to move a fixture depends on its mass and how it is mounted. Released props tumble and slide under physics. Impacts can damage the car and produce material-specific sound and debris. Damaged signals and street lights go dark.
 
