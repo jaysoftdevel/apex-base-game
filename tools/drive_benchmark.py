@@ -67,7 +67,7 @@ def write_csv(path, rows):
 def load_run(folder):
     run = dict(line.split("=", 1) for line in (folder / "run.txt").read_text(
         encoding="utf-8", errors="replace").splitlines() if "=" in line)
-    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7", "glassport-8", "glassport-9"}:
+    if run.get("complete") != "1" or run.get("recipe") not in {"glassport-1", "glassport-2", "glassport-3", "glassport-4", "glassport-5", "glassport-6", "glassport-7", "glassport-8", "glassport-9", "glassport-10"}:
         raise ValueError("This benchmark is incomplete or uses a different route version.")
     steps = list(read_rows(folder / "drive.csv"))
     timed = [s for s in steps if s["kind"] == "timed"]
@@ -327,6 +327,11 @@ def summarize(folder, workbook=None):
     layers = layer_rows(folder) if changes else []
     if layers:
         lines += ["## Rendering layers", LAYER_NOTE, table(LAYER_HEADERS, layers)]
+    if "tunnel_sim_s" in run:
+        seconds = round(float(run["tunnel_sim_s"]))
+        lines.append(f"The M45 tunnel runs from {float(run['tunnel_entry_m']) / 1000:.2f} to "
+                     f"{float(run['tunnel_exit_m']) / 1000:.2f} km. The car passed beneath Glassport Stadium at "
+                     f"{float(run['tunnel_m']) / 1000:.2f} km after {seconds//60}:{seconds%60:02d} of simulated driving.")
     if "stadium_sim_s" in run:
         seconds = round(float(run["stadium_sim_s"]))
         lines.append(f"The car passed Glassport Stadium on the M40 at {float(run['stadium_m']) / 1000:.2f} km "
@@ -597,7 +602,7 @@ def summarize(folder, workbook=None):
 
 
 def select_preset():
-    print("Southhaven > Glassport Hills > City Centre > M40 Stadium > Airport")
+    print("Southhaven > Glassport Hills > City Centre > M45 Stadium Tunnel > M5 > M40 Stadium > Airport")
     print("1  Minimal     2  Performance     3  High     4  Max")
     while True:
         reply = input("Graphics preset [1]  ").strip().lower() or "1"
@@ -630,7 +635,7 @@ def main():
     playback = parser.add_mutually_exclusive_group()
     playback.add_argument("--seconds", type=int, help="Short live check in wall seconds after warmup. Default runs to the airport.")
     playback.add_argument("--fixed-step", action="store_true", help="Advance exactly eight physics ticks per draw.")
-    playback.add_argument("--sampled", action="store_true", help="Fixed-step diagnostic with 18 timed windows, including four at the stadium.")
+    playback.add_argument("--sampled", action="store_true", help="Fixed-step diagnostic with 22 timed windows, including four along the M45 tunnel and four by the stadium on the M40.")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--fullscreen", action="store_true", help="Use the desktop fullscreen game window (default).")
     display.add_argument("--windowed", action="store_true", help="Use a visible window at 1280x720 or --size.")

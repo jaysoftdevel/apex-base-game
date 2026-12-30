@@ -46,6 +46,15 @@ inline constexpr float streetPoolVisibility(float distance) {
     return 1.f-t*t*(3.f-2.f*t);
 }
 
+inline constexpr float streetPoolReach(unsigned tier,bool track=false) {
+    return track?std::array{305.f,445.f,760.f,streetPoolRange}[tier]:
+        std::array{142.f,245.f,520.f,streetPoolRange}[tier];
+}
+inline float streetPoolFade(unsigned tier,float distance,bool track=false) {
+    const float reach=streetPoolReach(tier,track);
+    return tier==3u?streetPoolVisibility(distance):1.f-smooth(reach*.70f,reach,distance);
+}
+
 // The emitter survives long after the footprint has fallen below the
 // local light budget. All exterior lamps share the same distance filter.
 inline constexpr float opticRange(unsigned tier) {
@@ -88,6 +97,34 @@ struct FixtureOptics {
     void emit(const gfx::Light& source,float power,float scale=1.f) const;
     static void filter(gfx::Light& light,float distance,float range,bool economy);
 };
+
+// Evaluate the whole cone so a strip just above the windscreen still
+// illuminates the road. A descending approach can see below eye level.
+template<class Submit>
+void drawTunnelLights(const WorldArt& world,const FixtureOptics& optics,unsigned tier,bool showOptics,Submit submit) {
+    const auto& view=optics.view;
+    const auto visible=[&](const rf::VisibilityBounds& bounds) {
+        const float reach=showOptics?optics.reach:streetPoolReach(tier);
+        return lightBoundsDistanceSquared(view.origin,bounds)<reach*reach && view.frustum.intersects(bounds);
+    };
+    world.tunnelLightVisibility.query(visible,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+        if (!visible(bounds)) return;
+        const auto& source=world.tunnelLights[index];
+        // Keep the depth-tested diffuser glow independent of pool range
+        // and of the dusk sensor. Shielded sign lights have no visible bulb.
+        if (showOptics && source.direction.y<-.9f) optics.emit(source,1.f,.72f);
+        const float d=std::sqrt(lightDistanceSquared(view.origin,source.position));
+        const float weight=streetPoolFade(tier,d);
+        if (weight<=0.f) return;
+        auto light=source;
+        light.intensity*=weight;
+        light.castShadow=false;
+        light.contactShadowReach=0.f;
+        light.stableDirectLighting=true;
+        FixtureOptics::filter(light,d,streetPoolReach(tier),false);
+        submit(light);
+    });
+}
 
 struct StreetShadows {
     std::array<std::pair<rf::V3,float>,2> volumes{};

@@ -1,3 +1,4 @@
+#include "app/drive_route.hpp"
 #include "city/tunnels.hpp"
 #include "road_rules.hpp"
 #include "vehicle.hpp"
@@ -99,6 +100,54 @@ int main(int argc,char** argv) try {
         }
     }
     require(bores==2 && entries==2 && exits==2,"Stadium highway layout incomplete");
+    // A passing bumper sees one vertical contact surface, including
+    // around the ends of the separating walls at all four ramp joins.
+    float guarded=0.f;
+    unsigned cityRails=0;
+    for (const auto& wall:hw.walls()) {
+        if (wall.joints.empty()) continue;
+        if (wall.joints.front().guard==1.f && wall.joints.front().heightScale<.1f) ++cityRails;
+        for (std::size_t i=1;i<wall.joints.size();++i) {
+            if (wall.joints[i].guard!=1.f || wall.joints[i-1].guard!=1.f) continue;
+            const auto face=wall.span(i-1)[6];
+            const auto& [a,b,c,d]=face.corners;
+            require(rf::flatDistance(a,d)<.001f && rf::flatDistance(b,c)<.001f,
+                    "Tunnel guard face slopes into traffic");
+            require(rf::flatDistance(a,b)>.005f && rf::dot(face.normal,wall.joints[i].across)>0.f,
+                    "Collapsed or reversed guardrail");
+            if (i>1 && wall.joints[i-2].guard==1.f) {
+                const auto previous=wall.span(i-2)[6];
+                require(rf::distance(b,previous.corners[0])<.001f && rf::distance(c,previous.corners[3])<.001f,
+                        "Open guardrail joint");
+                require(rf::dot(face.normal,previous.normal)>.98f,"Sharp tunnel barrier edge");
+            }
+            guarded+=rf::flatDistance(a,b);
+        }
+    }
+    require(cityRails==2*std::size(tunnels::routes) && guarded>12500.f,"Incomplete tunnel rails");
+    // Visit both portals in sequence and stay on the northbound through
+    // carriageway. The overlying streets have nearly the same map positions.
+    using Route=app::drive::Itinerary;
+    const Route route(OpenWorld{});
+    const auto entry=route.stops[Route::TunnelEntry].motorway;
+    const auto exitPin=route.stops[Route::TunnelExit].motorway;
+    require(entry && exitPin && entry->section==exitPin->section,"M45 portals are on different bores");
+    const auto& bore=roads[entry->section];
+    require(bore.stadiumBranch() && bore.connector() && roads[bore.sourceHighway].ring() &&
+            entry->station==bore.portalStart && exitPin->station==bore.portalEnd,"Missing M45 northbound traverse");
+    const auto sampled=route.schedule(true);
+    unsigned timed=0;
+    const auto end=route.indexAt(route.ends[Route::TunnelExit]);
+    for (auto i=route.indexAt(route.ends[Route::TunnelEntry]);i<end;++i) {
+        const auto& pose=route.frames[i];
+        const auto hit=hw.contact(pose.position);
+        require(hit && hit->section==entry->section && std::abs(hit->height-pose.position.y)<.06f &&
+                rf::dot(hit->direction,pose.heading)>.98f,"Benchmark leaves the M45 tunnel");
+        require(pose.sector=="M45 tunnel" && route.stadiumYaw(pose)==0.f,"Invalid tunnel overview");
+        if (sampled[i]==Route::Kind::Timed) ++timed;
+    }
+    require(timed>=36 && route.tunnelPass<route.stadiumPass && route.hourAt(route.stadiumPass)==21.f,
+            "Missing tunnel sample windows or stadium flyby");
     if (argc!=2) throw std::invalid_argument("Provide engine bank directory");
     const auto folder=jsd::utf8_path(argv[1]);
     for (const char* name:{"relay-i4","relay-i6","relay-v8","relay-v10"}) {

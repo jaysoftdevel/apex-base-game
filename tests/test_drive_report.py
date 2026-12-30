@@ -274,6 +274,35 @@ class DriveReportTest(unittest.TestCase):
                 else:
                     self.assertNotIn(option, observed)
 
+    def test_m45_tunnel_report(self):
+        target = self.directory / history.DEFAULT_NAME
+        self.metadata.update(recipe="glassport-10", mode="live", steps=10, expected_frames=10,
+                             timed_ms=260, tunnel_entry_m=19036, tunnel_exit_m=20877,
+                             tunnel_m=19732, tunnel_sim_s=785, stadium_m=24945, stadium_sim_s=989)
+        # Motorway links occurs twice. Each landmark must have one row.
+        names = ["Southhaven", "South motorway", "Hills", "East approach", "City centre",
+                 "Motorway links", "M45 tunnel", "Motorway links", "Stadium at night", "Airport"]
+        for i, name in enumerate(names):
+            if i >= len(self.steps):
+                self.steps.append(dict(self.steps[-1], step=i, frame_id=i+1, metres=i))
+                self.frames.append(dict(self.frames[-1], frame_id=i+1))
+            self.steps[i]["scenario"] = self.frames[i]["scenario"] = name
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench.summarize(self.directory, target)
+        report = (self.directory / "report.md").read_text(encoding="utf-8")
+        self.assertIn("19.04 to 20.88 km", report)
+        self.assertIn("19.73 km after 13:05", report)
+        html = (self.directory / "report.html").read_text(encoding="utf-8")
+        self.assertIn("Inspect M45 tunnel", html)
+        self.assertIn("Inspect stadium pass", html)
+        with ZipFile(target) as book:
+            tab = ET.fromstring(book.read(history.FIRST))
+            cells = {c.get("r"): history._text(c, []) for c in tab.iter(f"{{{history.MAIN}}}c")}
+            self.assertIn("M45 tunnel after 13m 05s", cells["C8"])
+            self.assertIn("M40 stadium 21:00", cells["C8"])
+            self.assertEqual([cells[f"B{i}"] for i in range(15,24)], list(dict.fromkeys(names)))
+
     def test_selected_clock_and_weather(self):
         target = self.directory / history.DEFAULT_NAME
         self.metadata.update(recipe="glassport-9", mode="live", time_of_day="night", stadium_hour="0.0000",

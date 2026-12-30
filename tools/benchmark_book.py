@@ -71,6 +71,9 @@ def values(run, total, sections, stages, clock, trace):
     device = "Software" if run["software"] == "1" else "Hardware"
     cells["C7"] = f"{run['adapter']}   /   {run['backend']}   /   {device}"
     cells["C8"] = f"{coverage}   /   {run.get('car', 'unknown vehicle')}   /   {run['weather']}"
+    if "tunnel_sim_s" in run:
+        seconds = round(number("tunnel_sim_s"))
+        cells["C8"] += f"   /   M45 tunnel after {seconds // 60}m {seconds % 60:02d}s"
     if "stadium_sim_s" in run:
         seconds = round(number("stadium_sim_s"))
         cells["C8"] += f"   /   M40 stadium {stadium_clock(run)} after {seconds // 60}m {seconds % 60:02d}s"

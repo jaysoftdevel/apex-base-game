@@ -34,6 +34,9 @@ void WorldArt::indexBatches() {
     lampVisibility.build(unsigned(streetLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[streetLights[index]]);
     });
+    tunnelLightVisibility.build(unsigned(tunnelLights.size()),[&](unsigned index) {
+        return streetLampBounds(tunnelLights[index]);
+    });
     balanceStreetLampPools(*this);
     walkwayLightVisibility.build(unsigned(walkwayLights.size()),[&](unsigned index) {
         return streetLampBounds(lights[walkwayLights[index]]);
@@ -1179,6 +1182,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     }
     if (outdoor && litScene) {
         const auto tier=options_.localLights;
+        drawTunnelLights(world,optics,tier,showFx,[&](const gfx::Light& strip) { renderer_.light(strip); });
         const float lampStrength=outdoor->streetLamps;
         // Pedestrian and heritage accents use inexpensive pools around their fixtures.
         const auto submitAccent=[&](std::span<const Local> candidates,unsigned slots,float fade) {

@@ -132,9 +132,7 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         // Preserve the visible bulb and glow long after its road pool
         // becomes subpixel. Full-range clusters were shading the same
         // wet pixels against lamps up to a kilometre down the road.
-        const float reach=track?std::array{305.f,445.f,760.f,streetPoolRange}[quality]:
-            std::array{142.f,245.f,520.f,streetPoolRange}[quality];
-        const float rangeFade=quality==3u?streetPoolVisibility(distance):1.f-smooth(reach*.70f,reach,distance);
+        const float rangeFade=streetPoolFade(quality,distance,track);
         if (rangeFade>0.f) {
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;

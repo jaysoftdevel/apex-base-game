@@ -135,13 +135,6 @@ Scene::CityLighting Scene::beginCityFrame(const gfx::Camera& camera,const ViewBo
             environment.ambientIntensity*=1.f-.42f*covered;
         }
         renderer_.begin(camera,environment);
-        if (lit) for (auto light:world.tunnelLights) {
-            const auto v=camera.position-light.position;
-            const float d2=rf::dot(v,v);
-            if (d2>=10000.f || v.y>1.3f) continue;
-            light.intensity*=1.f-smooth(68.f,100.f,std::sqrt(d2));
-            renderer_.light(light);
-        }
         primeCityView(view);
         drawWorld(world,camera,view,environment.atmosphere.time,car,&outdoor);
         if (race) drawParkedCars(race->parkedTraffic(),view,weather.wetness);

@@ -26,7 +26,7 @@
 </article>
 <article><div class="flex"><h2>Route position</h2><small>North up</small></div>
 <svg id="map" viewBox="0 0 320 283" role="img" aria-label="Driven route with the selected frame marked in orange"></svg>
-<p class="note" id="location"></p><button hidden id="stadium">Inspect stadium pass</button></article>
+<p class="note" id="location"></p><button hidden id="tunnel">Inspect M45 tunnel</button> <button hidden id="stadium">Inspect stadium pass</button></article>
 </div>
 <article class="inspect"><div class="flex"><h2 id="frame"></h2><strong id="elapsed" class="warn"></strong></div><dl class="metric" id="details"></dl></article>
 <!-- RENDER_LAYERS -->
@@ -83,6 +83,11 @@ for(let i=-3;i<=3;i++){
 svg(map,"polyline",{points:route.map(p=>xy(...p).join(',')).join(' '),fill:'none',stroke:'#65cabe','stroke-linejoin':'round','stroke-width':2.6});
 const pins=[['Docks',3782,-3380,8,2],['Overlook',-3080,-2784,-32,23],['Centre',0,13,7,18],['Airport',2347,2950,-19,-10]];
 if(m.stadium_m) pins.push(['Stadium',-2012,1900,6,-5]);
+if(m.tunnel_sim_s){
+ const t=Math.round(+m.tunnel_sim_s);
+ el('info').append('  ·  M45 tunnel '+km(+m.tunnel_entry_m)+' – '+km(+m.tunnel_exit_m)+
+   '  ·  Under the stadium at '+Math.floor(t/60)+':'+String(t%60).padStart(2,'0'));
+}
 if(m.stadium_sim_s){
  const t=Math.round(+m.stadium_sim_s);
  const minute=Math.round(60*Number(m.stadium_hour??21))%1440;
@@ -185,18 +190,20 @@ function selectGroup(){
  for(const tr of el('sections').children)tr.classList.toggle('active',tr.dataset.section===selector.value);
 }
 selector.onchange=selectGroup;
-const stadium=points.find(f=>f[0].startsWith('Stadium '))?.[0];
-if(m.stadium_sim_s && stadium){
- const pass=el('stadium');
+function inspectPass(key,section){
+ if(!section || !m[key+'_sim_s'] || !points.some(f=>f[0]===section))return;
+ const pass=el(key);
  pass.hidden=false;
  pass.onclick=()=>{
-  selector.value=stadium;
+  selector.value=section;
   selectGroup();
   // Sparse runs can straddle the exact crossing. Inspect the nearest draw.
-  const gap=f=>Math.abs(f[3]-Number(m.stadium_m));
+  const gap=f=>Math.abs(f[3]-Number(m[key+'_m']));
   show(subset.reduce((best,f,i)=>gap(f)<gap(subset[best])?i:best,0));
  };
 }
+inspectPass('tunnel','M45 tunnel');
+inspectPass('stadium',points.find(f=>f[0].startsWith('Stadium '))?.[0]);
 chart.onclick=ev=>{
  const x=(ev.clientX-chart.getBoundingClientRect().left)*chartWidth/chart.getBoundingClientRect().width;
  show(positions.reduce((best,p,i)=>Math.abs(x-p)<Math.abs(x-positions[best])?i:best,0));

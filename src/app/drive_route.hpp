@@ -22,13 +22,26 @@ struct Pose {
 // The live driver owns progress, gap selection and lateral movement.
 struct Itinerary {
     static constexpr unsigned hz=30;
-    std::array<Waypoint,4> stops;
-    std::array<float,4> ends{};
-    float stadiumPass{};
+    enum Stop : unsigned { Ridge, Centre, TunnelEntry, TunnelExit, Beltway, Airport, Count };
+    std::array<Waypoint,Count> stops;
+    std::array<float,Count> ends{};
+    float tunnelPass{},stadiumPass{};
     Time time;
 
     unsigned legAt(float metres) const {
         return unsigned(std::upper_bound(ends.begin(),ends.end()-1,metres)-ends.begin());
+    }
+
+    std::string_view sectorAt(float d) const {
+        if (d<1000.f) return "Southhaven";
+        if (d<ends[Ridge]-1800.f) return "South motorway";
+        if (d<ends[Ridge]+1800.f) return "Hills";
+        if (d<ends[Centre]-1200.f) return "East approach";
+        if (d<ends[Centre]+1200.f) return "City centre";
+        if (d>=ends[TunnelEntry] && d<ends[TunnelExit]) return "M45 tunnel";
+        if (d<stadiumPass-690.f) return "Motorway links";
+        if (d<stadiumPass+270.f) return time==Time::Day?"Stadium by day":"Stadium at night";
+        return "Airport";
     }
 
     // Distance anchors keep the light identical for a slow traffic queue,
@@ -36,9 +49,9 @@ struct Itinerary {
     float hourAt(float metres) const {
         if (time==Time::Day) return 12.f;
         if (time==Time::Night) return 0.f;
-        if (metres<ends[0]) return 16.f+2.f*rf::clamp(metres/ends[0]);
-        if (metres<ends[1]) return 18.f+2.f*(metres-ends[0])/(ends[1]-ends[0]);
-        if (metres<stadiumPass) return 20.f+(metres-ends[1])/(stadiumPass-ends[1]);
+        if (metres<ends[Ridge]) return 16.f+2.f*rf::clamp(metres/ends[Ridge]);
+        if (metres<ends[Centre]) return 18.f+2.f*(metres-ends[Ridge])/(ends[Centre]-ends[Ridge]);
+        if (metres<stadiumPass) return 20.f+(metres-ends[Centre])/(stadiumPass-ends[Centre]);
         return 21.f+rf::clamp((metres-stadiumPass)/(ends.back()-stadiumPass));
     }
     std::vector<Pose> frames;
@@ -61,22 +74,36 @@ struct Itinerary {
             for (const auto& dest:world.waypoints()) if (dest.destination==kind) return dest;
             throw std::runtime_error("Missing drive benchmark destination");
         };
-        // Use the outer through lane past the bowl. A stadium destination
-        // would send the guide down the exit ramp into the parking lot.
-        const auto& ring=city.highway().sections().front();
-        if (!ring.ring()) throw std::runtime_error("Missing M40 beltway");
+        // Pin both portals to the same M40 -> M5 carriageway. A surface map
+        // pin can snap to a road above it or enter halfway via Stadium Way.
+        const auto& roads=city.highway().sections();
+        const auto bore=std::find_if(roads.begin(),roads.end(),[&](const HighwaySection& r){
+            return r.stadiumBranch() && r.connector() && roads[r.sourceHighway].ring();
+        });
+        if (bore==roads.end() || bore->portalEnd<=bore->portalStart || bore->lanes()!=2u)
+            throw std::runtime_error("Missing northbound M45 tunnel");
+        const auto portal=[&](float station) {
+            const auto lane=bore->at(station).at(-.5f*Highway::rampLaneWidth);
+            Waypoint target{bore->name,city.nearestRoad(lane,true),lane};
+            target.motorway=MotorwayPoint{unsigned(bore-roads.begin()),station,-1.f};
+            return target;
+        };
+        // Keep the exterior flyby on the return from M5. This is a separate
+        // leg, so the chase camera will never pan toward the bowl underground.
+        const auto& ring=roads[bore->sourceHighway];
         const auto nearest=std::min_element(ring.stations.begin(),ring.stations.end(),[](auto& a,auto& b){
             return rf::flatDistance(a.center,stadium::origin)<rf::flatDistance(b.center,stadium::origin);
         });
         const auto marker=ring.atRouteDistance(nearest->distance+155.f);
         const auto through=world.mapWaypoint(marker.at(-Highway::laneCenter(Highway::lanesPerDirection-1u)),.5f);
-        if (!through.motorway || through.motorway->section!=0u || through.motorway->side>=0.f)
+        if (!through.motorway || through.motorway->section!=bore->sourceHighway || through.motorway->side>=0.f)
             throw std::runtime_error("Stadium benchmark marker is off the outer carriageway");
-        stops={pin(DestinationKind::RidgeSign),world.roadWaypoint({0,0,0}),through,pin(DestinationKind::Airport)};
+        stops={pin(DestinationKind::RidgeSign),world.roadWaypoint({0,0,0}),
+               portal(bore->portalStart),portal(bore->portalEnd),through,pin(DestinationKind::Airport)};
         // Approach the overlook from the south and take Riverside Steps
         // into Station Approach. Both stops are on the onward carriageway.
-        stops[0].arrivalDirection=-1;
-        stops[1].arrivalDirection=1;
+        stops[Ridge].arrivalDirection=-1;
+        stops[Centre].arrivalDirection=1;
         V3 start=pin(DestinationKind::Port).position;
         struct Point { V3 position; float metres,limit; };
         std::vector<Point> line;
@@ -102,15 +129,24 @@ struct Itinerary {
             start=line.back().position;
             ends[leg]=line.back().metres;
         }
-        float nearestMetres=1.e6f;
-        for (const auto& p:line) if (p.metres>ends[1] && p.metres<=ends[2]) {
-            const auto distance=rf::flatDistance(p.position,stadium::origin);
-            if (distance<nearestMetres) {
-                stadiumPass=p.metres;
-                nearestMetres=distance;
+        const auto closest=[&](Stop from,Stop to) {
+            const Point* best=nullptr;
+            for (const auto& p:line) if (p.metres>ends[from] && p.metres<=ends[to]) {
+                if (!best || rf::flatDistance(p.position,stadium::origin)<rf::flatDistance(best->position,stadium::origin))
+                    best=&p;
             }
-        }
-        if (nearestMetres>360.f || stadiumPass<=ends[1]+1800.f || stadiumPass>=ends.back()-1500.f)
+            if (!best) throw std::runtime_error("Empty stadium benchmark leg");
+            return *best;
+        };
+        const auto under=closest(TunnelEntry,TunnelExit);
+        if (rf::flatDistance(under.position,stadium::origin)>stadium::shellX ||
+            under.position.y>=stadium::origin.y || ends[TunnelExit]-ends[TunnelEntry]<1750.f)
+            throw std::runtime_error("Missing M45 crossing below the stadium");
+        tunnelPass=under.metres;
+        const auto above=closest(TunnelExit,Beltway);
+        stadiumPass=above.metres;
+        if (rf::flatDistance(above.position,stadium::origin)>360.f ||
+            stadiumPass<=ends[TunnelExit]+690.f || stadiumPass>=ends.back()-1500.f)
             throw std::runtime_error("Missing stadium flyby on M40");
         const auto pointAt=[&](float s) {
             const auto next=std::upper_bound(line.begin(),line.end(),s,[](float d,const Point& p){return d<p.metres;});
@@ -119,22 +155,12 @@ struct Itinerary {
             const auto& prev=*(next-1);
             return rf::mix(prev.position,next->position,(s-prev.metres)/(next->metres-prev.metres));
         };
-        const auto sector=[&](float d)->std::string_view {
-            if (d<1000.f) return "Southhaven";
-            if (d<ends[0]-1800.f) return "South motorway";
-            if (d<ends[0]+1800.f) return "Hills";
-            if (d<ends[1]-1200.f) return "East approach";
-            if (d<ends[1]+1200.f) return "City centre";
-            if (d<stadiumPass-690.f) return "M40 approach";
-            if (d<stadiumPass+270.f) return time==Time::Day?"Stadium by day":"Stadium at night";
-            if (d<ends.back()-1100.f) return "Airport approach";
-            return "Airport";
-        };
         // Slow for bends, then enforce acceleration and braking constraints in
-        // both directions. All four legs use one continuous simulation clock.
+        // both directions. Keep motorway speeds on the airport approach.
         for (auto& p:line) {
-            const auto s=sector(p.metres);
-            const float top=s=="City centre" || s=="Southhaven" || s=="Airport"?37.f:s=="Hills" || s.starts_with("Stadium ")?50.f:76.f;
+            const auto s=sectorAt(p.metres);
+            const bool local=s=="City centre" || s=="Southhaven" || p.metres>=ends.back()-1100.f;
+            const float top=local?37.f:s=="Hills" || s.starts_with("Stadium ")?50.f:76.f;
             const auto bend=rf::length(pointAt(p.metres-10.f)+pointAt(p.metres+10.f)-p.position*2.f);
             p.limit=std::clamp(std::sqrt(1000.f/std::max(bend,.01f)),6.f,top);
         }
@@ -157,7 +183,7 @@ struct Itinerary {
             const auto& b=line[next];
             const auto speed=rf::mix(a.limit,b.limit,(d-a.metres)/(b.metres-a.metres));
             const auto heading=rf::normalized(pointAt(d+2.f)-pointAt(d-2.f));
-            frames.push_back({pointAt(d),heading,d,speed,legAt(d),sector(d)});
+            frames.push_back({pointAt(d),heading,d,speed,legAt(d),sectorAt(d)});
             if (d>=ends.back()) break;
             d=std::min(ends.back(),d+speed/float(hz));
         }
@@ -185,7 +211,7 @@ struct Itinerary {
         const auto& b=frames[i+1];
         const float d=rf::mix(a.metres,b.metres,u);
         return {rf::mix(a.position,b.position,u),rf::normalized(rf::mix(a.heading,b.heading,u)),
-                d,rf::mix(a.speed,b.speed,u),legAt(d),u<.5f?a.sector:b.sector};
+                d,rf::mix(a.speed,b.speed,u),legAt(d),sectorAt(d)};
     }
 
     enum class Kind { Skip, Lead, Timed };
@@ -201,9 +227,11 @@ struct Itinerary {
         }
         constexpr std::size_t lead=4,count=18;
         if (frames.size()<lead+count) throw std::runtime_error("Benchmark route too short");
-        for (float station:std::array{70.f,780.f,2380.f,4750.f,ends[0]-985.f,ends[0]-90.f,
-                ends[0]+1040.f,ends[1]-2740.f,ends[1]-620.f,ends[1]-10.f,ends[1]+475.f,
-                ends[1]+2580.f,stadiumPass-570.f,stadiumPass-310.f,stadiumPass-45.f,
+        for (float station:std::array{70.f,780.f,2380.f,4750.f,ends[Ridge]-985.f,ends[Ridge]-90.f,
+                ends[Ridge]+1040.f,ends[Centre]-2740.f,ends[Centre]-620.f,ends[Centre]-10.f,ends[Centre]+475.f,
+                ends[Centre]+2580.f,ends[TunnelEntry]-12.f,ends[TunnelEntry]+130.f,
+                tunnelPass-10.f,ends[TunnelExit]-24.f,
+                stadiumPass-570.f,stadiumPass-310.f,stadiumPass-45.f,
                 stadiumPass+175.f,ends.back()-720.f,ends.back()}) {
             const auto start=std::lower_bound(frames.begin(),frames.end(),station,
                 [](const Pose& p,float s){return p.metres<s;});

@@ -184,7 +184,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-9\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-10\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -196,9 +196,11 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         <<(conditions.wetness>=1.f?", saturated roads, ":conditions.wetness>0.f?", wet roads, ":", dry roads, ")
         <<scenario.clockLabel()<<"\ntime_of_day="<<(scenario.time==drive::Time::Route?"route":scenario.time==drive::Time::Day?"day":"night")
         <<"\nweather_id="<<drive::optionKey(weatherName(scenario.weather))<<"\nwetness="<<conditions.wetness
-        <<"\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / M40 "
+        <<"\nroute=Southhaven Docks / Glassport Sign Overlook / Station Approach / M45 Stadium Express North / M5 / M40 "
         <<route.at(route.stadiumPass).sector<<" / Glassport International Airport"
         <<"\nroute_length_m="<<route.ends.back()<<"\noverlook_m="<<route.ends[0]<<"\ncentre_m="<<route.ends[1]
+        <<"\ntunnel_entry_m="<<route.ends[drive::Itinerary::TunnelEntry]<<"\ntunnel_m="<<route.tunnelPass
+        <<"\ntunnel_hour="<<route.hourAt(route.tunnelPass)<<"\ntunnel_exit_m="<<route.ends[drive::Itinerary::TunnelExit]
         <<"\nstadium_m="<<route.stadiumPass<<"\nstadium_hour="<<route.hourAt(route.stadiumPass)
         <<"\nphysics_hz="<<drivingHz<<"\nticks_per_step="<<(live?0:ticks)
         <<"\nwarmup="<<warmup<<"\n";
@@ -757,12 +759,16 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
          "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
          "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts,handbrake,screenshot,screenshot_ms,"
          "city_planning_ms,city_lighting_ms,city_visibility_submit_ms,city_finishing_ms,timeline_seek,render_stage,simulation_time_ms,inspection_change,traffic_service_ms\n";
-    // Include skipped draws in the clock. In a short run that stops before
-    // the M40 marker no crossing is reported.
+    // Include skipped draws in the clock. Seeking over a marker is not a crossing.
     for (std::size_t i=0;i<samples.size();++i) {
         const auto& s=samples[i];
-        if (i && !s.seek && samples[i-1].pose.metres<route.stadiumPass && s.pose.metres>=route.stadiumPass)
-            metadata<<"stadium_sim_s="<<s.simulationSeconds<<"\nstadium_step="<<i<<'\n';
+        if (i && !s.seek) {
+            const auto crossed=[&](float d){ return samples[i-1].pose.metres<d && s.pose.metres>=d; };
+            if (crossed(route.tunnelPass))
+                metadata<<"tunnel_sim_s="<<s.simulationSeconds<<"\ntunnel_step="<<i<<'\n';
+            if (crossed(route.stadiumPass))
+                metadata<<"stadium_sim_s="<<s.simulationSeconds<<"\nstadium_step="<<i<<'\n';
+        }
         const auto& p=s.pose;
         csv<<i<<','<<p.sector<<','<<p.metres<<','<<p.position.x<<','<<p.position.y<<','<<p.position.z
            <<','<<3.6f*p.speed<<','<<s.hour<<','<<s.traffic<<','
