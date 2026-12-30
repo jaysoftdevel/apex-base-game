@@ -1,16 +1,16 @@
 # Apex Relay vehicle inputs
 
-## Textured paint on Windows
+## Python dependencies and textured paint
 
-Embedded base color textures need Pillow with JPEG and PNG support. The importer first tries the build interpreter's installed codecs. If that fails on Windows, it checks the matching wheel in `python-wheels/` against its pinned SHA-256 digest and extracts it to `build/vehicle-python/`. This works offline with standard x64 CPython 3.10 through 3.15. It leaves installed packages, global Python settings and the original GLBs unchanged. Existing NumPy and SciPy requirements still apply.
+Linux and Windows builds use `build/.venv`. The build installs NumPy, SciPy and Pillow with pip before the GLB batch starts. `tools/prebuild_cars.py`, `tools/zip_vehicles.py --cook` and car updates use the same setup. Listing vehicles and creating ZIPs alone require only standard Python.
 
-If the report says **Vehicle paint dependency Pillow unavailable**, check the interpreter path and the two import errors in the report. Restore any missing or changed Pillow wheel from the update. For an incomplete cache, close all builds, delete only the cache subdirectory identified by the error and run `build.bat` again. A dependency error needs no changes to the car. A separate **Cannot decode embedded paint texture** error identifies the image index in the GLB.
+For **Vehicle paint dependency Pillow unavailable**, close the build and run `python3 tools/build_python.py --repair` on Linux or `py -3 tools/build_python.py --repair` on Windows. Check any pip index, proxy, certificate or DLL errors. The build checks both JPEG and PNG support. A separate **Cannot decode embedded paint texture** error identifies the image index in the GLB.
 
 ## Change the fleet
 
 1. Use the ZIP checkout under `car-assets/vehicle-zips/assets/vehicles/` or supply local GLBs or ZIPs in `car-assets/assets/vehicles/`. Use one self-contained car per GLB. The build searches subdirectories, accepts mixed-case extensions and spaces, and allows gaps in numbered filenames. Keep at least one playable car.
 2. Run `python3 -B tools/update_car.py --list` from the checkout root to see the inputs. On Windows use `py -3` in place of `python3`.
-3. With the offline Python package, the build creates build/.venv from bundled wheels. On earlier setups, use the Python interpreter with NumPy, SciPy and Pillow in place of build/.venv/bin/python throughout this guide. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
+3. Run the normal game build with `./build.sh` or `build.bat`. Rebuild after adding, replacing, renaming or deleting GLBs.
 
 In free play, open **Garage → Car model** or enter a workshop. Use Left and Right or the on-screen arrows to cycle through the playable fleet. The counter shows your position in performance order. Each model retains its own setup. Career uses its existing ownership rules. Traffic-only models stay in traffic.
 

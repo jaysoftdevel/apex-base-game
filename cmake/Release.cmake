@@ -63,7 +63,7 @@ function(relay_pack component assets)
     endif()
     set(output "${RELAY_PACK_ROOT}/${filename}")
     add_custom_command(OUTPUT "${output}"
-        COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" pack
+        COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B "${RELAY_PACK_TOOL}" pack
             "${component}" --out "${output}" ${cooker_command}
         DEPENDS ${inputs} "${inventory}" "${RELAY_PACK_TOOL}" "${RELAY_ASSET_CHECK}" ${cooker_dependency}
         VERBATIM)
@@ -94,7 +94,7 @@ function(relay_configure_release)
     set(release_root "${CMAKE_BINARY_DIR}/release/$<CONFIG>")
     set(release_archive "${release_root}/apex-relay-v${PROJECT_VERSION}-${runtime_platform}.zip")
     add_custom_target(relay-release
-        COMMAND "${JSD_GUARD_PYTHON}" -B "${RELAY_PACK_TOOL}" release
+        COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B "${RELAY_PACK_TOOL}" release
             --game "$<TARGET_FILE:apex-relay>" --sdl "$<TARGET_FILE:SDL2::SDL2>"
             --engine "${RACE_ENGINE}" --packs "${RELAY_PACK_ROOT}" --out "${release_archive}"
             --configuration "$<CONFIG>" --platform "${runtime_platform}" ${runtime_arguments}

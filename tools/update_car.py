@@ -159,6 +159,9 @@ def main():
     mode.add_argument("--check", action="store_true", help="run the complete conversion without installing")
     mode.add_argument("--build", action="store_true", help="also run the standard Release build after installation")
     args = parser.parse_args()
+    if not args.list:
+        from build_python import run_in_environment
+        run_in_environment()
     root = find_root(args.root)
     sys.path[:0] = [str(root / "tools"), str(root / "apex-car-models/tools")]
     from check_assets import calibrated_vehicle, vehicle_document
@@ -182,8 +185,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="apex-car-") as work:
         scratch = Path(work)
         source = args.source.expanduser().resolve(strict=True)
-        if not all(importlib.util.find_spec(mod) for mod in ("numpy", "PIL")):
-            raise ValueError(f'Install host dependencies with "{sys.executable}" -m pip install numpy Pillow')
+        if not all(importlib.util.find_spec(mod) for mod in ("numpy", "scipy", "PIL")):
+            raise ValueError('Run tools/build_python.py --repair with the base Python to repair build/.venv')
         stage_update(args, root, source, target, scratch)
     if args.check:
         return

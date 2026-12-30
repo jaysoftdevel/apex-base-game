@@ -24,7 +24,7 @@ void Scene::drawRearLensGlow(const RearLights& rear,float gain,float night) {
         const auto normal=rf::normalized(rf::transformVector(rear.pose,axis));
         const auto eye=rear.eye-rf::transformPoint(rear.pose,lens.centre);
         const float facing=smooth(.04f,.66f,rf::dot(normal,rf::normalized(eye)));
-        const float energy=gain*(base+rear.brake)*rear.visibility*output*facing;
+        const float energy=gain*(base+rear.brake*brakeGlowGain)*rear.visibility*output*facing;
         if (energy<.002f) return;
         // Weight a continuous strip by covered length. Changing tessellation
         // or detail level must not multiply the energy of the halo.
@@ -74,7 +74,10 @@ void Scene::addNpcRearGlow(const RearLights& rear,const ViewBounds& view,float p
         // distance fade as the physical lights, including the last few metres.
         const float farSize=metresPerPixel*rf::mix(1.10f,1.36f,night);
         const float size=rf::mix(lensSize,std::max(lensSize,farSize),geometryHandoff);
-        auto core=colored(color,rf::mix(2.85f,3.54f,night)+1.28f*rear.brake);
+        // Preserve the no-brake baseline as the lamp shrinks to a single pixel.
+        const float coreGain=(rf::mix(2.85f,3.54f,night)+1.28f*rear.brake)*
+            rf::mix(1.f,brakeGlowGain,rear.brake);
+        auto core=colored(color,coreGain);
         core.a=std::min(.78f*strength,1.f);
         sceneSprites_.push_back({surface+normal*.025f,{},core,size,0.f,0.f,.031f,0.f,gfx::ParticleStyle::Light,{}});
     };

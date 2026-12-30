@@ -51,7 +51,7 @@ struct Sample {
     float hour{};
     double advance{},hud{},submit{},wall{},guideTime{},navTime{},worldTime{},audioTime{};
     double simStart{},submitStart{},captureMs{};
-    double planningMs{},lightingMs{},visibilitySubmitMs{},finishingMs{};
+    double planningMs{},lightingMs{},visibilitySubmitMs{},finishingMs{},trafficServiceMs{};
     bool captured{};
     bool rerouted{};
     std::optional<double> cpu,simCpu;
@@ -682,6 +682,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         sample.lightingMs=city.lightingMs;
         sample.visibilitySubmitMs=city.visibilitySubmitMs;
         sample.finishingMs=city.finishingMs;
+        sample.trafficServiceMs=city.trafficServiceMs;
         phases.frameMs=ms(now-started);
         phases.simulationMs=ms(sceneStart-started);
         phases.sceneMs=ms(beforeHud-sceneStart);
@@ -755,7 +756,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
          "sim_start_ms,guide_ms,navigation_ms,route_changed,world_ticks_ms,audio_impacts_tires_ms,submit_start_ms,"
          "traffic_update_ms,vehicle_gates_ms,physics_solve_ms,contacts_finish_ms,cleanup_ms,"
          "simulation_thread_cpu_ms,programs_compiled,program_compile_ms,programs_loaded,program_load_ms,physics_ticks,simulation_delta_s,throttle,brake,steer,npc_contact_starts,handbrake,screenshot,screenshot_ms,"
-         "city_planning_ms,city_lighting_ms,city_visibility_submit_ms,city_finishing_ms,timeline_seek,render_stage,simulation_time_ms,inspection_change\n";
+         "city_planning_ms,city_lighting_ms,city_visibility_submit_ms,city_finishing_ms,timeline_seek,render_stage,simulation_time_ms,inspection_change,traffic_service_ms\n";
     // Include skipped draws in the clock. In a short run that stops before
     // the M40 marker no crossing is reported.
     for (std::size_t i=0;i<samples.size();++i) {
@@ -784,7 +785,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
            <<','<<s.control.handbrake<<','<<s.captured<<','<<s.captureMs;
         if (kind(i)!=Kind::Skip) csv<<','<<s.planningMs<<','<<s.lightingMs<<','<<s.visibilitySubmitMs<<','<<s.finishingMs;
         else csv<<",,,,";
-        csv<<','<<s.seek<<','<<s.stage<<','<<s.simulationSeconds*1000.<<','<<s.inspected<<'\n';
+        csv<<','<<s.seek<<','<<s.stage<<','<<s.simulationSeconds*1000.<<','<<s.inspected<<',';
+        if (kind(i)!=Kind::Skip) csv<<s.trafficServiceMs;
+        csv<<'\n';
     }
     csv.close();
     if (inspector.changes) {

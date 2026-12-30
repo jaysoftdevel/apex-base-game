@@ -358,9 +358,8 @@ def main():
         cooked = (args.cook/'glb-cars').resolve()
         if any(p == cooked or p in cooked.parents or cooked in p.parents for p in vehicle_roots(source)):
             parser.error('Choose a build directory outside the vehicle source tree.')
-        if (root/'python-wheels').is_dir() and (root/'tools/offline_python.py').is_file():
-            from offline_python import run_in_environment
-            run_in_environment()
+        from build_python import run_in_environment
+        run_in_environment()
     # A previous build may have restored the checked-in ZIPs. A repeat
     # --cook should consume those files without packing a second set of ZIPs.
     if not (args.cook is not None and installed and args.output is None

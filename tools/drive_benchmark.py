@@ -421,6 +421,9 @@ def summarize(folder, workbook=None):
         ("Transparency timer", "gpu_transparency_ms"),
         ("Particles within transparency", "gpu_particles_ms"),
         ("Post-processing timer", "gpu_post_ms")]
+    if "traffic_service_ms" in frames[0]:
+        setup = fields.index(("Scene setup", "game_scene_setup_ms"))
+        fields.insert(setup + 1, ("Traffic model loading within scene setup", "traffic_service_ms"))
     def distribution(label, field, records):
         xs = values(records, field)
         return [label, len(xs), fmt(statistics.fmean(xs) if xs else None),

@@ -63,7 +63,7 @@ public:
     // Admit commands up to a time budget. Do not wait for a decoder to
     // finish or for the mesh archive to free space on the frame thread.
     template<class Execute>
-    bool service(Clock::time_point deadline,Execute execute,bool waitForFirst=false) {
+    bool service(Clock::time_point deadline,Execute execute,bool waitForFirst=false,bool liveTraffic=false) {
         bool serviced=false;
         for (;;) {
             std::unique_lock lock(mutex_);
@@ -73,8 +73,20 @@ public:
                 if (!serviced && !waitForFirst) return false;
                 const auto until=waitForFirst ? deadline :
                     std::min(deadline,Clock::now()+std::chrono::microseconds(80));
-                if (!changed_.wait_until(lock,until,[&]{return finished_ || task_;})) return false;
+                if (liveTraffic) {
+                    // A sub-millisecond condition-variable timeout can be rounded
+                    // up to a scheduler tick. Give the worker a few chances to
+                    // publish another small command without sleeping in a draw.
+                    while (!finished_ && !task_) {
+                        lock.unlock();
+                        do {
+                            std::this_thread::yield();
+                            if (Clock::now()>=until) return false;
+                        } while (!lock.try_lock());
+                    }
+                } else if (!changed_.wait_until(lock,until,[&]{return finished_ || task_;})) return false;
                 if (finished_) return true;
+                if (Clock::now()>=deadline) return false;
             }
             const auto work=*task_;
             const bool skip=stopping_ && work.kind!=Kind::Release;

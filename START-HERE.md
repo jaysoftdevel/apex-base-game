@@ -1,41 +1,47 @@
-# Apex Base Game 0.0.5
+# Apex Base Game 0.1.82
 
 The full baseline initializer creates this collector and checks out all five components. The GitHub layout is available with `git clone --recurse-submodules https://github.com/jaysoftdevel/apex-base-game.git` after the repos are published. See `SUBMODULES.md` for links and Git workflows.
 
 | Folder | Owns | Build dependencies |
 |---|---|---|
-| `game-engine/` | JSD 0.5.172, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
+| `game-engine/` | JSD 0.5.174, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
 | `apex-world/` | Glassport playfield, highways, tracks, terrain, navigation and scenery generation | `game-engine` |
 | `apex-car-models/` | Vehicle simulation, tires, drivetrain, damage, model loading and GLB catalog integration | `game-engine`, `apex-world` |
 | `game-assets/` | Level art, textures, fonts, sound effects and music | The engine’s material cooker |
-| `car-assets/` | All vehicle GLBs in `assets/vehicles/`, plus engine sounds in `assets/audio/` | Python with NumPy and SciPy for new cars |
+| `car-assets/` | All vehicle GLBs in `assets/vehicles/`, plus engine sounds in `assets/audio/` | NumPy, SciPy and Pillow via pip in `build/.venv` |
 | Workspace root | Game rules, traffic, UI, save/load, benchmarks and release assembly | All five components |
 
 Run the following commands from `apex-base-game`.
 
 ## Build and package the full game
 
+### Build environment
+
+Use standard x64 CPython 3.10–3.15 with `venv` and `ensurepip`. Ubuntu may require the matching `python3-venv` package. On Windows include pip when installing Python. With those available, run the usual build command. Direct CMake configurations use the same setup.
+
+The first build runs pip inside `build/.venv`. It downloads the versions listed in [requirements-build.txt](requirements-build.txt) and checks their SHA-256 hashes, dependency compatibility, native imports and JPEG/PNG codecs. Normal pip index, proxy, CA and cache settings apply. For a private mirror set `PIP_INDEX_URL` before building. Keep all three pinned packages available for your Python version and platform.
+
+A healthy environment is reused. Changing the requirements or Python version, moving the checkout or cleaning the build tree can trigger a fresh installation. Close other builds and leave the environment before changing interpreters. Run `python3 tools/build_python.py --check` to validate it or `python3 tools/build_python.py --repair` to rebuild it. On Windows use `py -3` in place of `python3`. An existing unmanaged environment is preserved. If setup reports one at `build/.venv`, move it aside before building.
+
 ### Linux
 
-Python 3.10+, CMake 3.21+, a C++20 toolchain and desktop graphics development headers are required. The bundled engine’s `game-engine/install_deps.sh` installs the desktop build dependencies on supported distributions.
+Standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, a C++20 toolchain and desktop graphics development headers are required. The bundled engine’s `game-engine/install_deps.sh` installs the desktop build dependencies on supported distributions.
 
 ```bash
 ./build-release.sh --jobs 8
 ```
 
-The package is written to `build/release/release/Release/apex-relay-v0.0.5-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
+The package is written to `build/release/release/Release/apex-relay-v0.1.82-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
 
 ### Windows
 
-Textured vehicle paint uses Pillow. If the build interpreter lacks a working JPEG or PNG decoder, the importer can load the bundled offline Pillow wheel for standard x64 CPython 3.10 through 3.15. Keep the files in `python-wheels/` available. See [vehicle inputs](VEHICLES.md) for troubleshooting.
-
-Use Python 3.10+, CMake 3.21+, Visual Studio 2022 or 2026 with the x64 C++ workloads, Windows SDK and DXC. `game-engine/install_deps.bat` handles prerequisite setup on supported machines. Pass `--dxc PATH` or `--agility-sdk PATH` if those tools are installed in custom locations.
+Use standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, Visual Studio 2022 or 2026 with the x64 C++ workloads, Windows SDK and DXC. `game-engine/install_deps.bat` handles prerequisite setup on supported machines. Pass `--dxc PATH` or `--agility-sdk PATH` if those tools are installed in custom locations.
 
 ```bat
 build-release.bat --jobs 8
 ```
 
-The package is written to `build\win\release\Release\apex-relay-v0.0.5-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
+The package is written to `build\win\release\Release\apex-relay-v0.1.82-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
 
 Both scripts compile the shared CMake dependency graph, cook the three runtime packs and assemble one archive with the executable, launcher, runtime assets and notices. A new archive replaces the output only after staging and compression succeed. `RACE_BUILD_DIR` can select an out-of-source build tree. Run `build.sh` or `build.bat` for a development build with loose assets.
 
@@ -47,12 +53,12 @@ Each standalone component build uses its own build directory. The four Apex modu
 
 ## Bring over changes from Apex Relay 0.100.31
 
-The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.172. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
+The runtime comes from Apex Relay 0.100.31. Modular package versions start at 0.0.1, and the engine API stays on JSD 0.5.174. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
 
 - Project-level files, race rules, UI and orchestration are at the root. Merge your local changes into the supplied files.
 - Use `SOURCE-MAP.tsv` to locate every previous C++ file. Road marking calculations formerly inside `src/traffic.cpp` moved to `apex-world/src/city/road_markings.cpp`.
 - Move changes under old `assets/glassport/` and other non-vehicle `assets/` paths into the equivalent locations under `game-assets/assets/`.
 - Put all vehicle GLBs in `car-assets/assets/vehicles/`. Keep the audio under `car-assets/assets/audio/`.
-- To build against an existing JSD 0.5.172 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
+- To build against an existing JSD 0.5.174 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
 
-The build imports GLB vehicles before compiling the game. Install NumPy and SciPy in the build Python environment. See the [vehicle input guide](VEHICLES.md). Local Blender projects remain editable and outside the build inputs.
+The build imports GLB vehicles before compiling the game. The importer uses the same pip-managed interpreter on both platforms. See the [vehicle input guide](VEHICLES.md). Local Blender projects remain editable and outside the build inputs.

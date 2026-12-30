@@ -58,7 +58,7 @@ public:
         unsigned routeMaterialsPrepared{}, routeBuildingMeshesRetained{}, cornerStructuresRetained{};
         float horizonMetres{}, predictionMetres{}, cpuLeadMetres{}, uploadLeadMetres{};
         // Nested within scene setup, recorded only when profiling is enabled.
-        double planningMs{}, lightingMs{}, visibilitySubmitMs{}, finishingMs{};
+        double planningMs{}, lightingMs{}, visibilitySubmitMs{}, finishingMs{}, trafficServiceMs{};
     };
     const CityStreamingStats& cityStreamingStats() const { return cityStreamingStats_; }
     struct Residency {

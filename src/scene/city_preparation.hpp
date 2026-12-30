@@ -38,6 +38,7 @@ struct CityPreparation {
     std::vector<Tile> tiles;
     std::vector<Subtree> work;
     std::vector<Selection> results;
+    std::vector<unsigned char> published;
 
     template<class Process,class Emit>
     unsigned dispatch(rf::Jobs& pool,const Process& process,const Emit& emit) {
@@ -47,24 +48,38 @@ struct CityPreparation {
             results[i].reset();
             process(work[i],results[i]);
         };
+        std::size_t emitted=0;
         unsigned lanes=1;
         if (work.size()<=4) {
             for (std::size_t i=0;i<work.size();++i) run(i);
         } else {
-            // A skyline branch may need hundreds of tests while a hidden
-            // street needs only one. Let each lane pull the next branch.
-            std::atomic_size_t next{};
-            lanes=pool.parallelFor(work.size(),4,[&](std::size_t,std::size_t) {
+            // parallelFor runs lane zero on the calling thread. Give it
+            // the first branch so it can start submitting while the rest
+            // are culled. Only this lane touches the renderer or emitted.
+            published.assign(work.size(),0);
+            std::atomic_size_t next{1};
+            lanes=pool.parallelFor(work.size(),4,[&](std::size_t first,std::size_t) {
+                if (!first) {
+                    run(0);
+                    emit(results[emitted++]);
+                }
                 for (;;) {
+                    // Drain a ready prefix in depth-first order. If a
+                    // branch is late, help cull instead of spin-waiting.
+                    if (!first) {
+                        while (emitted<work.size() &&
+                            std::atomic_ref(published[emitted]).load(std::memory_order_acquire))
+                            emit(results[emitted++]);
+                    }
                     const auto i=next.fetch_add(1,std::memory_order_relaxed);
                     if (i>=work.size()) break;
                     run(i);
+                    std::atomic_ref(published[i]).store(1,std::memory_order_release);
                 }
             });
         }
-        // Replay in depth-first order so residency priorities, ties, stable
-        // transparent sorting and all context-bound calls are repeatable.
-        for (std::size_t i=0;i<work.size();++i) emit(results[i]);
+        // All remaining branches are complete after the join.
+        for (;emitted<work.size();++emitted) emit(results[emitted]);
         return lanes;
     }
 };

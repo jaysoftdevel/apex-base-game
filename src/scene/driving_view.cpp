@@ -12,6 +12,7 @@
 #include "vehicle_rear_optics.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 namespace relay {
 
@@ -43,7 +44,12 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
                         std::optional<CareerCharacter> character,bool preloadView) {
     const auto& player=race.racers.front().vehicle;
     auto& playerArt=vehicleArt(player.model);
+    const auto& graphics=renderer_.settings().effective;
+    using Timer=std::chrono::steady_clock;
+    const auto trafficStart=graphics.gpuProfiling?Timer::now():Timer::time_point{};
     streamTraffic();
+    const double trafficServiceMs=graphics.gpuProfiling?
+        std::chrono::duration<double,std::milli>(Timer::now()-trafficStart).count():0.;
     const bool exploring=race.openWorld()!=nullptr;
     const auto body=player.pose(alpha);
     const V3 car=rf::transformPoint(body,{});
@@ -98,7 +104,6 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     // Account for steady camera travel in the spark shutter, excluding
     // camera cuts, orbit moves and the independent cinematic camera.
     const V3 sparkTracking=travelView && !cut_ && dt>0.f && inspect<.035f?planarVelocity:V3{};
-    const auto& graphics=renderer_.settings().effective;
     const auto layer=renderer_.inspectionStage();
     const bool lightsEnabled=layer>=gfx::InspectionStage::Lighting;
     const bool fxEnabled=layer>=gfx::InspectionStage::Effects;
@@ -295,6 +300,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     else steamBudget_.reset();
     const float pixelsAtOneMetre=float(renderHeight?renderHeight:720u)/(2.f*viewBounds.vertical);
     const auto lighting=beginCityFrame(camera,viewBounds,weather,car,planarSpeed,inspect,dt,speedEffects,&race,alpha,preloadView);
+    // beginCityFrame clears statistics from the previous frame.
+    cityStreamingStats_.trafficServiceMs=trafficServiceMs;
     if (ventCapacity>0.f && lighting.night>.7f)
         appendManholeSteam(sceneSprites_,viewBounds,world,weather.wind,weather.seconds,
             ventCapacity*smooth(.7f,1.f,lighting.night),options_.particles);

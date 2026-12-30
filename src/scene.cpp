@@ -137,7 +137,7 @@ bool Scene::serviceVehicle(CarClass requested,VehicleUse use) {
             task();
         } else task();
         return true;
-    },wait);
+    },wait,use==VehicleUse::Traffic);
     if (!ready) return false;
     auto completed=std::move(vehicleJob_);
     const auto index=unsigned(buildingModel_);

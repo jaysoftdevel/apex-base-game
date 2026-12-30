@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 import check_assets
 import prebuild_cars as cars
 import vehicle_pillow as vp
-from types import SimpleNamespace
 import package_runtime as packages
 
 
@@ -45,67 +44,25 @@ def box_model(path, vehicle_id, parts):
 
 
 class VehiclePaintDecoder(unittest.TestCase):
-    def test_existing_codec_has_priority(self):
-        image = object()
-        with patch.object(vp, '_image', return_value=image), patch.object(vp, '_bundled_image') as load:
-            self.assertIs(vp.image_module.__wrapped__(), image)
-            load.assert_not_called()
+    def test_build_codecs(self):
+        image = vp.image_module()
+        self.assertIs(image, vp.image_module())
+        self.assertTrue(hasattr(image.core, 'zip_decoder'))
+        self.assertTrue(hasattr(image.core, 'jpeg_decoder'))
 
-    def test_windows_missing_pil_and_broken_dll(self):
+    def test_missing_pil_or_broken_dll(self):
         for error in (ModuleNotFoundError('No module named PIL'), ImportError('DLL load failed')):
-            image = object()
-            with patch.object(sys, 'platform', 'win32'), patch.object(vp, '_image', side_effect=error), \
-                    patch.object(vp, '_bundled_image', return_value=image) as load:
-                self.assertIs(vp.image_module.__wrapped__(), image)
-                load.assert_called_once_with()
-
-    def test_dependency_diagnostics(self):
-        with patch.object(sys, 'platform', 'win32'), \
-                patch.object(vp, '_image', side_effect=ImportError('DLL load failed')), \
-                patch.object(vp, '_bundled_image', side_effect=OSError('missing wheel in python-wheels')):
-            with self.assertRaises(RuntimeError) as err:
-                vp.image_module.__wrapped__()
+            with patch.object(vp, '_image', side_effect=error):
+                with self.assertRaises(RuntimeError) as err:
+                    vp.image_module.__wrapped__()
             message = str(err.exception)
-            for detail in (sys.executable, 'DLL load failed', 'missing wheel'):
-                self.assertIn(detail, message)
-            for why in (message, 'The vehicle paint processor requires Pillow from the offline build environment'):
-                advice = cars.fix_for('convert', why)
-                self.assertIn('Pillow', advice)
-                self.assertIn('build.bat', advice)
-                self.assertNotIn('Export a self-contained', advice)
-                self.assertNotIn('tyre', advice)
-
-    def test_windows_abi_selection(self):
-        fake = SimpleNamespace(implementation=SimpleNamespace(name='cpython'))
-        with patch.object(vp, 'sys', fake), patch.object(vp.sysconfig, 'get_platform', return_value='win-amd64'), \
-                patch.object(vp.sysconfig, 'get_config_var', return_value=0) as cfg:
-            for minor in range(10, 16):
-                fake.version_info = SimpleNamespace(major=3, minor=minor)
-                path, sha = vp._wheel()
-                self.assertTrue(path.name.endswith(f'-cp3{minor}-cp3{minor}-win_amd64.whl'))
-                self.assertEqual(len(sha), 64)
-            cfg.side_effect = lambda name: int(name == 'Py_GIL_DISABLED')
-            with self.assertRaises(RuntimeError):
-                vp._wheel()
-            cfg.side_effect = None
-            with patch.object(vp.sysconfig, 'get_platform', return_value='win-arm64'):
-                with self.assertRaises(RuntimeError):
-                    vp._wheel()
-
-    def test_pinned_cache_and_integrity(self):
-        with tempfile.TemporaryDirectory() as temp, patch.object(vp, 'CACHE', Path(temp)/'build with spaces'):
-            wheel = Path(temp)/'test.whl'
-            with zipfile.ZipFile(wheel, 'w') as archive:
-                archive.writestr('PIL/module.py', b'abc')
-            sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
-            with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
-                vp._stage(wheel, '0'*64)
-            self.assertFalse(vp.CACHE.exists())
-            folder = vp._stage(wheel, sha)
-            self.assertEqual(folder, vp._stage(wheel, sha))
-            (folder/'PIL/module.py').write_bytes(b'bad')
-            with self.assertRaisesRegex(RuntimeError, 'Incomplete Pillow cache'):
-                vp._stage(wheel, sha)
+            self.assertIn(sys.executable, message)
+            self.assertIn(str(error), message)
+            advice = cars.fix_for('convert', message)
+            self.assertIn('Pillow', advice)
+            self.assertIn('tools/build_python.py --repair', advice)
+            self.assertNotIn('Export a self-contained', advice)
+            self.assertNotIn('tyre', advice)
 
 
 class Cars(unittest.TestCase):

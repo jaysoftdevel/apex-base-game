@@ -12,6 +12,8 @@ from check_assets import check_source
 
 
 def build(options):
+    from build_python import BASE, run_in_environment
+    run_in_environment()
     root = Path(__file__).resolve().parents[1]
     engine = options.engine.resolve()
     engine_tools = engine / 'tools'
@@ -46,6 +48,7 @@ def build(options):
         raise ValueError('CMake 3.21 or newer is required.')
     config = options.configuration
     configure = [cmake, '-S', str(root), '-B', str(directory), f'-DRACE_ENGINE={engine}',
+                 f'-DAPEX_BOOTSTRAP_PYTHON:FILEPATH={BASE}', f'-DJSD_GUARD_PYTHON:FILEPATH={sys.executable}',
                  f'-DJSD_HEADLESS_ONLY={options.headless}', f'-DCMAKE_BUILD_TYPE={config}',
                  f'-DRACE_COMPONENT={component}', f'-DRACE_COPY_LOOSE_ASSETS={"OFF" if options.target=="relay-release" else "ON"}']
     if options.build_tests:

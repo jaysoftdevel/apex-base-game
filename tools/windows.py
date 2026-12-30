@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from build_versions import read_version
+from build_python import BASE, run_in_environment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -304,6 +305,7 @@ def build(root, options, release):
         temp.write_text(json.dumps({"project": "ApexRelay", "source": str(root)}) + "\n", encoding="utf-8")
         os.replace(temp, marker)
         configure = [cmake, "-S", str(root), "-B", str(directory), "-G", generator, "-A", "x64",
+                     "-DAPEX_BOOTSTRAP_PYTHON:FILEPATH=" + str(BASE),
                      "-DRACE_ENGINE:PATH=" + str(engine), "-DJSD_GUARD_PYTHON:FILEPATH=" + sys.executable,
                      "-DJSD_HEADLESS_ONLY=OFF", "-DBUILD_TESTING=ON", f"-DRACE_COMPONENT={component}",
                      "-DRACE_COPY_LOOSE_ASSETS=" + ("OFF" if target=="relay-release" else "ON"), *graphics_options]
@@ -474,6 +476,8 @@ def main(arguments):
     if task == "test":
         parser.add_argument("--matrix", action="store_true", help="test Release and Debug, including the version and renderer")
     options = parser.parse_args(arguments)
+    if task in ("build", "test"):
+        run_in_environment()
     if task == "clean":
         clean(ROOT)
     elif task == "test":

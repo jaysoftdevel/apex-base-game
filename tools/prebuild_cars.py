@@ -122,7 +122,7 @@ def convert(path, tmp, relative, *, role='player'):
             try:
                 from glb_vehicle import cook
             except ImportError as exc:
-                raise RuntimeError(f'Install GLB build dependencies with "{sys.executable}" -m pip install numpy scipy') from exc
+                raise RuntimeError('Repair NumPy and SciPy using tools/build_python.py --repair') from exc
             print(f'Converting {relative}', flush=True)
             if role == 'pt':
                 row = cook(path, tmp, npc=True, public_transport=True)
@@ -140,15 +140,11 @@ def convert(path, tmp, relative, *, role='player'):
 def fix_for(stage, message):
     """Suggest checks without changing the model or guessing wheel positions."""
     text = message.lower()
-    # Check before wheel, image and texture diagnostics. PIL errors often
-    # mention .whl paths or PIL.Image and are independent of GLB validity.
+    # Dependency repair comes before image and wheel geometry diagnostics.
     if 'vehicle paint dependency pillow' in text or 'processor requires pillow' in text:
-        if sys.platform == 'win32':
-            return ('Use standard x64 CPython 3.10 through 3.15. Restore the matching Pillow wheel in '
-                    'python-wheels from the Windows update and rerun build.bat. '
-                    'Check the interpreter and DLL error above. No model re-export is required.')
-        return ('Use the build Python with Pillow and its JPEG and PNG codecs, or restore the offline '
-                'build environment. No model re-export is required.')
+        return ('Repair Pillow and its JPEG and PNG codecs with the base Python using '
+                'tools/build_python.py --repair. Then rerun build.bat or ./build.sh. '
+                'No model re-export is required.')
     if stage in ('archive', 'extract') or 'split zip' in text or 'cluster set' in text:
         if 'unsafe' in text or 'portable' in text:
             return 'Repack regular files with relative paths, no links and no encryption. Use Stored or Deflate.'
@@ -182,7 +178,7 @@ def fix_for(stage, message):
     if 'slot' in text:
         return 'Check car-assets/glb-slots.json and the 190 reserved slot limit. Keep existing save IDs in place.'
     if 'numpy' in text or 'scipy' in text:
-        return 'Install NumPy and SciPy in the Python interpreter used by CMake.'
+        return 'Restore NumPy and SciPy by running tools/build_python.py --repair with the base Python.'
     if 'no glb models' in text or 'missing car model folder' in text or 'playable car' in text:
         return ('Provide a complete ZIP or split set under car-assets/vehicle-zips/assets/vehicles/player/ '
                 'or a GLB or ZIP under car-assets/assets/vehicles/player/.')
@@ -402,6 +398,8 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT/'build/glb-cars')
     parser.add_argument('--registry', type=Path, default=ASSETS/'glb-slots.json')
     args = parser.parse_args()
+    from build_python import run_in_environment
+    run_in_environment()
     try:
         build(args.input.resolve(), args.output.resolve(), args.registry.resolve())
     except (OSError, ValueError, RuntimeError) as exc:

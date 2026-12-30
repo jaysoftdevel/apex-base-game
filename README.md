@@ -1,8 +1,18 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.172 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.174 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Frame pacing in 0.1.82
+
+The city renderer starts submitting completed groups in order while workers continue visibility checks. Traffic loading reuses texture buffers and keeps unused mip cleanup on the loader thread. The live benchmark records the time spent servicing traffic model uploads in the `traffic_service_ms` column of `drive.csv`.
+
+On Direct3D 12, opaque depth and velocity passes use smaller vertex outputs. Tighter light bounds reduce the number of candidate lights tested per pixel. Rebuild the engine and shaders together after updating. Graphics settings and view distances are unchanged.
+
+## Python build dependencies in 0.1.80
+
+Run `./build.sh` on Linux or `build.bat` on Windows. The build creates `build/.venv` and uses its pip to install NumPy, SciPy and Pillow. Use standard x64 CPython 3.10–3.15 with venv and ensurepip. A clean build needs access to PyPI or a configured pip mirror. No manual activation is needed. See [build instructions](START-HERE.md) for reuse and repair.
 
 ## World entry in 0.1.79
 
@@ -12,9 +22,9 @@ The player, race grid, nearby vehicles and a representative of each active traff
 
 Benchmark reports separate the wait for the district, scenery setup and remaining vehicle preparation. Compare startup plus warmup at the same preset, route, car and resolution. A first run builds caches. Compare it separately from later runs. DX12 can transfer ready texture mip chains on the copy queue when the graphics queue has more work than fits in one upload slice. Copy totals are part of the mip total. The local memory sample is not a peak.
 
-## Vehicle lights in 0.1.77
+## Vehicle lights in 0.1.81
 
-The GLB importer keeps the LED guides, projectors, stop prisms, seals and optical liners aligned across all three mesh levels. Loading scenes use the running lights with the brakes released. In the garage and on the road each headlamp projects one low beam with a 90° horizontal spread, a low upper cutoff and soft edges. Separate guide segments stay visible without projecting extra spots. The original KHR sources remain available to the importer and inspection tools.
+The GLB importer keeps the LED guides, projectors, stop prisms, seals and optical liners aligned across all three mesh levels. Loading scenes use the running lights with the brakes released. In the garage and on the road each headlamp projects one low beam with a 76.5° horizontal spread, a shallow upper cutoff and a soft shoulder. Light tapers with distance on surfaces and in fog. The brake glow gain rises by 50% at full braking, including the high stop lamp. The running lights keep their previous brightness. Separate guide segments stay visible without projecting extra spots. The original KHR sources remain available to the importer and inspection tools.
 
 NPC rear lights and their road illumination use the same distance and fog fade. Where individual LEDs become too small to resolve, the renderer merges their contribution by lamp bank while keeping the high stop separate. A wet reflection depends on the road surface, the camera, the lens height and the road slope. It can be much dimmer than the visible lamp, especially in the distance.
 

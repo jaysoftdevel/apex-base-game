@@ -210,16 +210,47 @@ void checkLightRig() {
         require(source.intensity==14000.f && source.spotPattern==SpotPattern::LowBeam);
         const auto passing=fan.rendered(i,identity,night,true,1.f,.5f);
         require(passing.intensity==7000.f && passing.spotPattern==SpotPattern::TrafficLowBeam);
-        require(std::abs(source.outerCone-pi*.25f)<1.e-6f);
+        require(std::abs(360.f*source.outerCone/pi-76.5f)<.0001f);
+        require(passing.outerCone==source.outerCone);
+        const auto fitted=lowBeamLightCandela(source.position,source.direction,14000.f,96.f);
+        require(fitted.outerCone==source.outerCone && fitted.spotPattern==SpotPattern::LowBeam);
+        const auto fittedNpc=lowBeamLightCandela(source.position,source.direction,660.f,118.f,
+                                                 {1.f,1.f,1.f,1.f},SpotPattern::TrafficLowBeam);
+        require(fittedNpc.outerCone==source.outerCone);
         for (float sign:{-1.f,1.f}) {
             const auto response=[&](float angle) {
                 return lowBeamWeight(normalized({sign*std::tan(angle*pi/180.f),-.03f,1.f}),
                                      source.direction,std::cos(source.outerCone));
             };
-            require(response(0)>.8f && response(0)>response(30) && response(30)>response(40));
-            require(response(40)>response(44) && response(44)>0.f && response(45)<1.e-6f && response(46)==0.f);
+            require(response(0)>.8f && response(12)>.72f*response(0));
+            require(response(12)>response(30) && response(30)>response(35));
+            require(response(35)>response(37) && response(37)>0.f && response(37)<.01f);
+            require(response(38.25f)<1.e-6f && response(39)==0.f);
         }
         require(lowBeamWeight({0,0,1},source.direction,std::cos(source.outerCone))==0.f);
+    }
+
+    // Check distance in metres, including projectors without a KHR range.
+    // These weights multiply the inverse-square and native range response.
+    require(lowBeamRangeWeight(0.f,96.f)==1.f && lowBeamRangeWeight(0.f,0.f)==1.f);
+    require(lowBeamRangeWeight(55.f*55.f,0.f)==.5f);
+    for (float range:{0.f,48.f,96.f,118.f,195.f}) {
+        float previous=1.f;
+        for (int step=1;step<=880;++step) {
+            const float distance=.25f*float(step);
+            const float weight=lowBeamRangeWeight(distance*distance,range);
+            require(std::isfinite(weight) && weight>=0.f && weight<=previous && previous-weight<.02f);
+            require((weight>0.f)==(range==0.f || distance<range));
+            previous=weight;
+        }
+    }
+    const auto focused=fan.rendered(1,identity,night,false);
+    const auto ray=normalized(V3{0.f,-.03f,1.f});
+    const float angular=lowBeamWeight(ray,focused.direction,std::cos(focused.outerCone));
+    for (float metres:{8.f,25.f,55.f,75.f,92.f}) {
+        const float q=metres*metres/(focused.radius*focused.radius);
+        const float estimate=punctualWeight(focused,focused.position+ray*metres)*metres*metres;
+        require(std::abs(estimate-angular*(1.f-q*q)*lowBeamRangeWeight(metres*metres,focused.radius))<.00002f);
     }
 
     // Two bands in the same primitive must leave a hollow middle.

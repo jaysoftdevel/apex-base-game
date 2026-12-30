@@ -1559,6 +1559,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     // and colour. Root anchors and static building materials stay still.
     const float gust=outdoor?std::clamp(.37f+.104f*rf::length(outdoor->weather.wind),.37f,1.52f)*
         (1.f+.17f*std::sin(time*1.41f)+.09f*std::sin(time*3.13f)):1.f;
+    const gfx::Material shadowDefaults{};
     const auto submitBatch=[&](const CityPreparation::Candidate& candidate,const Mat4* relocation,
                                const RoadsideSign* displaced) {
         const auto [i,distance,surfaceDistance,range,inView,reflected,inProbe,
@@ -1607,10 +1608,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             opacity=tile->detailBlend*trimHandoff(batch.detailReveal,metres,range,
                 outdoor->deltaSeconds,outdoor->preloadView);
         }
-        const auto submit=[&](const gfx::Material& material) {
-            auto transform=batch.model;
-            if (relocation) transform=*relocation*transform.value_or(Mat4::identity());
-            gfx::Draw draw{mesh,{},material,drawId+i,transform,!fineGroundCover && (inView || reflected)};
+        // Initialise the final draw once. Adapt its material in place so
+        // a full PBR record does not travel through a temporary per batch.
+        const auto& baseMaterial=textured && !inView && !reflected?shadowDefaults:batch.material;
+        gfx::Draw draw{mesh,{},baseMaterial,drawId+i,batch.model,!fineGroundCover && (inView || reflected)};
+        if (relocation) draw.modelMatrix=*relocation*draw.modelMatrix.value_or(Mat4::identity());
+        auto& material=draw.material;
+        const auto submit=[&] {
             if (probes.refined || fineGroundCover) draw.captureInProbes=inProbe;
             if (draw.material.windWeightFromAlpha && draw.material.windStrength>0.f)
                 draw.material.windStrength*=gust;
@@ -1621,7 +1625,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 // while separating coplanar walls. No second depth/shadow pass.
                 const float bias=std::min(.012f,.62f/std::max(1.f,distance));
                 const float k=1.f-bias;
-                draw.modelMatrix=rf::compose(eye*bias,{},V3{k,k,k})*transform.value_or(Mat4::identity());
+                draw.modelMatrix=rf::compose(eye*bias,{},V3{k,k,k})*draw.modelMatrix.value_or(Mat4::identity());
                 draw.staticTransform=false;
                 draw.captureInProbes=draw.captureInReflections=false;
                 draw.material.alphaMode=gfx::AlphaMode::Blend;
@@ -1640,7 +1644,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             renderer_.submit(draw);
         };
         if (!textured) {
-            submit(batch.material);
+            submit();
             return;
         }
         const int textureEdge=batch.ledDisplay?(distance<53.f?(richMaterials?fullEdge:1024):512):
@@ -1676,7 +1680,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
 
             // Shadow draws only need the silhouette and displacement. The canonical material also
             // lets equal meshes share a shadow draw even when their full PBR finishes differ.
-            gfx::Material depth;
+            auto& depth=draw.material;
             depth.castLocalShadow=source.castLocalShadow;
             depth.doubleSided=source.doubleSided;
             depth.windStrength=source.windStrength;
@@ -1695,16 +1699,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 depth.textureScale=source.textureScale;
                 requestTexture(depth.albedoTexture,std::min(textureEdge,256),textureDistance);
             }
-            submit(depth);
+            submit();
             return;
         }
         if (skyline) {
-            auto material=batch.material;
             // Reduce subpixel window contrast continuously as projection
             // shrinks. Keep the same lit windows and the same night phase.
             const float contrast=rf::mix(.79f,.57f,smooth(200.f,1750.f,distance/std::max(.65f,screenScale)));
             resolveWindowLight(material,skylineWindowLight,windowLight()*windowContrast(contrast),true);
-            submit(material);
+            submit();
             return;
         }
         const float finishDistance=buildingSurface?surfaceDistance:distance;
@@ -1746,7 +1749,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const int emissionEdge=outdoor && batch.windowEmission?emissionMip(surfaceDistance,colorEdge):colorEdge;
         if (litScene && !batch.facadeAtlas && (!outdoor || !batch.windowEmission || skylineWindowLight>0.f))
             requestTexture(source.emissiveTexture,emissionEdge,textureDistance+3.f);
-        auto material=batch.material;
         if (displaced) {
             material.emissive={0,0,0,1};
             material.emissiveTexture={};
@@ -1854,15 +1856,17 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (outdoor && material.waterMotion!=gfx::WaterMotion::Still) {
             material.waveStrength=material.waterMotion==gfx::WaterMotion::Swell?swell:wet.rippleStrength(distance);
         }
-        submit(material);
+        submit();
     };
-    const auto emit=[&](const CityPreparation::Selection& selected,const Mat4* relocation=nullptr,
-                        const RoadsideSign* displaced=nullptr) {
+    const auto commitProps=[&](const CityPreparation::Selection& selected) {
         for (const auto& change:selected.props) {
             auto& prop=world.roadsideSigns[change.index];
             prop.proxySelected=change.proxy;
             prop.lodFrame=textureFrame;
         }
+    };
+    const auto emit=[&](const CityPreparation::Selection& selected,const Mat4* relocation=nullptr,
+                        const RoadsideSign* displaced=nullptr) {
         for (const auto& candidate:selected.candidates) submitBatch(candidate,relocation,displaced);
     };
     if (profiling) cityStreamingStats_.lightingMs=stageTime();
@@ -1909,6 +1913,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const auto workers=prep.dispatch(pool,[&](const CityPreparation::Subtree& task,auto& output) {
             visit(visit,task.index,task.masks,task.shadow,task.reflection,&output);
         },emit);
+        // Different branches can read the same prop's previous LOD. Do
+        // not update it until all workers finish reading the snapshot.
+        for (const auto& selected:std::span(prep.results).first(prep.work.size())) commitProps(selected);
         if (outdoor) cityStreamingStats_.visibilityWorkers=workers;
     }
     if (profiling) cityStreamingStats_.visibilitySubmitMs=stageTime();
@@ -1925,6 +1932,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             for (auto batch=art.firstBatch;batch!=~0u;batch=world.batches[batch].nextRoadsideBatch)
                 selectBatch(displaced,batch,{allPlanes,allPlanes},sunShadows || shadowCount>0,mirror || active.front(),
                     &movement,&prop);
+            commitProps(displaced);
             emit(displaced,&movement,&prop);
         }
     }

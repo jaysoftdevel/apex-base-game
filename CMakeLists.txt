@@ -31,13 +31,7 @@ set(JSD_BUILD_TESTS OFF CACHE BOOL "Build JSD tests")
 if(WIN32 AND JSD_NATIVE_D3D11)
     message(FATAL_ERROR "Apex Relay requires Direct3D 12. Reconfigure with JSD_NATIVE_D3D11=OFF.")
 endif()
-# Distribution builds vendor Python wheels. Source-only checkouts
-# use the existing interpreter selected by the engine or FindPython.
-set(APEX_PYTHON_ISOLATION)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/OfflinePython.cmake")
-    include(cmake/OfflinePython.cmake)
-    set(APEX_PYTHON_ISOLATION -E -s)
-endif()
+include(cmake/BuildPython.cmake)
 add_subdirectory("${RACE_ENGINE}" jsd EXCLUDE_FROM_ALL)
 include(cmake/Release.cmake)
 set(RACE_COMPONENT game CACHE STRING "Configure the game or an individual source component")
@@ -371,6 +365,8 @@ if(BUILD_TESTING)
     target_link_libraries(relay-glb-tests PRIVATE relay-simulation)
     add_dependencies(relay-tests relay-glb-tests)
     add_test(NAME relay-glb-cars COMMAND relay-glb-tests "${APEX_GLB_BUILD}")
+    add_test(NAME relay-build-python COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_python.py")
     add_test(NAME relay-glb-prebuild COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_glb_prebuild.py")
     add_test(NAME relay-loose-vehicles COMMAND "${JSD_GUARD_PYTHON}" ${APEX_PYTHON_ISOLATION} -B
