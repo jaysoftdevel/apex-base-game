@@ -1,14 +1,18 @@
 # Apex Relay
 
-Drive the 17 Spar through Glassport, from the waterfront streets of Exchange to the motorway around the stadium. These three captures follow the benchmark route in heavy rain on the Max preset. Select a screenshot to open it at full resolution.
-
 ## Glassport at night
 
-[![A black 17 Spar passing the illuminated Glassport Stadium on the M40 Outer in heavy rain](showcase/glassport-stadium.webp)](showcase/glassport-stadium.webp)
+Follow the black 17 Spar from the M2 through West Quayside to Glassport Stadium as the last daylight fades in heavy rain.
+
+[![The 17 Spar on Glassport Beltway beside the turquoise and red lights of Glassport Stadium](showcase/glassport-stadium-showcase.webp)](showcase/glassport-stadium-showcase.webp)
 
 | M2 East–West Motorway · Westbank | West Quayside · Exchange |
 |:---:|:---:|
-| [![The 17 Spar among motorway traffic as headlights reflect on wet asphalt](showcase/m2-westbank.webp)](showcase/m2-westbank.webp) | [![Brake lights on the 17 Spar approaching the lit junction beneath the interchange](showcase/west-quayside.webp)](showcase/west-quayside.webp) |
+| [![The 17 Spar passing motorway traffic at 193 km/h, with headlights reflected on the wet road](showcase/m2-westbank-showcase.webp)](showcase/m2-westbank-showcase.webp) | [![The 17 Spar braking at a blue-lit junction beneath the interchange](showcase/west-quayside-showcase.webp)](showcase/west-quayside-showcase.webp) |
+
+*Max preset · 2048 × 1152 · Color-graded screenshots with the original HUD*
+
+Open any image at full size or compare the original captures from [Glassport Stadium](showcase/glassport-stadium.webp), [Westbank](showcase/m2-westbank.webp) and [West Quayside](showcase/west-quayside.webp).
 
 ## Build the game
 
@@ -37,7 +41,7 @@ Apex Relay 0.2.0 is the baseline for the 0.2.x series. Game patches start at 0.2
 - Ceiling strips stay on day and night. Their warm 3200 K glow and road lighting now fade over the same distances as highway lamps at the selected graphics quality. The light on the pavement can remain visible when the fixture itself is above the camera.
 - Continuous guardrails follow both M45 bores, the four slip roads and the three smaller road tunnels. Rounded ramp dividers and smooth collision faces keep cars clear of wall joints and rail details. The rails taper into the approaches.
 - The drive benchmark now takes the M45 from the M40 to the M5 under Glassport Stadium. Seek to 64% for the approach and follow the car to 71% for the exit. The later M40 pass still shows the stadium at 21:00 on the route clock.
-- Recipe `glassport-10` introduced the tunnel route and its sampling windows. Those reports still open in 0.2.0.
+- Recipe `glassport-10` introduced the tunnel route and its sampling windows. Those reports still open in 0.2.1.
 
 ## 17 Spar in 0.1.85
 
@@ -281,7 +285,7 @@ Each scenario option is independent. For example, run `benchmark.bat --preset pe
 
 The launcher groups runs by preset, local start date, local time and game version. Each run has its own start time to the millisecond. Simultaneous launches get a numeric suffix if needed.
 
-A Max session might be saved as `benchmarks/drive-max-2026-12-30_19-30-00-v0.2.0/`. Inside it, a measurement folder such as `ApexRelay-FPS-2026-12-30_19-30-04-318-v0.2.0/` contains the trace files. Use the measurement folder with `--report`. Existing folders keep their original names.
+A Max session might be saved as `benchmarks/drive-max-2026-12-30_19-30-00-v0.2.1/`. Inside it, a measurement folder such as `ApexRelay-FPS-2026-12-30_19-30-04-318-v0.2.1/` contains the trace files. Use the measurement folder with `--report`. Existing folders keep their original names.
 
 ### Excel history
 
