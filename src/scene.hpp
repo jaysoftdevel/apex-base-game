@@ -3,6 +3,7 @@
 #include "scene/city_detail.hpp"
 #include "scene/junction_forecast.hpp"
 #include "scene/city_preparation.hpp"
+#include "scene/stream_window.hpp"
 #include "scene/steam_budget.hpp"
 
 #include "race.hpp"
@@ -37,6 +38,9 @@ public:
     ~Scene();
     void prepare(const LoadingProgress& loading={},std::optional<V3> start={},
                  std::unique_ptr<CityBuild> preloaded={},V3 preloadOrigin={});
+    // Build the same ordered set during city work and during the final join.
+    std::vector<CarClass> pendingDrivingVehicles(const Race&);
+    bool stepDrivingVehicle(CarClass);
     void prepareDrivingVehicles(const Race&,const LoadingProgress& loading={});
     void prepareCareerDriver(CareerCharacter character) { drivers_.prepareCareerHead(unsigned(character)); }
     void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
@@ -150,9 +154,9 @@ private:
     void drawNavigation(const Navigation&);
     void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
                            const VehicleLook&,float rideOffset,bool cinema=false,bool livePreview=false);
-    enum class VehicleUse { Drive, Preview, Predict };
+    enum class VehicleUse { Drive, Preview, Predict, Interleave, Drain };
     bool advanceVehicle(CarClass,VehicleUse,std::future<jsd::SceneAsset> first={});
-    bool serviceVehicle(bool wait,CarClass requested,bool predictive);
+    bool serviceVehicle(CarClass requested,VehicleUse use);
     void retainPreview(CarClass);
     void touchPreview(CarClass);
     gfx::Renderer& renderer_;
@@ -230,10 +234,14 @@ private:
         static constexpr std::size_t sampleCount=49;
         struct MeshRequest { unsigned batch; float arrival,rank; };
         std::array<V3,sampleCount> points{};
-        std::array<MeshRequest,112> meshes{};
-        // Asphalt is normally resident. Keep its texture forecast independent
-        // of the queue of missing terrain, props and architectural meshes.
-        std::array<MeshRequest,24> roadSurfaces{};
+        struct Requests {
+            std::array<MeshRequest,112> meshes{};
+            // Resident asphalt still needs a texture forecast independent of missing meshes.
+            std::array<MeshRequest,24> roadSurfaces{};
+            unsigned meshCount{}, surfaceCount{};
+        } current{},pending{};
+        scene_detail::RoadForecastScan scan;
+        bool publishPartial{};
         struct Arrival { float nearest{},branch{}; };
         std::vector<Arrival> buildingArrival;
         V3 heading{};
@@ -242,7 +250,6 @@ private:
         scene_detail::JunctionForecast junctions{};
         float speed{}, delay{},buildingCorridor{};
         uint64_t routeRevision{};
-        unsigned meshCount{}, surfaceCount{};
     } roadReadAhead_;
     V3 cameraPosition_{},cameraTarget_{},cameraAnchor_{};
     float focusDistance_{},cameraClearance_=1.f,followSpeed_{},followYaw_{};

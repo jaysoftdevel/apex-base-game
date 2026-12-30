@@ -5,6 +5,7 @@
 #include <sstream>
 #include "vehicle_fitment.hpp"
 #include "vehicle_lamps.hpp"
+#include "scene/vehicle_rear_optics.hpp"
 #include <frontier/punctual.hpp>
 #include "vehicle_shadow.hpp"
 #include "scene/registration.hpp"
@@ -62,6 +63,170 @@ void checkLightRig() {
     l.type=LightType::Point; l.radius=4;
     require(punctualWeight(l,{0,0,2})==.234375f && punctualWeight(l,{0,0,4})==0.f);
     require(punctualWeight(rig.sample(2,root,all),{1,100,800})==1.f);
+
+    // A ribbon illuminates its ends but leaves equally distant points
+    // above/below it dark. Its profile converges to the authored cone.
+    Light strip;
+    strip.type=LightType::Spot;
+    strip.falloff=LightFalloff::Punctual;
+    strip.radius=0.f;
+    strip.intensity=16.f;
+    strip.direction={0,0,-1};
+    strip.innerCone=.15f;
+    strip.outerCone=.3f;
+    require(punctualWeight(strip,{.11f,0,-.02f})==0.f);
+    strip.sourceSpan={.14f,0,0};
+    strip.sourceCrossSpan={0,.004f,0};
+    require(punctualWeight(strip,{.11f,0,-.02f})>0.f && punctualWeight(strip,{0,.11f,-.02f})==0.f);
+    require(punctualWeight(strip,{0,0,-10.f})==.01f);
+    asset.lights[0].light=strip;
+    asset.lights[0].extras=R"({"vehicleLight":{"role":"headlight","element":"drl"}})";
+    asset.lights.push_back({1,strip,"stop",R"({"vehicleLight":{"role":"brake","element":"stop"}})"});
+    asset.lights.push_back({1,strip,"tail",R"({"vehicleLight":{"role":"tail","element":"guide"}})"});
+    const VehicleLightRig leds(asset);
+    const auto mounted=leds.sample(0,root,all);
+    require(length(mounted.sourceSpan-V3{-.28f,0,0})<1.e-6f);
+    require(length(mounted.sourceCrossSpan-V3{0,.008f,0})<1.e-6f);
+    require(mounted.intensity==strip.intensity && mounted.outerCone==strip.outerCone);
+    VehicleLampState night{true,false,false,0},brake{false,true,false,0};
+    require(leds.lens(VehicleLampKind::Tail,1,night,LensCircuit::Brake).r==0.f);
+    require(leds.lens(VehicleLampKind::Tail,1,brake,LensCircuit::Tail).r==0.f);
+    require(leds.lens(VehicleLampKind::Tail,1,brake,LensCircuit::Brake).r>0.f);
+    require(leds.lens(VehicleLampKind::Tail,1,night,LensCircuit::Tail).r>0.f);
+
+    // Each bank keeps its luminous energy when tiny LED sources merge.
+    // The high stop remains independent and cannot trigger a daytime tail.
+    jsd::SceneAsset traffic;
+    traffic.nodes.resize(4);
+    for (unsigned j=0;j<4;++j) {
+        traffic.nodes[j].translation={j==3u?0.f:.40f+.08f*float(j),j==3u?1.2f:.7f,-2.f};
+        strip.color={1.f,.04f,.02f,1.f};
+        strip.intensity=j==0u?3.f:j==1u?5.f:16.f;
+        traffic.lights.push_back({j,strip,"",j<2u?R"({"vehicleLight":{"role":"tail","element":"guide"}})":
+            j==2u?R"({"vehicleLight":{"role":"brake","element":"stop"}})":
+                R"({"vehicleLight":{"role":"brake","element":"stopBar"}})"});
+    }
+    const VehicleLightRig npc(traffic);
+    require(npc.rearBank(0,all).intensity==0.f && npc.rearBank(1,{}).intensity==0.f);
+    require(npc.rearBank(2,night).intensity==0.f && npc.rearBank(2,brake).intensity==16.f);
+    require(npc.rearBank(1,brake).intensity==16.f && npc.rearBank(1,all).intensity==24.f);
+    const auto& bank=npc.rearBank(1,night);
+    require(bank.intensity==8.f && std::abs(bank.position.x-.45f)<1.e-5f && bank.sourceSpan.x>.17f);
+    using namespace relay::scene_detail;
+    for (unsigned quality=0;quality<4;++quality) {
+        for (const float mist:{.04f,.56f,.93f}) {
+            const float edge=npcRearRange(470.f,mist);
+            float prev=1.f;
+            for (float distance=0.f;distance<=edge;distance+=.5f) {
+                const float vis=npcRearVisibility(distance,mist,470.f);
+                const float farBank=npcRearBankBlend(distance,quality);
+                float energy=farBank*vis*bank.intensity;
+                for (unsigned j=0;j<2;++j)
+                    energy+=npc.rendered(j,identity,night,true,(1.f-farBank)*vis,1.f,0.f).intensity;
+                require(vis<=prev && prev-vis<.02f && std::abs(energy-vis*bank.intensity)<1.e-5f);
+                prev=vis;
+            }
+            require(npcRearVisibility(edge,mist,470.f)==0.f && prev<.001f);
+        }
+    }
+    const auto hit=rearMirror(bank.position,{0,1.3f,-365.f},{},{0,1,0});
+    require(hit.range>78.f && npcMirrorReach(1.f,hit.range)>hit.range && npcMirrorReach(0.f,hit.range)==0.f);
+
+    // Auxiliary cones must never produce a second ground pattern. Retain
+    // all authored data for inspection and the DRL for visible emission.
+    jsd::SceneAsset beams;
+    beams.nodes.resize(2);
+    for (unsigned j=0;j<2;++j) {
+        beams.nodes[j].translation={j?.70f:-.70f,.65f,2.f};
+        Light optic=strip;
+        optic.direction=normalized({0,-.06f,1.f});
+        optic.radius=96.f;
+        optic.color={1,1,1,1};
+        optic.intensity=16000.f;
+        optic.sourceSpan=optic.sourceCrossSpan={};
+        beams.lights.push_back({j,optic,"Apron",R"({"vehicleLight":{"role":"headlight"}})"});
+        optic.intensity=14000.f;
+        beams.lights.push_back({j,optic,"",R"({"vehicleLight":{"role":"headlight","element":"projector"}})"});
+        optic.intensity=18000.f;
+        beams.lights.push_back({j,optic,"",R"({"vehicleLight":{"role":"headlight","element":"spread"}})"});
+        optic.intensity=16.f;
+        optic.sourceSpan={.24f,0,0};
+        optic.sourceCrossSpan={0,.004f,0};
+        beams.lights.push_back({j,optic,"",R"({"vehicleLight":{"role":"headlight","element":"drl"}})"});
+    }
+    const VehicleLightRig fan(beams);
+    require(fan.size()==8);
+    for (unsigned i=0;i<8;++i) {
+        const auto raw=fan.sample(i,identity,night);
+        const auto source=fan.rendered(i,identity,night,false);
+        require(raw.intensity>0.f && raw.radius==96.f && raw.outerCone==strip.outerCone);
+        require(fan.rendered(i,identity,{},false).intensity==0.f);
+        if (i%4u==0 || i%4u==2) { require(source.intensity==0.f); continue; }
+        validatePunctual(source);
+        require(length(source.position-beams.nodes[i/4u].translation)<1.e-5f);
+        if (i%4u==3) {
+            require(source.intensity==16.f && source.radius==.24f && !vehicleLowBeam(source));
+            continue;
+        }
+        require(source.intensity==14000.f && source.spotPattern==SpotPattern::LowBeam);
+        const auto passing=fan.rendered(i,identity,night,true,1.f,.5f);
+        require(passing.intensity==7000.f && passing.spotPattern==SpotPattern::TrafficLowBeam);
+        require(std::abs(source.outerCone-pi*.25f)<1.e-6f);
+        for (float sign:{-1.f,1.f}) {
+            const auto response=[&](float angle) {
+                return lowBeamWeight(normalized({sign*std::tan(angle*pi/180.f),-.03f,1.f}),
+                                     source.direction,std::cos(source.outerCone));
+            };
+            require(response(0)>.8f && response(0)>response(30) && response(30)>response(40));
+            require(response(40)>response(44) && response(44)>0.f && response(45)<1.e-6f && response(46)==0.f);
+        }
+        require(lowBeamWeight({0,0,1},source.direction,std::cos(source.outerCone))==0.f);
+    }
+
+    // Two bands in the same primitive must leave a hollow middle.
+    jsd::SceneAsset bands;
+    bands.nodes.resize(1);
+    bands.nodes[0].name="LOD0/taillamp_pos";
+    bands.nodes[0].meshes.push_back(0);
+    bands.materials.resize(1);
+    bands.materials[0].name="Tail lens";
+    bands.meshes.resize(1);
+    auto& mesh=bands.meshes[0];
+    mesh.material=0;
+    for (float y:{.65f,.73f}) {
+        for (auto v:{V3{.4f,y,-2},V3{.7f,y,-2},V3{.7f,y+.01f,-2},V3{.4f,y+.01f,-2}})
+            mesh.vertices.emplace_back().p=v;
+    }
+    mesh.indices={0,1,2,2,3,0,4,5,6,6,7,4};
+    const auto geometry=readBrakeLenses(bands,0.f);
+    const auto& lamp=geometry[0].side[1];
+    require(lamp.count>4 && lamp.patchCount>=4);
+    for (unsigned i=0;i<lamp.count;++i)
+        require(std::abs(lamp.sections[i].point.y-.695f)>.03f);
+    for (float detail:{0.f,.25f,.75f,1.f}) {
+        float total=0.f;
+        lamp.emit({},detail,[&](const BrakeLens::Patch& patch,unsigned id) {
+            total+=patch.weight;
+            if (id) require(std::abs(patch.point.y-.695f)>.03f && length(patch.crossSpan)<.006f);
+        });
+        require(std::abs(total-1.f)<.00001f);
+    }
+    // A tall housing with widely separated horizontal bars must not
+    // collapse into one source between them when compacting the profile.
+    for (unsigned i=0;i<8;++i) {
+        const float base=i<4?.32f:.80f;
+        mesh.vertices[i].p.y=base+((i%4)>=2?.032f:0.f);
+    }
+    const auto sparse=readBrakeLenses(bands,0.f);
+    const auto& bars=sparse[0].side[1];
+    bool upper=false,lower=false;
+    for (unsigned i=0;i<bars.patchCount;++i) {
+        const float y=bars.patches[i].point.y;
+        require(y<.36f || y>.79f);
+        upper|=y>.79f;
+        lower|=y<.36f;
+    }
+    require(upper && lower);
 }
 
 void checkBatches(jsd::MeshAsset& input) {

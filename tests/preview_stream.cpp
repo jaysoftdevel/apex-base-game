@@ -1,5 +1,9 @@
 #include "loading_cinema.hpp"
 #include "scene/vehicle_job.hpp"
+#include <jsd/texture_build_cache.hpp>
+#include <filesystem>
+#include <fstream>
+#include <vector>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -37,6 +41,48 @@ void animationClock() {
     require(clock.sample(start+3s) && clock.delta<=1.f/30.f,"Animation jumped on late frame");
     require(!clock.sample(start+3001ms) && clock.sample(start+3002ms,true),"Failed forced capture");
     require(!clock.sample(start+3003ms),"Catch-up burst after capture");
+}
+void loadingBudget() {
+    relay::LoadingClock clock;
+    auto start=Clock::time_point{};
+    require(clock.sample(start),"Missing initial loading frame");
+    clock.presented(start+2ms);
+    require(clock.sample(start+17ms),"Fast presentation lost a refresh");
+    clock.presented(start+42ms);
+    require(!clock.sample(start+43ms) && clock.sample(start+48ms),"Slow presentation starved uploads");
+    clock.presented(start+73ms);
+    require(clock.sample(start+74ms,true),"Capture blocked by upload budget");
+}
+void cacheIntegrity() {
+    namespace fs=std::filesystem;
+    using jsd::texture_build::Slot;
+    using Buffers=std::vector<std::vector<unsigned char>>;
+    const auto dir=fs::temp_directory_path()/("relay-preview-"+std::to_string(Clock::now().time_since_epoch().count()));
+    if (fs::space(dir.parent_path()).available<(257ull<<20)) return;
+    require(fs::create_directory(dir),"Could not create scratch cache");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup(){ std::error_code ec; fs::remove_all(path,ec); }
+    } cleanup{dir};
+    const Buffers source{{1,2,3,4,5,6,7,8,9},{35,70,105,140}};
+    Buffers output{std::vector<unsigned char>(9),std::vector<unsigned char>(4)};
+    Slot slot(dir,"test",{1,2,3,4});
+    require(!slot.load(output),"Unexpected hit on empty cache");
+    slot.save(source);
+    require(slot.load(output) && output==source,"Cache changed a texture channel");
+    require(!Slot(dir,"test",{1,2,3,5}).load(output),"Accepted an obsolete cache key");
+    const auto path=dir/"test.bin";
+    {
+        std::fstream f(path,std::ios::binary|std::ios::in|std::ios::out);
+        f.seekp(sizeof(jsd::texture_build::Key));
+        f.put('x');
+    }
+    require(!slot.load(output),"Accepted corrupt texture");
+    slot.save(source);
+    require(slot.load(output) && output==source,"Could not replace invalid data");
+    fs::resize_file(path,fs::file_size(path)-1);
+    require(!slot.load(output),"Accepted incomplete texture");
+    require(!Slot({},"disabled",{1,2,3,4}).load(output),"Disabled cache returned data");
 }
 void previewJobs() {
     const auto owner=std::this_thread::get_id();
@@ -107,8 +153,10 @@ void previewJobs() {
 }
 int main() try {
     animationClock();
+    loadingBudget();
+    cacheIntegrity();
     previewJobs();
-    std::cout<<"Preview handoff, cancellation, failure, shutdown and loading clock passed\n";
+    std::cout<<"Preview handoff, cancellation, failure, shutdown, loading clock and cache integrity passed\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';

@@ -204,6 +204,7 @@ class BatchReport:
         self.models.append(dict(source=source, status=status, name=row['name'],
                                 role=row['role'], dimensionsMetres=row.get('spec', [])[:3],
                                 cookedBytes=size, triangles=row.get('triangles'),
+                                lightSources=row.get('lights'), lampSurfaces=row.get('lampSurfaces', []),
                                 fittedWheels=row.get('fittedWheels', [])))
 
     def finish(self):
@@ -223,6 +224,9 @@ class BatchReport:
         for m in self.models:
             lod = ' / '.join(map(str, m['triangles'])) if m['triangles'] else 'prebuilt'
             lines.append(f"{m['status']:8}  [{m['role']}]  {m['source']}  {m['cookedBytes']/2**20:.2f} MiB  {lod}")
+            if m['lightSources'] is not None:
+                surfaces = ', '.join(m['lampSurfaces']) or 'no dedicated lamp surfaces'
+                lines.append(f"          {m['lightSources']} KHR sources  |  {surfaces}")
         put(text, '\n'.join(lines)+'\n')
         put(text.with_suffix('.json'), json.dumps(dict(status=result, counts=counts, errors=self.errors,
                  models=self.models, roles=roles), indent=2, allow_nan=False)+'\n')

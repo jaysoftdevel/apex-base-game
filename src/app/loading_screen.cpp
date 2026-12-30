@@ -60,6 +60,7 @@ void LoadingScreen::update(std::string_view phase,float completion,bool force) {
         if (screenshot) screenshots_.submit([this]{return renderer_->captureRgba();});
         platform_.present();
         lastDraw_=std::chrono::steady_clock::now();
+        if (cancelable_) clock_.presented(lastDraw_);
         return;
     }
     const auto now=std::chrono::steady_clock::now();

@@ -322,7 +322,9 @@ void Scene::loadingShot(const LoadingCar& car,float seconds,bool livePreview) {
     env.bloomScale=path.gallery?.68f:.57f;
     env.deltaSeconds=dt;
     env.motionBlurScale=0.f;
-    VehicleLook look{car.paint,car.style,&car.damage,.83f,.32f,car.wetness,car.dirt};
+    // Stationary showcase. A nonzero preview brake also switches on the
+    // full brake projectors and obscures the running light signature.
+    VehicleLook look{car.paint,car.style,&car.damage,.83f,0.f,car.wetness,car.dirt};
     look.stableShadow=true;
     look.spoilerDeployment=car.spoiler;
     drawGarageVehicle(*room,camera,env,pivot,car.model,look,car.setup.rideOffset,true,livePreview);

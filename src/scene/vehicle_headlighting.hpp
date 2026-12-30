@@ -7,8 +7,7 @@
 
 namespace relay::scene_detail {
 
-// Reduce the downhill slope by the inverse of the desired pavement range.
-// The LowBeam optic applies the same stretch to its angular cutoff.
+// Level the cutoff with the road and keep a slight downward dip.
 inline constexpr float playerBeamThrow=1.25f;
 inline constexpr float playerBeamDip=.011f/playerBeamThrow;
 // Aim from the actual lamp sockets. Give close-set lamps a little more
@@ -59,7 +58,7 @@ inline V3 lowBeamDirection(const Mat4& pose,V3 aim,LowBeamSupport support={}) {
 inline bool seesTrafficBeam(const ViewBounds& view,V3 center,const Mat4& pose,float distance) {
     if (distance>=trafficHeadlampActivation) return false;
     const V3 along=rf::transformVector(pose,{0.f,0.f,.5f*trafficLowBeamReach});
-    const V3 across=rf::transformVector(pose,{29.f,0.f,0.f});
+    const V3 across=rf::transformVector(pose,{trafficLowBeamReach*std::sin(rf::gfx::lowBeamHalfAngle),0.f,0.f});
     const V3 extent{std::abs(along.x)+std::abs(across.x)+2.f,
         std::abs(along.y)+std::abs(across.y)+7.f,std::abs(along.z)+std::abs(across.z)+2.f};
     return view.sees(center+along-V3{0.f,.65f,0.f},extent,trafficHeadlampActivation);

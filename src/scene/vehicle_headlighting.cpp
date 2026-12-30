@@ -30,16 +30,19 @@ void Scene::drawPlayerLights(const VehicleArt& art,unsigned lod,const Mat4& pose
         if (intact<=0.f) continue;
         const auto& lens=art.lamp(VehicleLampKind::Head,side,lod);
         const auto deformed=art.deformedPoint(damage,lens.position);
-        const auto position=rf::transformPoint(pose,deformed);
         const float yaw=projectorYaw(lens.position.x,intact);
         const auto aim=damagedDirection(art,damage,lens.position,deformed,{yaw,-playerBeamDip-.10f*(1.f-intact),1.f});
         const auto cover=vehicle_material::lampCoverResponse(look.wetness,look.dirt,intact);
-        auto lamp=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,aim,road),
+        const auto axis=lowBeamDirection(pose,aim,road);
+        // A bank can have many LED cells, but they share one road optic.
+        // Keep the entire fitted aperture for highlights on wet surfaces.
+        const auto position=rf::transformPoint(pose,deformed+lens.normal*.012f);
+        auto lamp=gfx::lowBeamLightCandela(position,axis,
             candela*intact*cover.transmission,reach,art.headlightTint());
         lamp.shadowId=vehicleLightBase+side;
-        // A round projector for each actual lens. Wet highlights and fog
-        // share its origin. A road-centred emitter would draw a third spot.
-        lamp.sourceRadiusMetres=std::clamp(lens.radius()*.78f,.044f,.105f);
+        lamp.sourceSpan=rf::transformVector(pose,lens.span);
+        lamp.sourceCrossSpan=rf::transformVector(pose,lens.crossSpan);
+        lamp.sourceRadiusMetres=lens.radius();
         lamp.fogScattering=lighting.beamScattering*(.62f+.48f*cover.surfaceHaze);
         lamp.stableDirectLighting=true;
         renderer_.light(lamp);
@@ -79,25 +82,23 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
     const float candela=662.f*strength*headlight*fade*(1.f-damage.engine*.61f);
     if (candela<=1.f) return;
 
-    const auto& leftLamp=art.lamp(VehicleLampKind::Head,0u,lod);
-    const auto& rightLamp=art.lamp(VehicleLampKind::Head,1u,lod);
-    const auto center=(leftLamp.position*left+rightLamp.position*right)*(1.f/strength);
-    const auto position=rf::transformPoint(pose,art.deformedPoint(damage,center));
-    // Keep the two visible lenses, with one simplified projector shared by both.
-    auto spill=gfx::lowBeamLightCandela(position,lowBeamDirection(pose,{0.f,-.012f,1.f}),candela,
-        trafficLowBeamReach,art.headlightTint(),gfx::SpotPattern::TrafficLowBeam);
-    spill.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u;
-    spill.sourceRadiusMetres=.12f;
-    if (options_.geometry>=3u && options_.localLights>=3u) {
-        // Integrate the unresolved pair into one finite-width source.
-        // Damage pulls its centre toward the surviving lamp and contracts it.
-        const float support=1.f-smooth(24.f,84.f,distance);
-        const float paired=2.f*std::min(left,right)/strength;
-        const auto span=(rightLamp.position-leftLamp.position)*(.5f*paired*support);
-        spill.sourceSpan=rf::transformVector(pose,span);
-        spill.fogScattering=.085f*support;
+    // Keep each bank attached to its own lens, even at the last LOD.
+    for (unsigned side=0;side<2;++side) {
+        const float power=candela*((side?right:left)/strength);
+        if (power<=0.f) continue;
+        const auto& lens=art.lamp(VehicleLampKind::Head,side,lod);
+        const auto source=art.deformedPoint(damage,lens.position)+lens.normal*.012f;
+        auto spill=gfx::lowBeamLightCandela(rf::transformPoint(pose,source),
+            lowBeamDirection(pose,{0.f,-.012f,1.f}),power,
+            trafficLowBeamReach,art.headlightTint(),gfx::SpotPattern::TrafficLowBeam);
+        spill.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u+side;
+        spill.sourceSpan=rf::transformVector(pose,lens.span);
+        spill.sourceCrossSpan=rf::transformVector(pose,lens.crossSpan);
+        spill.sourceRadiusMetres=lens.radius();
+        if (options_.geometry>=3u && options_.localLights>=3u)
+            spill.fogScattering=.085f*(1.f-smooth(24.f,84.f,distance));
+        renderer_.light(spill);
     }
-    renderer_.light(spill);
 }
 
 void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& pose,const Damage& damage,
@@ -142,8 +143,21 @@ void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& p
         const float resolved=player?0.f:night*(1.f-proxy);
         const float separation=std::clamp(radius*.25f,.010f,.029f)+.014f*resolved;
         const float softness=rf::mix(.17f,.032f,resolved);
-        sceneSprites_.push_back({position+normal*separation,{},
-            {tint.r*intensity,tint.g*intensity,tint.b*intensity,brightness},
+        const auto& profile=art.brakes(lod).front[side];
+        const float contour=profile.count?resolved*(1.f-smooth(27.f,56.f,distance)):0.f;
+        if (contour>0.f) {
+            for (unsigned i=0;i<profile.count;++i) {
+                const auto& section=profile.sections[i];
+                const auto p=rf::transformPoint(pose,art.deformedPoint(damage,section.point));
+                const float diameter=std::clamp(.05f+1.4f*section.thickness,.075f,.18f);
+                const float alpha=brightness*contour*std::min(.55f,profile.pitch/diameter);
+                sceneSprites_.push_back({p+normal*separation,{},
+                    {tint.r*intensity,tint.g*intensity,tint.b*intensity,alpha},
+                    diameter,0.f,0.f,softness,0.f,gfx::ParticleStyle::Light,{}});
+            }
+        }
+        if (contour<1.f) sceneSprites_.push_back({position+normal*separation,{},
+            {tint.r*intensity,tint.g*intensity,tint.b*intensity,brightness*(1.f-contour)},
             size*(1.f+.26f*resolved),0.f,0.f,softness,0.f,gfx::ParticleStyle::Light,{}});
     }
 }

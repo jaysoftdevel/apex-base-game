@@ -207,6 +207,29 @@ Use `node.extras.vehicleLight.role` to connect lamps to switched circuits. Recog
 Rebuild after replacing a GLB. The converter checks the light types, colors, intensity, range and cone angles during the existing vehicle processing stage. No additional sidecar or tool is required.
 
 
+#### LED light guides
+
+Place a spot or point node at the exit of each short section of the lens. Model the luminous face as separate geometry from the housing. Keep the projector and the running light strip separate. Name emitting materials for their purpose, for example `Headlight DRL`, `Head projector`, `Taillight LED`, `Brake lens` and `CHMSL brake`. The converter keeps each recognized luminous primitive intact across all three mesh detail levels. A hollow guide keeps its unlit center.
+
+For each section add this optional entry to the light node's `extras` object.
+
+```json
+{
+  "vehicleLight": {
+    "role": "taillight",
+    "element": "guide",
+    "sourceSpan": [0.045, 0.0, 0.0],
+    "sourceCrossSpan": [0.0, 0.005, 0.0]
+  }
+}
+```
+
+The example is 90 mm long and 10 mm wide at unit scale. Both vectors are **half** dimensions from the node origin in local coordinates. Orient the first along the strip tangent and the second across the emitting face. Use mutually perpendicular vectors. Parent scale and rotation transform both axes. Translation moves only the center. Directional lights ignore these fields.
+
+Use `element` values `drl` for the headlight strip, `projector` for its driving optic, `guide` for the rear outline, `stop` for the separate side brake cells and `stopBar` for the center stop lamp. Use the role table above to control each circuit. For a normally dark brake lamp set the KHR intensity to zero and put its powered output in `onIntensityCd`. Split a strip's total candela among its sections by length or measured output. Repeating the full output per section will overexpose the lamp.
+
+The half-spans are JSD metadata. Other GLB readers can render the standard `KHR_lights_punctual` nodes as individual lights. JSD keeps standard light behavior for unextended nodes. On cars without a light rig, Apex measures the luminous triangles and distributes the available output across each housing. As the car recedes, these samples blend into one finite aperture per side. Unidentified geometry uses fitted fallback locators.
+
 Geometry provides dimensions, axles, tread and ride height. Conversion preserves the original mesh layout. It cannot extract individual doors or interior instruments from a combined body.
 
 ## Body paint

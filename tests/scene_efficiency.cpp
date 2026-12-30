@@ -1,4 +1,5 @@
 #include "scene_visibility.hpp"
+#include "scene/city_detail.hpp"
 #include "scene/asset_pipeline.hpp"
 #include "scene/driving_optics.hpp"
 #include "scene/stream_window.hpp"
@@ -27,6 +28,100 @@ void require(bool condition,const char* why) {
     if (!condition) throw std::runtime_error(why);
 }
 
+void facadeFades() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    static_assert(facadePreviewEdge(4096,true)==128 && facadePreviewEdge(4096,false)==256 &&
+                  facadePreviewEdge(64,false)==64);
+    for (float range:{82.f,110.f,164.f,234.f,295.f,buildingDetailReach(388.f,95.f)}) {
+        BuildingLod tile{};
+        tile.streamedMeshes={{2u},{5u},{7u}};
+        const auto step=[&](float metres,bool preview,bool missed=false) {
+            const float dt=1.f/60.f;
+            const bool wanted=wantsBuildingDetail(tile,metres*metres,range,true,0.f,dt);
+            const float before=tile.detailBlend;
+            unsigned requests=0;
+            resolveBuildingDetail(tile,wanted || retainFacade(tile,metres,range),[&](gfx::MeshId id) {
+                ++requests;
+                return !missed || id.value!=5u;
+            });
+            if (wanted || before>0.f) require(requests==3u,"Incomplete facade residency request");
+            tile.detailBlend=tile.detailed?facadeHandoff(before,wanted?metres:range,range,dt,false,preview):0.f;
+            require(std::abs(tile.detailBlend-before)<.041f,"Abrupt facade change");
+            require(!tile.detailBlend || tile.detailed,"Lost solid backing during facade fade");
+        };
+        step(5.f,false,true);
+        require(!tile.detailBlend && !tile.detailed,"Partial wall replaced skyline");
+        step(5.f,false);
+        require(tile.detailBlend>0.f && tile.detailBlend<facadeHandoff(0.f,5.f,range,1.f/60.f,false),
+                "Cold atlas received no preview time");
+        for (int n=0;n<40;++n) step(5.f,true);
+        require(tile.detailBlend==1.f,"Late upload never completed its fade");
+        // A reversal across the exit threshold must still pin every mesh.
+        for (int n=0;n<8;++n) step(range*buildingExitScale+3.f,true);
+        require(tile.detailBlend>0.f && tile.detailBlend<1.f,"Fast retreat snapped back to skyline");
+        for (int n=0;n<10;++n) step(4.f,true);
+        require(tile.detailBlend==1.f,"Reversing the fade lost detail");
+        for (int n=0;n<36;++n) step(range*buildingExitScale+3.f,true);
+        require(!tile.detailBlend && !tile.detailed,"Completed fade pinned the old district");
+        require(facadeHandoff(0.f,0.f,range,0.f,true)==1.f,"Preload left near walls hidden");
+    }
+    StaticBatch trim{};
+    trim.layer=SceneryLayer::ArchitectureDetail;
+    require(!facadeTrim(trim),"Unrelated street detail entered the building fade pass");
+    trim.buildingLod=2u;
+    require(facadeTrim(trim),"Tiled trim did not fade");
+    gfx::Material pane;
+    pane.glassIOR=1.5f;
+    pane.glassReflectance=.2f;
+    pane.albedo.a=.4f;
+    fadeFacadeTrim(pane,.5f);
+    require(pane.alphaMode==gfx::AlphaMode::Blend && pane.glassIOR==1.25f &&
+            pane.glassReflectance==.1f && pane.albedo.a==.2f && !pane.castShadow && pane.temporalReactive,
+            "Facade glazing reflected before the tint arrived");
+    trim.layer=SceneryLayer::Buildings;
+    require(!facadeTrim(trim),"Opaque backing wall entered the trim pass");
+    float reveal=0.f;
+    require(trimHandoff(reveal,145.f,145.f,.016f,false)==0.f &&
+            trimHandoff(reveal,5.f,145.f,.016f,false)<.1f,"New trim appeared in a single frame");
+    for (unsigned i=0;i<30;++i) trimHandoff(reveal,5.f,145.f,.016f,false);
+    require(trimHandoff(reveal,5.f,145.f,.016f,false)==1.f &&
+            trimHandoff(reveal,145.f,145.f,.016f,false)==0.f,"Trim endpoints did not converge");
+}
+
+void forecastReversal() {
+    struct Node { rf::V3 center{},halfExtent{}; unsigned begin,end,left{},right{}; };
+    // A turn cancels a forecast midway through an immutable tree. A new
+    // root then joins the last two trees as new district meshes arrive.
+    constexpr unsigned count=8200u;
+    std::vector<unsigned> roots;
+    std::vector<Node> nodes;
+    for (unsigned i=0;i<count;++i) {
+        roots.push_back(i);
+        nodes.push_back({{float(i),0,0},{1,1,1},i,i+1});
+    }
+    relay::scene_detail::RoadForecastScan scan;
+    scan.reset(count);
+    scan.advance(nodes,roots,{},[](const Node&){return true;});
+    require(scan.active(),"forecast did not yield before the end of a large route");
+    scan.reset();
+    require(!scan.active(),"old forecast survived cancellation");
+    std::vector<unsigned> visits(count);
+    scan.reset(count);
+    const auto visit=[&](const Node& n) {
+        if (!n.left) ++visits.at(n.begin);
+        return true;
+    };
+    scan.advance(nodes,roots,{400.f,0,0},visit);
+    nodes.push_back({{},{},count,count+1u});
+    nodes.push_back({{},{},count-1u,count+1u,count-1u,count});
+    roots.back()=count+1u;
+    for (unsigned n=0;scan.active() && n<count;++n)
+        scan.advance(nodes,roots,{400.f,0,0},visit);
+    require(!scan.active() && std::ranges::all_of(visits,[](auto x){return x==1u;}),
+            "resuming after a root merge lost or repeated a forecast leaf");
+}
+
 void visibility() {
     std::mt19937 rng(991);
     std::uniform_real_distribution<float> coord(-540.f,540.f),radius(.05f,37.f);
@@ -36,7 +131,8 @@ void visibility() {
     const auto get=[&](unsigned i){return boxes.at(i);};
     relay::SceneVisibility tree;
     tree.build(3001,get);
-    tree.append(3001,4096,get);
+    for (unsigned i=3001;i<3501;++i) tree.append(i,i+1,get,(i-3000u)%32u==0u);
+    tree.append(3501,4096,get);
     for (int view=0;view<32;++view) {
         const rf::V3 eye{coord(rng),7,coord(rng)};
         const auto matrix=rf::cameraVisibilityMatrix(eye,{std::sin(float(view)),0,std::cos(float(view))},
@@ -313,6 +409,8 @@ int main() try {
     residency();
     shutter();
     assets();
+    facadeFades();
+    forecastReversal();
     visibility();
     clumps();
     pool();

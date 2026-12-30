@@ -11,6 +11,7 @@ from check_assets import check_cooked_size
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
@@ -69,6 +70,7 @@ class Scene:
         require(not any('EXT_meshopt_compression' in b.get('extensions', {}) for b in g['bufferViews']),
                 'Export without mesh compression')
         self.instances, self.lights, self.meta = [], [], {}
+        self.instance_names = []
         seen = set()
 
         def walk(i, parent):
@@ -82,6 +84,7 @@ class Scene:
                 self.meta.setdefault('name', node.get('name') or path.stem)
             if 'mesh' in node:
                 self.instances.append((element(g['meshes'], node['mesh']), m))
+                self.instance_names.append(node.get('name', ''))
             if 'KHR_lights_punctual' in node.get('extensions', {}):
                 self.lights.append((node, m))
             for child in node.get('children', []):
@@ -133,7 +136,9 @@ class Scene:
         require(not up.dot(forward) and 0 < scale < 1e6, 'Check units and orthogonal axes')
         transform = np.eye(4)
         transform[:3, :3] = np.stack((np.cross(up, forward), up, forward))*scale
-        for mesh, node in self.instances:
+        self.primitive_ranges = []
+        start = 0
+        for (mesh, node), node_name in zip(self.instances, self.instance_names):
             matrix = transform @ node
             linear = matrix[:3, :3]
             for prim in mesh['primitives']:
@@ -166,6 +171,8 @@ class Scene:
                 normals.append(unit(normal))
                 texcoords.append(uv)
                 colors.append(col)
+                self.primitive_ranges.append((slice(start, start+len(f)), mat, mesh.get('name', ''), node_name))
+                start += len(f)
                 faces.append(f+base)
                 materials.append(np.full(len(f), mat, np.int32))
                 base += len(p)
@@ -380,42 +387,243 @@ def validate_light(light, m):
                 'Invalid punctual spot cone angles')
 
 
+def lamp_role(text, front):
+    """Match vehicle controls, leaving unrecognised punctual nodes untouched."""
+    if re.search(r'indicator|signal|blinker|turn[_ ]', text):
+        return 'front_signal' if front else 'rear_signal'
+    if 'reverse' in text or 'backup' in text:
+        return 'reverse'
+    if re.search(r'brake|stop[ _]?(?:light|lamp|lens)|chmsl', text):
+        return 'stop'
+    if re.search(r'(?<![a-z])tail(?:lamp|light|[^a-z]|$)|rear[ _]?(?:lamp|light|led)', text):
+        return 'tail'
+    if re.search(r'drl|daytime', text):
+        return 'drl'
+    if re.search(r'(?<![a-z])head(?:lamp|light|[^a-z]|$)|projector|(?:low|high)[ _]beam|front[ _]?(?:lamp|light|led)', text):
+        return 'head'
+    return None
+
+
+def island_ids(faces):
+    """Connected index islands, independent of vertex and draw order."""
+    vertices, inverse = np.unique(faces.ravel(), return_inverse=True)
+    a, b, c = inverse.reshape(-1, 3).T
+    edges = np.r_[a, b], np.r_[b, c]
+    graph = coo_matrix((np.ones(len(a)*2), edges), shape=(len(vertices),)*2)
+    count, component = connected_components(graph, directed=False)
+    return component[a], count
+
+
+def registered_islands(faces, centers, registrations):
+    """Split a shared prism material by physical island, never mid-facet."""
+    segment, count = island_ids(faces)
+    means = np.column_stack([np.bincount(segment, col) for col in centers.T])
+    means /= np.bincount(segment, minlength=count)[:, None]
+    keys, origins = zip(*registrations)
+    nearest = np.argmin(np.linalg.norm(means[:, None]-origins, axis=-1), axis=1)
+    picked = np.asarray(keys)[nearest[segment]]
+    return {k: picked == k for k in sorted(set(keys))}
+
+
+def prism_contact(center, base):
+    """Check that the ridge sits immediately above an actual lens triangle."""
+    where = ((base[:, :, :2].min(1) <= center[:2]) &
+             (base[:, :, :2].max(1) >= center[:2])).all(1)
+    if not where.any():
+        return False
+
+    def det(x, y):
+        return x[:, 0]*y[:, 1]-x[:, 1]*y[:, 0]
+
+    # Rear faces point along -Z. Use the first hit from behind the car.
+    a, b, c = base[where].transpose(1, 0, 2)
+    u, v, r = b-a, c-a, center-a
+    area = det(u, v)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        s, t = det(r, v)/area, det(u, r)/area
+        hit = (s >= 0) & (t >= 0) & (s+t <= 1)
+        if not hit.any():
+            return False
+        delta = (u[:, 2]*s+v[:, 2]*t-r[:, 2])[hit].min()
+    return -.0003 <= delta <= .0025
+
+
+def route_prism_facets(grouped, p):
+    """Bind small, raised flutes to the optical cell directly beneath them.
+
+    Contact ridges can be separate coloured or metal islands. Leaving them
+    opaque makes a switched cell appear dark. Leave surrounds, covers,
+    backing plates and anything outside the cell on their own materials.
+    """
+    for side in ('_neg', '_pos'):
+        panel = 'taillamp' + side
+        cells = [(key, p[np.concatenate(groups)]) for key, groups in grouped.items()
+                 if key[0] in (panel, 'signal_rear' + side) and
+                 key[2] in ('Stop lens', 'Reverse lens', 'Indicator lens')]
+        if not cells:
+            continue
+        for key, groups in list(grouped.items()):
+            if key[0] != panel or key[2] not in ('Optical housing', 'Optical liner'):
+                continue
+            faces = np.concatenate(groups)
+            segment, count = island_ids(faces)
+            if count > 512:
+                continue  # Unindexed triangle soups have no reliable islands.
+            keep = np.ones(len(faces), dtype=bool)
+            for k in range(count):
+                mask = segment == k
+                if mask.sum() < 4:
+                    continue
+                vertices = p[np.unique(faces[mask])]
+                if np.any(np.ptp(vertices, axis=0) > [.012, .032, .012]):
+                    continue
+                center = vertices.mean(0)
+                for (unit, _, role), base in cells:
+                    if prism_contact(center, base):
+                        grouped[unit, key[1], role].append(faces[mask])
+                        keep[mask] = False
+                        break
+            if keep.any():
+                grouped[key] = [faces[keep]]
+            else:
+                del grouped[key]
+
+
+def optical_parts(scene, p, f, corner, bindings):
+    """Identify whole emitting primitives before simplification, never arbitrary paint faces."""
+    assigned = np.zeros(len(f), bool)
+    grouped = defaultdict(list)
+    guides = defaultdict(list)
+    height, length = np.ptp(p[:, 1:], axis=0)
+    for span, idx, mesh, node in scene.primitive_ranges:
+        mat = scene.g['materials'][idx] if idx >= 0 else {}
+        name = mat.get('name', '').lower()
+        assembly = (mesh + ' ' + node).lower()
+        lit = any(mat.get('emissiveFactor', [])) or 'emissiveTexture' in mat
+        if re.search(r'\b(?:cabin|interior|dashboard|paint|tyre|tire)\b', name):
+            continue
+        registrations = [(role, pos) for role, pos, part, element in bindings
+                         if part in (mesh, node) and element in name]
+        # An enclosure transmits light only with a real opaque optical liner.
+        # A name such as 'Tail bumper' denotes bodywork, not a lamp housing.
+        housing = lamp_role(assembly, False) if re.search(
+            r'light|lamp|projector|drl|(?:rear|front)[ _]?led|indicator|signal', assembly) else None
+        trim = re.search(r'\b(?:seal|trim|reflector|gasket|reveal|bezel|surround|housing)\b', name)
+        clear = mat.get('alphaMode') == 'BLEND' and not lit
+        centre = bool(re.search(r'chmsl|(?:high|centre|center)[ _]?(?:mount|brake|stop)', name+' '+assembly))
+        if trim and not registrations:
+            if housing not in ('head', 'tail'):
+                continue
+            role = 'housing'
+        elif clear and not registrations and (centre or housing in ('head', 'tail') or 'cover' in name):
+            role = 'cover'
+        elif re.search(r'drl|daytime', name):
+            # A switchback uses the same physical guide for running and turn lights.
+            role = 'drl'
+        elif registrations:
+            role = registrations[0][0]
+        elif 'optical liner' in name or (not lit and housing in ('head', 'tail') and
+                re.search(r'optics.*graphite|lamp backing|optic.*liner|taillight.*optical red', name)):
+            role = 'liner'
+        elif lit or re.search(r'(?<![a-z])led(?![a-z])|lens|projector|light guide|filament', name) or re.fullmatch(
+                r'(?:(?:head|tail|brake|stop)[ _]?(?:light|lamp)|indicator)(?:[ _.-]+(?:left|right|l|r|[0-9]+))?', name):
+            role = lamp_role(name, False) or housing
+            if not role and re.search(r'(?<![a-z])led(?![a-z])|lamp|light', name):
+                role = 'guide'
+        elif housing in ('head', 'tail') and re.search(r'optic|prism|reflector|chrome', name):
+            role = 'housing'
+        else:
+            continue
+        if not role:
+            continue
+        ids = np.flatnonzero(corner[span] == -1) + span.start
+        if not len(ids):
+            continue
+        # One primitive may reuse a material on both ends and banks. Shared
+        # reverse/indicator prisms are selected as complete connected islands.
+        faces = f[ids]
+        centers = p[faces].mean(axis=1)
+        x, y, z = centers.T
+        role_groups = {role: np.ones(len(ids), bool)}
+        if role != 'drl' and len({key for key, _ in registrations}) > 1:
+            role_groups = registered_islands(faces, centers, registrations)
+        for role, mask in role_groups.items():
+            for front in (False, True):
+                selected = mask & ((z > 0) == front)
+                if not selected.any():
+                    continue
+                # A material may double as interior trim or number-plate light.
+                # Classify a complete strip, never clip triangles by distance.
+                high = not front and (centre or (role in ('tail', 'stop') and
+                        np.max(np.abs(x[selected])) < .29 and np.mean(y[selected]) > height*.6))
+                if role in ('head', 'drl', 'tail', 'stop', 'reverse') and front != (role in ('head', 'drl')):
+                    continue
+                if not high and not registrations and np.max(np.abs(z[selected])) < length*.2:
+                    continue
+                kind = 'head' if front else 'tail'
+                if role in ('front_signal', 'rear_signal'):
+                    kind = 'front_signal' if front else 'rear_signal'
+                elif role == 'reverse':
+                    kind = 'reverse'
+                label = {'cover': 'Head cover' if front else 'Tail cover', 'liner': 'Optical liner',
+                         'drl': 'Daytime ring', 'housing': 'Optical housing', 'stop': 'Stop lens'}.get(role, LENSES[kind])
+                if high and role in ('tail', 'stop'):
+                    label = 'Stop lens'
+                for side in range(2):
+                    crop = selected & ((x > 0) == side)
+                    if not crop.any():
+                        continue
+                    panel = 'rear_deck' if high else PANELS[kind]+('_pos' if side else '_neg')
+                    grouped[panel, idx, label].append(faces[crop])
+                    assigned[ids[crop]] = True
+                    if not high and role not in ('cover', 'liner', 'housing'):
+                        guides[kind, side].append(faces[crop])
+    if bindings:
+        route_prism_facets(grouped, p)
+    parts = defaultdict(list)
+    for (panel, idx, label), sections in grouped.items():
+        parts[panel].append((idx, label, np.concatenate(sections)))
+    return parts, assigned, guides
+
+
 def optics(scene, p, f, corner):
-    """Fit an optical plane to each side. glTF light emission is along local -Z."""
+    """Keep authored sources intact and fit one representative damage locator per bank."""
     result = {}
-    # Legacy catalog entries are for lens identification only. Keep the original values.
-    # Preserve absolute photometry and spot angles separately on the KHR nodes.
     photometry = [[0., 0., 0., 0.] for _ in range(10)]
+    banks = defaultdict(list)
+    bindings = []
     for node, m in scene.lights:
         extra = node.get('extras')
-        info = extra.get('vehicleLight') if isinstance(extra, dict) else None
+        extra = extra if isinstance(extra, dict) else {}
+        info = extra.get('vehicleLight')
+        info = info if isinstance(info, dict) else {}
         index = node['extensions']['KHR_lights_punctual']['light']
         light = element(scene.g['extensions']['KHR_lights_punctual']['lights'], index)
         validate_light(light, m)
-        if not isinstance(info, dict):
-            info = {}
-        role = info.get('role')
-        name = (role if isinstance(role, str) and role else node.get('name') or light.get('name', '')).lower()
+        name = ' '.join(str(info.get(k, '')) for k in ('control', 'role')).strip()
+        name = (name or node.get('name') or light.get('name', '')).lower()
         front = info.get('end', 'front' if m[2, 3] > 0 else 'rear') == 'front'
-        if 'indicator' in name or 'signal' in name:
-            kind = 'front_signal' if front else 'rear_signal'
-        elif 'head' in name:
-            kind = 'head'
-        elif 'tail' in name or 'brake' in name:
-            kind = 'tail'
-        elif 'reverse' in name:
-            kind = 'reverse'
-        else:
+        role = lamp_role(name, front)
+        if not role:
             continue
         pos = m[:3, 3]
-        if abs(pos[0]) > .01:
-            side = int(pos[0] > 0)
-            axis = -m[:3, 2] if light['type'] != 'point' else np.array([0., 0., 1. if front else -1.])
-            result[kind, side] = (pos, unit(axis))
-            photometry[2*list(LENSES).index(kind)+side] = [
-                *light.get('color', [1., 1., 1.]), light.get('intensity', 1.)]
-    authored = set(result)
-    # Keep the damage and mesh attachment points, even for an incomplete rig.
+        reg = extra.get('opticalRegistration')
+        if isinstance(reg, dict) and reg.get('emitterMesh') and reg.get('element'):
+            bindings.append((role, pos, reg['emitterMesh'], str(reg['element']).lower()))
+        if abs(pos[0]) <= .01 or info.get('side') in ('centre', 'center'):
+            continue
+        kind = {'stop': 'tail', 'drl': 'head'}.get(role, role)
+        side = int(pos[0] > 0)
+        axis = -m[:3, 2] if light['type'] != 'point' else np.array([0., 0., 1. if front else -1.])
+        banks[kind, side].append((pos, unit(axis), light))
+    for (kind, side), samples in banks.items():
+        positions, axes, sources = zip(*samples)
+        # One legacy catalog sample, never the source of actual illumination.
+        dominant = max(sources, key=lambda l: (l.get('intensity', 1.), l.get('color', [1., 1., 1.])))
+        photometry[2*list(LENSES).index(kind)+side] = [
+            *dominant.get('color', [1., 1., 1.]), dominant.get('intensity', 1.)]
+        result[kind, side] = np.mean(positions, axis=0), unit(np.mean(axes, axis=0))
+    parts, assigned, guides = optical_parts(scene, p, f, corner, bindings)
     dims = np.ptp(p, axis=0)
     surface = p[f[corner < 0]].mean(axis=1)
     for kind in LENSES:
@@ -433,14 +641,30 @@ def optics(scene, p, f, corner):
             pos, facing = result[key]
             if facing[2]*direction < .15:
                 facing = np.array([0., 0., direction])
-            # Project to the nearest visible fascia. Keep authored KHR nodes unchanged.
-            d = surface-pos
+            # Project to the actual emissive shape when present, including
+            # guides with hollow centres. Never change authored KHR nodes.
+            right = unit(np.cross([0, 1, 0], facing))
+            up = np.cross(facing, right)
+            u, v = (.092 if kind in ('head', 'tail') else .045), .038
+            candidates = surface
+            if guides[key]:
+                shape = p[np.concatenate(guides[key])]
+                candidates = shape.mean(axis=1)
+                points = shape.reshape(-1, 3)
+                # Measured half-width and height, in the locator's own plane.
+                # Keep the loader's nonzero-axis invariant even for a single LED.
+                u = max(.008, np.ptp(points @ right)*.5)
+                v = max(.006, np.ptp(points @ up)*.5)
+                if key not in banks:
+                    pos = (points.min(0) + points.max(0))*.5
+            d = candidates-pos
             closest = np.argmin(d[:, 0]**2+d[:, 1]**2+.32*d[:, 2]**2)
-            result[key] = surface[closest], facing
-    return result, photometry, authored
+            center = candidates[closest] if candidates[closest, 0]*sign > 0 else pos
+            result[key] = center, facing, right*u, up*v
+    return result, photometry, parts, assigned
 
 
-def reduce_mesh(p, uv, f, cell):
+def reduce_mesh(p, uv, f, cell, protected=None):
     if not cell or len(f) < 160:
         return f
     # Reuse actual vertex samples and avoid collapsing across large UV discontinuities.
@@ -448,7 +672,10 @@ def reduce_mesh(p, uv, f, cell):
     uv_grid = np.floor(uv/(.13 if cell < .02 else .26)).astype(np.int32)
     key = np.ascontiguousarray(np.column_stack((grid, uv_grid))).view('V20').ravel()
     _, first, ids = np.unique(key, return_index=True, return_inverse=True)
-    reduced = first[ids.ravel()[f]]
+    representatives = first[ids.ravel()]
+    if protected is not None:
+        representatives[protected] = np.flatnonzero(protected)
+    reduced = representatives[f]
     a, b, c = reduced.T
     reduced = reduced[(a != b) & (b != c) & (a != c)]
     return reduced if len(reduced) else f
@@ -727,7 +954,7 @@ def cook(path, target, *, npc=False, public_transport=False):
     corner, hubs, bases, fitted = running_gear(p, f, scene.meta, public_transport=public_transport)
     if fitted:
         print('  Fitted joined wheels ' + ', '.join(map(str, fitted)) + ' from tyre geometry', flush=True)
-    lights, photometry, authored = optics(scene, p, f, corner)
+    lights, photometry, optical, assigned = optics(scene, p, f, corner)
     coatings, coverage = ({}, None) if npc else paint_labels(scene, p, uv, color, f, material, corner)
     width, height, length = np.ptp(p, axis=0)
     ride = max(height*.375, hubs[:, 3].max()+.09)
@@ -756,13 +983,35 @@ def cook(path, target, *, npc=False, public_transport=False):
                  extras=node.get('extras', {}))
     totals = []
     draws = {}
+    lamp_meshes = {}
+    body_faces = (corner == -1) & ~assigned
+    # Freeze the adjacent shell too. A simplified gasket or body edge can
+    # otherwise bridge an aperture, including the high brake strip.
+    protected = np.zeros(len(p), bool)
+    if optical:
+        # Keep the seam band narrow so remote LODs can still reduce the
+        # broad bonnet, bumper and deck surfaces around each opening.
+        points = p[np.unique(f[assigned])]
+        border = cKDTree(points)
+        for start in range(0, len(p), 65536):
+            chunk = p[start:start+65536]
+            dist, _ = border.query(chunk, distance_upper_bound=.009)
+            protected[start:start+len(chunk)] = np.isfinite(dist)
     for level in range(3):
-        total = 0
-        for (kind, side), (pos, facing) in lights.items():
+        # Share the exact light guide and liner geometry among LODs. A 38 mm
+        # body clustering cell can erase both arms of an LED loop.
+        total = int(assigned.sum())
+        for name, batches in optical.items():
+            node_name = f'LOD{level}/{name}'
+            if not level:
+                lamp_meshes[name] = len(out.g['meshes'])
+                draws[name] = out.mesh(node_name, np.zeros(3), p, normal, uv, color, batches, origin=offset)
+            else:
+                out.node(node_name, np.eye(4), mesh=lamp_meshes[name])
+        for (kind, side), (pos, facing, span, cross_span) in lights.items():
             basis = np.eye(4)
-            right = unit(np.cross([0, 1, 0], facing))
-            basis[:3, 0] = right*(.092 if kind in ('head', 'tail') else .045)
-            basis[:3, 1] = np.cross(facing, right)*.038
+            basis[:3, 0] = span
+            basis[:3, 1] = cross_span
             basis[:3, 2] = facing
             basis[:3, 3] = pos-offset
             out.node(f'Optics/{level}/{kind}/' + ('pos' if side else 'neg'), basis)
@@ -770,37 +1019,22 @@ def cook(path, target, *, npc=False, public_transport=False):
             body = group == -1
             origin = offset if body else hubs[group, :3]
             parts = defaultdict(list)
-            for mat in np.unique(material[corner == group]):
-                triangles = f[(corner == group) & (material == mat)]
+            faces = body_faces if body else corner == group
+            for mat in np.unique(material[faces]):
+                triangles = f[faces & (material == mat)]
                 # LOD0 retains the original triangle stream. Avoid a full, redundant
                 # index sort and temporary vertex arrays for the most expensive level.
                 tri = triangles
                 if level:
                     ids, local = np.unique(triangles.ravel(), return_inverse=True)
                     cell = (0, .014, .038)[level]*(1 if body else .58)
-                    tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell)]
+                    freeze = protected[ids] if body else None
+                    tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell, freeze)]
                 total += len(tri)
                 if not body:
                     parts[f'wheel{group}'].append((int(mat), 'Tyre', tri))
                     continue
-                # Partition existing triangles. No duplicate surfaces or floating lens cards.
-                center = np.empty((len(tri), 3), dtype=p.dtype)
-                for start in range(0, len(tri), 131072):
-                    block = tri[start:start+131072]
-                    center[start:start+len(block)] = p[block].mean(axis=1)
-                assigned = np.zeros(len(tri), bool)
-                for (kind, side), (pos, facing) in lights.items():
-                    if scene.lights and (kind, side) not in authored:
-                        continue
-                    major = kind in ('head', 'tail')
-                    dx, dy, dz = (center-pos).T
-                    mask = ((dx/(.095 if major else .04))**2 + (dy/(.05 if major else .034))**2 +
-                            (dz/.095)**2 <= 1.) & ~assigned
-                    if mask.any():
-                        parts[PANELS[kind]+('_pos' if side else '_neg')].append((int(mat), LENSES[kind], tri[mask]))
-                        assigned |= mask
-                if (~assigned).any():
-                    parts['body'].append((int(mat), coatings.get(int(mat), 'Satin exterior'), tri[~assigned]))
+                parts['body'].append((int(mat), coatings.get(int(mat), 'Satin exterior'), tri))
             require(('body' if body else f'wheel{group}') in parts, 'Incomplete body or wheels')
             for name, batches in parts.items():
                 draws[name] = max(draws.get(name, 0), out.mesh(f'LOD{level}/{name}', origin-offset,
@@ -824,5 +1058,6 @@ def cook(path, target, *, npc=False, public_transport=False):
     out.save(target)
     return dict(id=str(scene.meta['id']), name=str(scene.meta['name']), spec=np.round(spec, 7).tolist(),
                 trafficSize=category, ratings=ratings, triangles=totals, photometry=photometry, lights=len(scene.lights), images=len(out.g.get('images', [])),
+                lampSurfaces=sorted({surface for batches in optical.values() for _, surface, _ in batches}),
                 fittedWheels=fitted, steeringRemovedDegrees=[
                     round(float(np.degrees(np.arctan2(b[2, 0], b[0, 0]))), 2) if b is not None else 0. for b in bases])

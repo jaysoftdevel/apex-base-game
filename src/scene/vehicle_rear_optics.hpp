@@ -43,12 +43,49 @@ inline float npcRearRange(float reach,float fog) {
     return rf::mix(std::max(reach,275.f),128.f,mist);
 }
 
-inline float npcRearIntensity(float metres,float night,float fog,float reach,float brake) {
+// A single visibility envelope drives real emissive triangles, unresolved
+// optics and road illumination. The footprint shrinks with distance, then
+// the outer part of the weather-dependent horizon blends to zero.
+inline float npcRearVisibility(float metres,float fog,float reach) {
     const float horizon=npcRearRange(reach,fog);
-    const float rangeFade=1.f-rearRamp(horizon*.83f,horizon,metres);
-    const float relative=metres/rf::mix(345.f,518.f,night);
-    const float signal=rf::mix(.83f,1.22f,night)+brake*rf::mix(.52f,.78f,night);
-    return signal*rangeFade/(1.f+relative*relative);
+    const float fade=1.f-rearRamp(.56f*horizon,horizon,metres);
+    const float relative=metres/rf::mix(246.f,117.f,rearRamp(.59f,.93f,fog));
+    return fade/(1.f+relative*relative);
+}
+
+inline float npcRearIntensity(float metres,float night,float fog,float reach,float brake) {
+    const float signal=rf::mix(.98f,1.22f,night)+brake*rf::mix(.52f,.78f,night);
+    return signal*npcRearVisibility(metres,fog,reach);
+}
+
+// A literal KHR emitter for every LED is useful up close. At traffic
+// distances combine each bank while keeping its total light output.
+inline float npcRearBankBlend(float metres,unsigned quality) {
+    const float near=11.f+3.f*float(quality);
+    return rearRamp(near,near*2.f,metres);
+}
+
+inline float npcMirrorReach(float film,float mirrorDistance) {
+    // The local light's influence volume must include the mirror point,
+    // especially for a low cockpit camera. Only its culling range changes.
+    // The receiver shader applies inverse square, Fresnel and roughness.
+    return rearRamp(0.f,.06f,film)*(2.f+1.53f*mirrorDistance);
+}
+
+struct RearPlane { rf::V3 ground{},normal{}; };
+template<class Wheels>
+inline RearPlane rearPlane(const Wheels& wheels,const rf::Mat4& pose,float ride) {
+    RearPlane plane;
+    float support=0.f;
+    for (unsigned j=2;j<wheels.size();++j) {
+        const auto& wheel=wheels[j];
+        const float weight=wheel.grounded?wheel.contactBlend*rf::clamp((wheel.normal.y-.55f)/.32f):0.f;
+        plane.ground+=wheel.contact*weight;
+        plane.normal+=wheel.normal*weight;
+        support+=weight;
+    }
+    if (support>.01f) return {plane.ground/support,rf::normalized(plane.normal)};
+    return {rf::transformPoint(pose,{0,-ride,0}),rf::normalized(rf::transformVector(pose,{0,1,0}))};
 }
 
 } // namespace relay::scene_detail

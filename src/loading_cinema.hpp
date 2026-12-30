@@ -45,13 +45,20 @@ class LoadingClock {
     using Clock=std::chrono::steady_clock;
     static constexpr auto interval=std::chrono::nanoseconds(16666667);
     Clock::time_point previous_{},due_{};
+    Clock::time_point resume_{};
     bool first_=true;
 public:
     float elapsed{},delta{};
+    // If rendering or Present consumed almost the entire refresh, give
+    // asset uploads a window before starting another expensive frame.
+    // Still pump input on every update. Forced captures bypass this gate.
+    void presented(Clock::time_point now) {
+        resume_=now+std::chrono::milliseconds(6);
+    }
     bool sample(Clock::time_point now,bool force=false) {
         // Phase lock to 60 Hz. Small variations in polling/VSYNC must not
         // accumulate into a missed refresh. A late frame never queues a burst.
-        if (!first_ && !force && (now+std::chrono::microseconds(550)<due_ ||
+        if (!first_ && !force && (now<resume_ || now+std::chrono::microseconds(550)<due_ ||
             now-previous_<std::chrono::milliseconds(10))) return false;
         delta=first_?0.f:std::clamp(std::chrono::duration<float>(now-previous_).count(),0.f,1.f/30.f);
         elapsed+=delta;

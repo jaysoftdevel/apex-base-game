@@ -2,6 +2,7 @@
 #include "city_preload.hpp"
 #include "load_progress.hpp"
 #include "loading_screen.hpp"
+#include <frontier/jobs.hpp>
 #include <iostream>
 #include <tuple>
 
@@ -127,13 +128,36 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
     };
     if (!ready && loadingScreen_ && !cityPreload_)
         startCityPreload(start.value_or(layout_.event(Venue::River).position));
+    // While Glassport builds on its worker, let the existing vehicle worker
+    // decode the exact spawn fleet. Both dispatchers are pumped on the owner
+    // thread, outside each other's staging scopes. No race state escapes here.
+    std::size_t overlapped=0;
     if (ready) {
         if (start) warmDistrict(*start,radius);
     } else if (cityPreload_) {
+        const bool overlap=loadingScreen_ && race && race->openWorld() && rf::availableHardwareThreads()>=4u;
+        const auto fleet=overlap?scene_.pendingDrivingVehicles(*race):std::vector<CarClass>{};
+        // Measure the actual wait after the menu. Phase names are supplied
+        // by the worker and are valid only for the duration of a callback.
+        auto since=Clock::now();
+        std::string waitingFor;
+        const auto timedPhase=[&](std::string_view phase) {
+            if (phase==waitingFor) return;
+            const auto now=Clock::now();
+            if (!waitingFor.empty())
+                std::clog<<"Apex Relay city stage  "<<waitingFor<<"  "
+                    <<std::chrono::duration_cast<std::chrono::milliseconds>(now-since).count()<<" ms wait\n";
+            waitingFor=phase;
+            since=now;
+        };
         auto preloaded=cityPreload_->finish([&](std::string_view phase,float completion) {
+            timedPhase(phase);
             cityProgress(phase,completion*.90f);
             abort();
+            if (overlapped<fleet.size() && scene_.stepDrivingVehicle(fleet[overlapped]))
+                ++overlapped;
         });
+        timedPhase({});
         cityPreload_.reset();
         scene_.prepare(cityProgress,preloadOrigin_,std::move(preloaded),preloadOrigin_);
         abort();
@@ -158,7 +182,7 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
         std::clog<<"Apex Relay world entry  "
             <<std::chrono::duration_cast<std::chrono::milliseconds>(preparedAt-started).count()
             <<" ms city wait, "<<std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-preparedAt).count()
-            <<" ms vehicles and traffic\n";
+            <<" ms vehicles and traffic, "<<overlapped<<" models ready during city build\n";
 }
 
 void Game::prepareDrivingView(Race& drive,const WeatherFrame& weather,bool headlights,

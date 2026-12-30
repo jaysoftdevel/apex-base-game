@@ -1,8 +1,52 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.167 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.171 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## Vehicle lights in 0.1.77
+
+The GLB importer keeps the LED guides, projectors, stop prisms, seals and optical liners aligned across all three mesh levels. Loading scenes use the running lights with the brakes released. In the garage and on the road each headlamp projects one low beam with a 90° horizontal spread, a low upper cutoff and soft edges. Separate guide segments stay visible without projecting extra spots. The original KHR sources remain available to the importer and inspection tools.
+
+NPC rear lights and their road illumination use the same distance and fog fade. Where individual LEDs become too small to resolve, the renderer merges their contribution by lamp bank while keeping the high stop separate. A wet reflection depends on the road surface, the camera, the lens height and the road slope. It can be much dimmer than the visible lamp, especially in the distance.
+
+### Verify the vehicle input
+
+For the segmented 17 Spar, use the 63-source GLB in `car-assets/assets/vehicles/player/17-Spar.glb`. Keep one active copy per model. The build gives the existing extracted fleet precedence over the external archive tree in `car-assets/vehicle-zips/assets/vehicles`. If you maintain ZIP sources, update the corresponding archive as well. This patch leaves your GLBs and archives untouched.
+
+Rebuild after applying the update. The changed processor invalidates old vehicle conversions automatically. The first build can take longer. In `build/release/glb-cars/vehicle-report.txt` on Linux or `build/win/glb-cars/vehicle-report.txt` on Windows, look for the model name followed by `63 KHR sources`, `Daytime ring`, `Head projector`, `Tail lens` and `Stop lens`. The 12-source export lacks the segmented registration data. Other vehicles will have their own counts.
+
+The original 17 Spar geometry at the highest detail level remains at 2,445,640 triangles. Preserving the optical assemblies and their adjacent edges brings its two reduced levels to 1,003,701 and 542,129 triangles. The assemblies share mesh data across levels. Graphics presets are unchanged.
+
+## Building façades and texture streaming in 0.1.77
+
+As you approach a building, the distant shell covers the detailed wall while its first colour map loads. The shell fades away more slowly if that map is late. Window trim, glass and other attached details fade in with distance and time. The building keeps an opaque surface for depth testing. A quick reversal can bring back the skyline without immediately discarding the nearby geometry.
+
+The streamer requests a small wall preview first, up to 256 px or 128 px under pressure. It fills in finer colour, normal and surface maps as the new view settles. Moving from a 64 px texture to 1024 px takes about 420 ms at normal frame rates. Each displayed frame advances the fade by at most 33 ms, so one slow frame cannot skip it. The final texture limits and graphics presets remain unchanged.
+
+Repeated visible requests can use spare upload time within the existing burst limit. Preparation skips unused night mask levels and groups small maps to reduce render thread handoffs. Larger uploads stay separate so the loading animation can run between them.
+
+## Open-world entry and sharp turns in 0.1.76
+
+The loader reuses repeated road and kerb samples, checks nearby obstacles during city placement and hands small mesh uploads to the graphics thread in groups. It keeps the same geometry, detail levels and draw distances. During free roam the game spreads route prediction across frames, limits the cost of indexing new scenery, and keeps recently prepared meshes available for a quick change of direction within the existing memory budget.
+
+The first open-world load saves the terrain in groups of eight tiles. A complete repeat load from the same spawn can print `Apex Relay terrain  7744/7744 startup tiles reused from disk`. A different spawn can change which groups need full detail. Missing, damaged or incompatible groups rebuild on demand. The loader checks for 1 GiB of free space before enabling writes. Allow about 589 MiB of extra storage for the current world.
+
+The cache lives under `$XDG_CACHE_HOME/jsd/glassport-terrain` on Linux (normally `~/.cache/jsd/glassport-terrain`) or `%LOCALAPPDATA%\JSD\glassport-terrain` on Windows. You can delete this directory with the game closed. Setting `JSD_TEXTURE_CACHE=0` disables both terrain and texture caching.
+
+## LED light guides in 0.1.75
+
+The vehicle importer preserves identified projector, running light, tail guide and brake cell geometry at each detail level. The renderer uses the emitting area for close illumination and reflections. Each road projector retains its own direction, output, cutoff and range. The default traffic rig now uses two headlamp banks and follows measured lens contours nearby.
+
+Use the updated 17-Spar GLB for the shaped light rig. Replace the existing player model in the source fleet before rebuilding. See [vehicle lighting](VEHICLES.md#led-light-guides) for the node layout and the difference between the standard GLB lights and the extended in-game surfaces.
+
+## Open-world loading in 0.1.74
+
+Terrain tiles are prepared concurrently on systems with four or more logical CPUs. Uploads still follow map order. While the city is loading, the selected car and the existing traffic roster can start decoding on their own worker. The graphics preset, draw distances, texture sizes, LODs, lighting, spawn radius and readiness checks are unchanged.
+
+Generated paving maps and compressed vehicle textures can be reused between launches. The cache uses up to about 600 MiB under `$XDG_CACHE_HOME/jsd/texture-build` (normally `~/.cache/jsd/texture-build`) or `%LOCALAPPDATA%\JSD\texture-build`. Missing, stale or damaged entries are regenerated. The directory can be removed with the game closed. Set `JSD_TEXTURE_CACHE=0` to skip both reads and writes for comparison.
+
+For timings, use the same saved position, car, preset and time spent in the menu. The log shows the time spent waiting for each remaining city stage, the number of models completed in parallel, remaining vehicle preparation and the final driving view. A stage may already be finished when you enter Open World.
 
 ## First-person driving in 0.1.73
 

@@ -100,6 +100,147 @@ class Cars(unittest.TestCase):
         with self.assertRaisesRegex(Exception, 'spot cone'):
             self.build()
 
+    def test_complete_led_shapes_survive_cooking_and_lods(self):
+        import numpy as np
+        from glb_vehicle import Scene, cook
+
+        fixture(self.a, 'lamps')
+        raw = self.a.read_bytes()
+        split = 20 + struct.unpack_from('<I', raw, 12)[0]
+        doc, binary = json.loads(raw[20:split]), bytearray(raw[split+8:])
+        doc['materials'] = []
+        doc['meshes'][0]['name'] = 'Fascia'
+
+        def add(name, triangles):
+            xyz = np.asarray(triangles, '<f4').reshape(-1, 3)/2
+            i = len(doc['bufferViews'])
+            doc['bufferViews'].append(dict(buffer=0, byteOffset=len(binary), byteLength=xyz.nbytes))
+            binary.extend(xyz.tobytes())
+            doc['accessors'].append(dict(bufferView=i, count=len(xyz), type='VEC3', componentType=5126))
+            doc['materials'].append(dict(name=name))
+            doc['meshes'][0]['primitives'].append(dict(attributes={'POSITION': i}, material=i-1))
+
+        # Closed and open ribbons narrower than either LOD reduction grid.
+        def strip(x, z, angle):
+            t = np.linspace(0, angle, 121)
+            a = np.column_stack((x+.2*np.cos(t), .7+.06*np.sin(t), np.full(len(t), z)))
+            b = a + np.column_stack((.003*np.cos(t), .003*np.sin(t), np.zeros(len(t))))
+            return np.stack((a[:-1], b[:-1], b[1:], a[:-1], b[1:], a[1:]), axis=1)
+        ring = strip(.56, -2.302, 2*np.pi)
+        add('Taillight LED', ring)
+        add('Headlight DRL', strip(-.56, 2.302, 1.45*np.pi))
+        # Two disconnected prisms share one material and one primitive.
+        a = np.array([[.46, .71, -2.305], [.45, .68, -2.305], [.47, .68, -2.305]])
+        add('Fused silica', [a, a+[.21, 0, 0]])
+        add('CHMSL brake lens', a+[-.46, .6, .95])
+        add('Body Paint', a+[.10, 0, .003])
+        add('Head projector', a+[-.96, 0, 4.61])
+        ext = 'KHR_lights_punctual'
+        defs = []
+        doc.update(extensionsUsed=[ext], extensions={ext: dict(lights=defs)})
+        extras = []
+        for role, x, cd in [('taillight', .36, 7), ('taillight', .76, 2),
+                            ('reverse', .46, 1), ('rear_signal', .67, 1)]:
+            extra = dict(vehicleLight=dict(role=role, sourceSpan=[.04, 0, 0], sourceCrossSpan=[0, .003, 0]))
+            if role != 'taillight':
+                extra['opticalRegistration'] = dict(emitterMesh='Fascia', element='silica')
+            extras.append(extra)
+            doc['nodes'][0]['children'].append(len(doc['nodes']))
+            doc['nodes'].append(dict(translation=[x/2, .35, -1.16], extras=extra,
+                                     extensions={ext: dict(light=len(defs))}))
+            defs.append(dict(type='point', intensity=cd))
+        doc['buffers'][0]['byteLength'] = len(binary)
+        header = json.dumps(doc).encode()
+        header += b' '*(-len(header)%4)
+        self.a.write_bytes(raw[:8]+struct.pack('<II4s', 28+len(header)+len(binary), len(header), b'JSON')+
+                           header+struct.pack('<I4s', len(binary), b'BIN\0')+binary)
+        output = self.root/'cooked.glb'
+        row = cook(self.a, output)
+        self.assertEqual(row['photometry'][3][-1], 7)
+        self.assertEqual(row['triangles'], [60+480+5]*3)
+        self.assertEqual(row['lights'], 4)
+        self.assertTrue({'Daytime ring', 'Head projector', 'Tail lens', 'Stop lens'} <= set(row['lampSurfaces']))
+        report = cars.BatchReport(self.root)
+        report.success('fixture.glb', 'cached', dict(row, role='player'), output.stat().st_size)
+        report.finish()
+        self.assertIn('4 KHR sources', (self.root/'vehicle-report.txt').read_text())
+        self.assertEqual(json.loads((self.root/'vehicle-report.json').read_text())['models'][0]['lampSurfaces'],
+                         row['lampSurfaces'])
+        scene = Scene(output)
+        self.assertEqual([node['extras'] for node, _ in scene.lights], extras)
+        self.assertEqual(scene.g['extensions'][ext]['lights'], defs)
+        for node, transform in scene.lights:
+            info = node['extras']['vehicleLight']
+            np.testing.assert_allclose(transform[:3, :3] @ info['sourceSpan'], [.08, 0, 0])
+            np.testing.assert_allclose(transform[:3, :3] @ info['sourceCrossSpan'], [0, .006, 0])
+        nodes = {n['name']: n for n in scene.g['nodes']}
+        for level in range(3):
+            matrix = np.asarray(nodes[f'Optics/{level}/tail/pos']['matrix']).reshape(4, 4)
+            self.assertAlmostEqual(np.linalg.norm(matrix[0, :3]), .203, places=5)
+            self.assertAlmostEqual(np.linalg.norm(matrix[1, :3]), .063, places=5)
+
+            def groups(name):
+                mesh = scene.g['meshes'][nodes[f'LOD{level}/{name}']['mesh']]
+                return {scene.g['materials'][pr['material']]['name']: pr for pr in mesh['primitives']}
+            self.assertEqual(set(groups('headlamp_neg')), {'Daytime ring', 'Head projector'})
+            rear = groups('taillamp_pos')
+            self.assertEqual(set(rear), {'Tail lens', 'Reverse lens'})
+            self.assertEqual(set(groups('rear_deck')), {'Stop lens'})
+            turn = groups('signal_rear_pos')['Indicator lens']
+            self.assertAlmostEqual(scene.read(turn['attributes']['POSITION'], [3])[:, 0].mean(), .67)
+            self.assertAlmostEqual(scene.read(rear['Reverse lens']['attributes']['POSITION'], [3])[:, 0].mean(), .46)
+            for pr in (rear['Tail lens'], groups('headlamp_neg')['Daytime ring']):
+                self.assertEqual(scene.g['accessors'][pr['indices']]['count'], 720)
+            source = scene.read(rear['Tail lens']['attributes']['POSITION'], [3])
+            np.testing.assert_allclose(source+[0, row['spec'][3], 0], ring.reshape(-1, 3), atol=1e-6)
+
+    def test_registered_prism_ribs_and_legacy_liners(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from glb_vehicle import optical_parts
+
+        # A separate red rib 1 mm in front of a brake prism must light with
+        # it. The identical material on a bezel outside that prism must not.
+        p = np.array([[.50, .70, -2.1], [.54, .70, -2.1], [.52, .74, -2.1]])
+        rib = np.array([[.518, .711, -2.101], [.522, .711, -2.101],
+                        [.520, .718, -2.101], [.520, .715, -2.1005]])
+        p = np.vstack([p, rib, rib+[.06, 0, 0], p+[.00, 0, -.01],
+                       p+[.05, 0, .04], p+[.10, 0, .05], p+[.00, 0, .03]])
+        tetra = np.array([[3, 4, 5], [3, 4, 6], [3, 5, 6], [4, 5, 6]])
+        f = np.vstack([[[0, 1, 2]], tetra, tetra+4, np.arange(11, 23).reshape(4, 3)])
+        materials = [dict(name='Tail micro prism'), dict(name='Taillight optical red'),
+                     dict(name='Tinted enclosure', alphaMode='BLEND'), dict(name='Lamp seal'),
+                     dict(name='Lamp reveal trim'), dict(name='Taillight light guide')]
+        spans = [(0, 1), (1, 9), (9, 10), (10, 11), (11, 12), (12, 13)]
+        scene = SimpleNamespace(g=dict(materials=materials),
+                                primitive_ranges=[(slice(a, b), i, 'Taillight L', '')
+                                                  for i, (a, b) in enumerate(spans)])
+        binding = [('stop', p[0], 'Taillight L', 'micro prism')]
+        parts, assigned, guides = optical_parts(scene, p, f, np.full(len(f), -1), binding)
+        self.assertTrue(assigned.all())
+        result = {(i, label): faces for i, label, faces in parts['taillamp_pos']}
+        np.testing.assert_array_equal(result[1, 'Stop lens'], tetra)
+        np.testing.assert_array_equal(result[1, 'Optical liner'], tetra+4)
+        self.assertIn((0, 'Stop lens'), result)
+        self.assertIn((2, 'Tail cover'), result)
+        self.assertIn((3, 'Optical housing'), result)
+        self.assertIn((4, 'Optical housing'), result)
+        self.assertIn((5, 'Tail lens'), result)
+        self.assertEqual(len(np.concatenate(guides['tail', 1])), 2)
+        self.assertEqual(len(np.concatenate(list(result.values()))), len(f))
+
+    def test_aperture_seam_survives_body_clustering(self):
+        import numpy as np
+        from glb_vehicle import reduce_mesh
+        p = np.array([[.5, .7, -2], [.501, .7, -2], [.5, .701, -2], [1., 1., 1.], [0., 0., 0.]])
+        triangles = np.array([[0, 1, 2], [0, 3, 4]]*100)
+        uv = np.zeros((len(p), 2))
+        for cell in (.014, .038):
+            frozen = np.array([True, True, True, False, False])
+            reduced = reduce_mesh(p, uv, triangles, cell, frozen)
+            np.testing.assert_array_equal(reduced, triangles)
+            self.assertLess(len(reduce_mesh(p, uv, triangles, cell)), len(triangles))
+
     def test_paint_on_every_lod_and_wheels_protected(self):
         fixture(self.a, 'stock')
         self.build()

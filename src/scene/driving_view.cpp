@@ -416,30 +416,56 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float npcTailLampGain=trafficRunningGain(tailNight);
     const float npcTailFill=rf::mix(.27f,.16f,npcHeadlights);
     constexpr unsigned farDetail=vehicleMeshLods-1u;
-    const float reflectionReach=rearReflectionReach(lighting.rearRoadFilm);
-    const unsigned reflectionBudget=std::array{1u,2u,3u,4u}[options_.localLights];
-    std::array<RearLights,5> rearCandidates{};
-    auto rearReflectors=std::span(rearCandidates).first(reflectionBudget+1u);
+    const auto authoredNpc=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
+                               float distance,unsigned index,unsigned indicators,float reach,float spawn) {
+        if (!lightsEnabled || !art.hasAuthoredLights()) return;
+        const VehicleLampState state{npcHeadlights>0.f,vehicle.brake>.015f,vehicle.gear<0,indicators};
+        const float detail=1.f-npcRearBankBlend(distance,options_.localLights);
+        const float rearFade=spawn*npcRearVisibility(distance,weather.fog,reach)*detail;
+        // The wet specular point can lie beyond a short KHR culling range.
+        // Bound the near-field LEDs by the same axle plane as the far banks.
+        float radius=0.f;
+        if (rearFade>0.f && lighting.rearRoadFilm>0.f) {
+            const auto& spec=vehicle.spec();
+            const auto plane=rearPlane(vehicle.wheels,pose,spec.ride);
+            const auto chassis=pose*rf::compose({0,0,-spec.massCenter()});
+            for (unsigned bank=0;bank<3;++bank) {
+                const auto& lamp=art.rearBank(bank,state);
+                if (lamp.intensity<=0.f) continue;
+                const auto mirror=rearMirror(rf::transformPoint(chassis,lamp.position),
+                    camera.position,plane.ground,plane.normal);
+                radius=std::max(radius,npcMirrorReach(lighting.rearRoadFilm,mirror.range));
+            }
+        }
+        art.drawAuthoredLights(pose,state,index,rearFade,spawn,radius,
+            lighting.beamScattering*.085f*(1.f-smooth(24.f,84.f,distance)));
+    };
+    const auto npcLensGain=[&](VehicleLook& look,float distance,float reach,float bodyReach,float spawn) {
+        // Fade the last subpixel triangles into the bank proxy *before* the
+        // vehicle mesh retires. Do not apply this second taper to its spill.
+        const float gain=spawn*npcRearVisibility(distance,weather.fog,reach)*
+            (1.f-smooth(.78f*bodyReach,bodyReach,distance));
+        look.brakeLampGain=1.26f*gain;
+        look.tailLampGain=npcTailLampGain*gain;
+        look.rearLampFill=npcTailFill*gain;
+    };
     const auto queueNpcRear=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
-                               float distance,unsigned lod,unsigned index,float reach,float visibility) {
-        if (art.hasAuthoredLights() || !lightsEnabled || visibility<=0.f ||
-            (vehicle.damage.missing(CrashPart::LeftTaillight) && vehicle.damage.missing(CrashPart::RightTaillight)
-             && !art.brakes(lod).stop.count)) return;
+                               float distance,unsigned lod,unsigned index,float reach,float spawn) {
+        if (!index || !lightsEnabled || spawn<=0.f) return;
+        const float fade=npcRearVisibility(distance,weather.fog,reach);
+        if (fade<=0.f) return;
         const RearLights rear{&art,&vehicle.damage,pose,lod,index,distance,
-            smooth(.015f,.86f,vehicle.brake),npcHeadlights,visibility,camera.position,vehicle.wheels};
-        if ((rear.brake>0.f || tailNight*rear.running>0.f) && distance<55.f)
-            drawRearLensGlow(rear,1.26f*(1.f-smooth(24.f,55.f,distance)),tailNight);
-        addNpcRearGlow(rear,viewBounds,pixelsAtOneMetre,tailNight,weather.fog,reach);
-        if (distance>=reflectionReach) return;
-        if (lighting.rearRoadFilm<=0.f && (options_.geometry<3u || options_.localLights<3u ||
-            (rear.running<=0.f && rear.brake<=0.f))) return;
-        // Front-facing traffic cannot contribute a rear reflection toward
-        // this eye. Do not let it evict an in-view light from the wet budget.
-        if (rf::dot(camera.position-rf::transformPoint(pose,{}),rf::transformVector(pose,{0,0,-1}))<=0.f) return;
-        const auto area=rf::transformPoint(pose,{0.f,-.62f,-6.5f});
-        if (!viewBounds.sees(area,{5.5f,3.8f,12.f},reflectionReach+12.f)) return;
-        auto farthest=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
-        if (distance<farthest->distance) *farthest=rear;
+            smooth(.015f,.86f,vehicle.brake),npcHeadlights,spawn,camera.position,vehicle.wheels};
+        if (fxEnabled) {
+            if (!art.hasAuthoredLights() && (rear.brake>0.f || tailNight*rear.running>0.f) && distance<55.f)
+                drawRearLensGlow(rear,1.26f*fade*(1.f-smooth(24.f,55.f,distance)),tailNight);
+            addNpcRearGlow(rear,viewBounds,pixelsAtOneMetre,tailNight,weather.fog,reach);
+        }
+        // Every visible rear bank has a receiver. Presets affect how soon
+        // we combine the LEDs, never which cars can reflect in wet asphalt.
+        if (lighting.rearRoadFilm<=0.f && !art.hasAuthoredLights() &&
+            (options_.geometry<3u || options_.localLights<3u)) return;
+        drawRearLightSpill(rear,lighting.rearRoadFilm,fade);
     };
     const bool refinedVehicles=options_.geometry>=3u && options_.materialDetail>=3u;
     const auto paintFilm=[&](const Vehicle& vehicle,V3 center) {
@@ -484,8 +510,10 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (squared>reach*reach) continue;
         const float distance=std::sqrt(squared);
         auto& art=i?vehicleArt(vehicle.model):playerArt;
-        if (lightsEnabled) art.drawAuthoredLights(pose,
-            {i?npcHeadlights>0.f:bool(race.carLights),vehicle.brake>0.f,vehicle.gear<0,race.litIndicators(i)},i);
+        if (i) authoredNpc(art,vehicle,pose,distance,i,race.litIndicators(i),racerTailReach,1.f);
+        else if (lightsEnabled) art.drawAuthoredLights(pose,
+            {bool(race.carLights),vehicle.brake>0.f,vehicle.gear<0,race.litIndicators(i)},i,
+            1.f,1.f,0.f,.62f*lighting.beamScattering);
         if (i && squared>15.f*15.f &&
             !viewBounds.sees(center,{vehicle.spec().length*.5f,1.f,vehicle.spec().length*.5f},reach,3.f)) {
             if (visibleHeadlightSpill(center,pose,distance))
@@ -509,9 +537,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (i) {
             look.npc=true;
             look.headlampGain=trafficHeadlampGain(tailNight);
-            look.brakeLampGain=1.26f;
-            look.tailLampGain=npcTailLampGain;
-            look.rearLampFill=npcTailFill;
+            npcLensGain(look,distance,racerTailReach,racerBodyReach,1.f);
             look.frontLampFill=npcFrontLights-npcHeadlights;
         } else {
             // Keep the running optic distinct from braking under night exposure.
@@ -585,9 +611,8 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (distance>reach) continue;
         const unsigned index=fieldSize+traffic.id;
         auto& art=vehicleArt(vehicle.model);
-        if (lightsEnabled) art.drawAuthoredLights(pose,
-            {npcHeadlights>0.f,vehicle.brake>0.f,vehicle.gear<0,traffic.litIndicators()},index);
         const float lightFade=smooth(0.f,.7f,traffic.lightFadeSeconds);
+        authoredNpc(art,vehicle,pose,distance,index,traffic.litIndicators(),trafficTailReach,lightFade);
         const auto& bounds=vehicle.spec();
         const float halfLength=std::max(2.8f,bounds.length*.61f);
         if (distance>12.f && !viewBounds.sees(center,{halfLength,bounds.height,halfLength},reach,3.f)) {
@@ -608,9 +633,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
             vehicle.spoilerDeployment};
         look.npc=true;
         look.headlampGain=trafficHeadlampGain(tailNight)*lightFade;
-        look.brakeLampGain=1.26f*lightFade;
-        look.tailLampGain=npcTailLampGain*lightFade;
-        look.rearLampFill=npcTailFill*lightFade;
+        npcLensGain(look,distance,trafficTailReach,trafficBodyReach,lightFade);
         look.frontLampFill=npcFrontLights-npcHeadlights;
         const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
         const bool nearby=distance<=154.f;
@@ -637,11 +660,6 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         if (visibleHeadlightSpill(center,pose,distance))
             drawNpcBeam(art,lod,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
         queueNpcRear(art,vehicle,pose,distance,lod,index,trafficTailReach,lightFade);
-    }
-    const auto spare=std::ranges::max_element(rearReflectors,{},&RearLights::distance);
-    for (const auto& rear:rearReflectors) {
-        if (rear.art && &rear!=&*spare)
-            drawRearLightSpill(rear,lighting.rearRoadFilm,rearReflectionFade(rear.distance,reflectionReach,spare->distance));
     }
     gfx::Material coneMaterial;
     coneMaterial.roughness=.54f;

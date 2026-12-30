@@ -238,15 +238,63 @@ inline void resolveBuildingDetail(BuildingLod& tile,bool wanted,Request&& reques
     tile.detailed=ready;
 }
 
-// The solid representation always owns depth and shadows. For a short
-// band the camera also sees the old shell over it. Cap the handoff rate
-// when a late upload finishes inside that band, including while stopped.
-inline float facadeHandoff(float previous,float metres,float reach,float dt,bool preload) {
-    const float t=std::clamp((reach-metres)/std::max(18.f,.23f*reach),0.f,1.f);
-    const float target=t*t*(3.f-2.f*t);
+// Keep the full mesh group pinned for the last frames of a rapid retreat.
+// Bound that extra hold so a teleport cannot request the previous district.
+inline constexpr float facadeReleaseMargin=30.f;
+inline bool retainFacade(const BuildingLod& tile,float metres,float reach) {
+    return tile.detailBlend>0.f && metres<reach*buildingExitScale+facadeReleaseMargin;
+}
+
+inline float facadeCoverage(float metres,float reach,float width) {
+    const float t=std::clamp((reach-metres)/width,0.f,1.f);
+    return t*t*(3.f-2.f*t);
+}
+
+// Keep one opaque depth owner. The resident skyline covers that owner
+// until wall colour arrives. Slow the first part of the reveal for a cold
+// atlas, without making residency of optional maps a blocking condition.
+inline float facadeHandoff(float previous,float metres,float reach,float dt,bool preload,
+                           bool colorReady=true) {
+    const float target=facadeCoverage(metres,reach,std::max(30.f,.28f*reach));
     if (preload) return target;
-    const float step=std::clamp(dt,0.f,.06f)*3.2f;
+    const float rate=!colorReady && target>previous && previous<.32f?.78f:2.4f;
+    const float step=std::clamp(dt,0.f,.05f)*rate;
     return std::clamp(target,previous-step,previous+step);
+}
+
+// Only attached trim with a solid wall behind it may enter the blend pass.
+// Some roads and vegetation also use the architecture detail layer.
+inline bool facadeTrim(const StaticBatch& part) {
+    return part.buildingLod!=~0u && !part.coarse.value && !part.material.virtualTexture.value &&
+        (part.layer==SceneryLayer::ArchitectureDetail || part.layer==SceneryLayer::CloseDetail ||
+         (part.layer==SceneryLayer::Buildings && part.detailRange>0.f)) &&
+        (part.material.alphaMode==gfx::AlphaMode::Opaque || part.material.alphaMode==gfx::AlphaMode::Blend);
+}
+
+inline float trimHandoff(float& reveal,float metres,float reach,float dt,bool preload) {
+    // The distance term also applies on the way out. An asynchronous trim
+    // mesh that first arrives inside the band gets its own short reveal.
+    reveal=preload?1.f:std::min(1.f,reveal+std::clamp(dt,0.f,.05f)*3.2f);
+    return facadeCoverage(metres,reach,std::max(14.f,.31f*reach))*reveal*reveal*(3.f-2.f*reveal);
+}
+
+// A pane has a reflective contribution even where its tint is almost clear.
+// Ramp the coating and dielectric interface with the trim as well.
+inline void fadeFacadeTrim(gfx::Material& material,float opacity) {
+    material.alphaMode=gfx::AlphaMode::Blend;
+    material.albedo.a*=opacity;
+    material.grazingOpacity*=opacity;
+    if (material.glassIOR>=1.f) {
+        material.glassIOR=rf::mix(1.f,material.glassIOR,opacity);
+        material.glassReflectance*=opacity;
+        material.glassThickness*=opacity;
+    }
+    material.castShadow=material.castLocalShadow=false;
+    material.temporalReactive=true;
+}
+
+inline constexpr int facadePreviewEdge(int requested,bool pressure) {
+    return std::min(requested,pressure?128:256);
 }
 
 inline bool selectedBuildingLayer(const BuildingLod* tile,bool skyline) {
@@ -286,8 +334,9 @@ inline bool distantCityBatch(const WorldArt& world,const StaticBatch& batch) {
         const V3 offset=tile.center-batch.center;
         const float x=std::max(0.f,std::abs(offset.x)+tile.halfExtent.x-batch.halfExtent.x);
         const float z=std::max(0.f,std::abs(offset.z)+tile.halfExtent.z-batch.halfExtent.z);
-        const float margin=cityNearRange-buildingDetailReach(richBuildingRanges.back(),tile.halfExtent.y)*buildingExitScale;
-        static_assert(cityNearRange>richBuildingRanges.back()*1.20f*buildingExitScale);
+        const float margin=cityNearRange-facadeReleaseMargin-
+            buildingDetailReach(richBuildingRanges.back(),tile.halfExtent.y)*buildingExitScale;
+        static_assert(cityNearRange>richBuildingRanges.back()*1.20f*buildingExitScale+facadeReleaseMargin);
         if (x*x+z*z<margin*margin) return false;
     }
     return true;

@@ -106,10 +106,9 @@ void WorldArt::indexNewFixtures() {
     indexedLights_=end;
     const auto append=[](auto& index,unsigned& appends,unsigned begin,unsigned last,const auto& bounds) {
         if (begin==last) return;
-        if (++appends==32u) {
-            index.build(last,bounds);
-            appends=0u;
-        } else index.append(begin,last,bounds);
+        const bool seal=++appends==32u;
+        index.append(begin,last,bounds,seal);
+        if (seal) appends=0u;
     };
     append(ventVisibility,ventIndexAppends_,indexedVents_,unsigned(manholeVents.size()),[&](unsigned index) {
         // Include downwind drift and the maximum radius of the cooling plume.
@@ -188,6 +187,10 @@ void WorldArt::indexNewBatches() {
                     tile.interiors.push_back({m.albedoTexture,m.emissiveTexture,m.normalTexture,m.ormTexture});
                 else if (m.emissiveTexture.value) found->light=m.emissiveTexture;
             } else {
+                // Keep the first view of the actual wall independent of trim,
+                // storefronts and relief maps sharing this tile.
+                if (batch.facadeAtlas && batch.layer==SceneryLayer::Buildings)
+                    collect(tile.facadePreviews,m.albedoTexture);
                 collect(tile.colorTextures,m.albedoTexture);
                 if (!batch.facadeAtlas) collect(tile.emissionTextures,m.emissiveTexture);
                 collect(tile.surfaceTextures,m.normalTexture);
@@ -450,6 +453,7 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
     const auto horizontalVelocity=planar(velocity);
     const float measured=rf::length(horizontalVelocity);
     auto& forecast=roadReadAhead_;
+    auto& current=forecast.current;
     const auto revision=navigation?navigation->revision():0u;
     const auto heading=measured>=2.f?horizontalVelocity/measured:forecast.heading;
     const bool continuous=forecast.speed>0.f && revision==forecast.routeRevision &&
@@ -465,7 +469,7 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
     if (!city_ || revision!=forecast.routeRevision) corner={};
     else if (local && (braking || !continuous) && (!corner.count || corner.remaining<.62f)) {
         corner.begin(car);
-        for (const auto& entry:std::span(forecast.meshes).first(forecast.meshCount)) {
+        for (const auto& entry:std::span(current.meshes).first(current.meshCount)) {
             const auto& part=city_->batches[entry.batch];
             if (entry.arrival<154.f && structuralLayer(part.layer) && !part.coarse.value &&
                 renderer_.meshResident(part.mesh)) corner.keep(entry.batch);
@@ -483,112 +487,118 @@ void Scene::forecastRoadAhead(V3 car,V3 velocity,float dt,const Navigation* navi
         }
         forecast.speed=0.f;
         forecast.delay=0.f;
-        forecast.meshCount=forecast.surfaceCount=0;
+        current.meshCount=current.surfaceCount=0;
+        forecast.scan.reset();
         return;
     }
     forecast.delay-=std::clamp(dt,0.f,.10f);
-    if (forecast.delay<=0.f || revision!=forecast.routeRevision ||
-        rf::flatDistance(forecast.points.front(),car)>16.f ||
-        rf::dot(forecast.heading,heading)<.96f || std::abs(forecast.speed-speed)>12.f) {
+    const bool extended=extendedStreaming(renderer_);
+    const bool redirected=!continuous || rf::dot(forecast.heading,heading)<.96f;
+    if (redirected || rf::flatDistance(forecast.points.front(),car)>16.f ||
+        std::abs(forecast.speed-speed)>12.f || (forecast.delay<=0.f && !forecast.scan.active())) {
         forecast.heading=heading;
         forecast.speed=speed;
         forecast.routeRevision=revision;
-        const bool extended=extendedStreaming(renderer_);
         forecast.delay=extended?.12f:.16f;
-        forecast.meshCount=forecast.surfaceCount=0;
+        // A reversal must stop requesting the old road immediately. On a
+        // straight, keep warming the previous list until the next is ready.
+        forecast.publishPartial=redirected || forecast.scan.active() || (!current.meshCount && !current.surfaceCount);
+        if (forecast.publishPartial) current.meshCount=current.surfaceCount=0;
+        forecast.pending.meshCount=forecast.pending.surfaceCount=0;
+        forecast.scan.reset(unsigned(city_->batches.size()));
         forecast.buildingArrival.clear();
         const float reach=extended?std::clamp(460.f+speed*15.f,1400.f,2150.f):
             std::clamp(speed*12.f+320.f,1000.f,1600.f);
         traceRoadAhead(forecast.points,car,heading,reach,navigation);
         forecast.junctions.reset(cityLayout(),car,forecast.points);
-        std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
-        const auto path=forecastSegments(forecast.points,segments);
-        const float corridor=extended?std::clamp(48.f+speed*.32f,48.f,84.f):
-            std::clamp(34.f+speed*.22f,36.f,53.f);
-        const auto capacity=extended?forecast.meshes.size():48u;
-        const float lead=std::min(speed*.4f+14.f,48.f);
-        const ForecastBounds envelope(forecast.points,corridor);
-        const auto firstUse=[&](V3 center,V3 half)->std::optional<float> {
-            const auto main=envelope.overlaps(center,half)?
-                forecastArrival(path,center,half,corridor,lead):std::nullopt;
-            if (!forecast.junctions.count || (main && *main<=88.f)) return main;
-            const float across=forecast.junctions.arrival(center,half);
-            if (across==JunctionForecast::missed || (main && *main<=across)) return main;
-            return across;
-        };
-        const auto visit=[&](auto&& self,unsigned index)->void {
-            const auto& node=city_->visibility[index];
-            const auto arrival=firstUse(node.center,node.halfExtent);
-            if (!arrival || (forecast.meshCount==capacity && forecast.surfaceCount==forecast.roadSurfaces.size() &&
-                *arrival>std::max(forecast.meshes[capacity-1u].rank,forecast.roadSurfaces.back().rank))) return;
-            if (node.left) {
-                self(self,node.left);
-                self(self,node.right);
-                return;
-            }
-            for (unsigned i=node.begin;i<node.end;++i) {
-                const auto& part=city_->batches[i];
-                // Building tiles request their structural meshes as one group below.
-                const bool paving=part.reflection==ReflectiveSurface::StreetFilm &&
-                    part.layer==SceneryLayer::Main && (part.halfExtent.x+part.halfExtent.z)>12.f;
-                const bool road=(part.reflection==ReflectiveSurface::Asphalt || paving) && part.material.albedoTexture.value;
-                if ((!part.streamed && !road) || (part.layer==SceneryLayer::Buildings && part.buildingLod!=~0u) ||
-                    (part.terrainFallbackTile && city_->fineTerrainTiles[part.terrainFallbackTile-1u]))
-                    continue;
-                const bool structure=structuralLayer(part.layer) && !part.coarse.value;
-                const bool terrain=(part.layer==SceneryLayer::Main || part.layer==SceneryLayer::Ridge) &&
-                    part.coarse.value && options_.terrainDetail;
-                const bool architecture=(part.layer==SceneryLayer::ArchitectureDetail && options_.materialDetail) ||
-                    (part.layer==SceneryLayer::CloseDetail && options_.materialDetail>=2u);
-                const bool street=part.layer==SceneryLayer::Billboard || (options_.materialDetail &&
-                    (part.layer==SceneryLayer::Advertising || part.layer==SceneryLayer::PublicSpace));
-                if (!road && !structure && !terrain && !architecture && !street) continue;
-                const auto first=firstUse(part.center,part.halfExtent);
-                if (!first) continue;
-                if (road && !part.streamed && !textured) continue;
-                if (road && textured) {
-                    // A long motorway can have hundreds of identical batches.
-                    // Keep the nearest use of each map set, including repairs.
-                    auto& surfaces=forecast.roadSurfaces;
-                    auto& count=forecast.surfaceCount;
-                    const auto& m=part.material;
-                    const auto end=surfaces.begin()+count;
-                    auto slot=std::find_if(surfaces.begin(),end,[&](const auto& entry) {
-                        const auto& other=city_->batches[entry.batch].material;
-                        return m.albedoTexture.value==other.albedoTexture.value &&
-                            m.normalTexture.value==other.normalTexture.value && m.ormTexture.value==other.ormTexture.value;
-                    });
-                    const bool append=slot==end && count<surfaces.size();
-                    if (append) ++count;
-                    else if (slot==end) --slot;
-                    // Identical maps can still belong to separate streamed meshes.
-                    if (append || slot->arrival>*first) {
-                        *slot={i,*first,*first};
-                        while (slot!=surfaces.begin() && slot->arrival<(slot-1)->arrival) {
-                            std::iter_swap(slot,slot-1);
-                            --slot;
-                        }
-                    }
-                    if (!part.streamed) continue;
-                }
-                // Reserve structural retention. A ready detail must not displace
-                // missing meshes on a side road or farther along the same route.
-                if (!structure && renderer_.meshResident(part.mesh) &&
-                    (!textured || !part.material.albedoTexture.value || renderer_.textureMipReady(part.material.albedoTexture,512))) continue;
-                const float kindPenalty=structure?0.f:part.roadMarking?24.f:street?104.f:69.f;
-                const float cost=*first+rf::flatDistance(car,part.center)*.20f+kindPenalty;
-                const auto where=std::upper_bound(forecast.meshes.begin(),
-                    forecast.meshes.begin()+forecast.meshCount,cost,
-                    [](float value,const RoadReadAhead::MeshRequest& request) { return value<request.rank; });
-                if (where==forecast.meshes.begin()+static_cast<std::ptrdiff_t>(capacity)) continue;
-                if (forecast.meshCount<capacity) ++forecast.meshCount;
-                std::move_backward(where,forecast.meshes.begin()+forecast.meshCount-1u,
-                                   forecast.meshes.begin()+forecast.meshCount);
-                *where={i,*first,cost};
-            }
-        };
-        for (const auto root:city_->visibilityRoots) visit(visit,root);
     }
+    if (!forecast.scan.active()) return;
+    auto& requests=forecast.pending;
+    const float scanSpeed=forecast.speed;
+    std::array<ForecastSegment,RoadReadAhead::sampleCount-1u> segments{};
+    const auto path=forecastSegments(forecast.points,segments);
+    const float corridor=extended?std::clamp(48.f+scanSpeed*.32f,48.f,84.f):
+        std::clamp(34.f+scanSpeed*.22f,36.f,53.f);
+    const auto capacity=extended?requests.meshes.size():48u;
+    const float lead=std::min(scanSpeed*.4f+14.f,48.f);
+    const ForecastBounds envelope(forecast.points,corridor);
+    const auto firstUse=[&](V3 center,V3 half)->std::optional<float> {
+        const auto main=envelope.overlaps(center,half)?
+            forecastArrival(path,center,half,corridor,lead):std::nullopt;
+        if (!forecast.junctions.count || (main && *main<=88.f)) return main;
+        const float across=forecast.junctions.arrival(center,half);
+        if (across==JunctionForecast::missed || (main && *main<=across)) return main;
+        return across;
+    };
+    const auto visit=[&](const StaticNode& node) {
+        const auto arrival=firstUse(node.center,node.halfExtent);
+        if (!arrival || (requests.meshCount==capacity && requests.surfaceCount==requests.roadSurfaces.size() &&
+            *arrival>std::max(requests.meshes[capacity-1u].rank,requests.roadSurfaces.back().rank))) return false;
+        if (node.left) return true;
+        for (unsigned i=node.begin;i<node.end;++i) {
+            const auto& part=city_->batches[i];
+            // Building tiles request their structural meshes as one group below.
+            const bool paving=part.reflection==ReflectiveSurface::StreetFilm &&
+                part.layer==SceneryLayer::Main && (part.halfExtent.x+part.halfExtent.z)>12.f;
+            const bool road=(part.reflection==ReflectiveSurface::Asphalt || paving) && part.material.albedoTexture.value;
+            if ((!part.streamed && !road) || (part.layer==SceneryLayer::Buildings && part.buildingLod!=~0u) ||
+                (part.terrainFallbackTile && city_->fineTerrainTiles[part.terrainFallbackTile-1u]))
+                continue;
+            const bool structure=structuralLayer(part.layer) && !part.coarse.value;
+            const bool terrain=(part.layer==SceneryLayer::Main || part.layer==SceneryLayer::Ridge) &&
+                part.coarse.value && options_.terrainDetail;
+            const bool architecture=(part.layer==SceneryLayer::ArchitectureDetail && options_.materialDetail) ||
+                (part.layer==SceneryLayer::CloseDetail && options_.materialDetail>=2u);
+            const bool street=part.layer==SceneryLayer::Billboard || (options_.materialDetail &&
+                (part.layer==SceneryLayer::Advertising || part.layer==SceneryLayer::PublicSpace));
+            if (!road && !structure && !terrain && !architecture && !street) continue;
+            const auto first=firstUse(part.center,part.halfExtent);
+            if (!first) continue;
+            if (road && !part.streamed && !textured) continue;
+            if (road && textured) {
+                // A long motorway can have hundreds of identical batches.
+                // Keep the nearest use of each map set, including repairs.
+                auto& surfaces=requests.roadSurfaces;
+                auto& count=requests.surfaceCount;
+                const auto& m=part.material;
+                const auto end=surfaces.begin()+count;
+                auto slot=std::find_if(surfaces.begin(),end,[&](const auto& entry) {
+                    const auto& other=city_->batches[entry.batch].material;
+                    return m.albedoTexture.value==other.albedoTexture.value &&
+                        m.normalTexture.value==other.normalTexture.value && m.ormTexture.value==other.ormTexture.value;
+                });
+                const bool append=slot==end && count<surfaces.size();
+                if (append) ++count;
+                else if (slot==end) --slot;
+                // Identical maps can still belong to separate streamed meshes.
+                if (append || slot->arrival>*first) {
+                    *slot={i,*first,*first};
+                    while (slot!=surfaces.begin() && slot->arrival<(slot-1)->arrival) {
+                        std::iter_swap(slot,slot-1);
+                        --slot;
+                    }
+                }
+                if (!part.streamed) continue;
+            }
+            // Reserve structural retention. A ready detail must not displace
+            // missing meshes on a side road or farther along the same route.
+            if (!structure && renderer_.meshResident(part.mesh) &&
+                (!textured || !part.material.albedoTexture.value || renderer_.textureMipReady(part.material.albedoTexture,512))) continue;
+            const float kindPenalty=structure?0.f:part.roadMarking?24.f:street?104.f:69.f;
+            const float cost=*first+rf::flatDistance(forecast.points.front(),part.center)*.20f+kindPenalty;
+            const auto where=std::upper_bound(requests.meshes.begin(),
+                requests.meshes.begin()+requests.meshCount,cost,
+                [](float value,const RoadReadAhead::MeshRequest& request) { return value<request.rank; });
+            if (where==requests.meshes.begin()+static_cast<std::ptrdiff_t>(capacity)) continue;
+            if (requests.meshCount<capacity) ++requests.meshCount;
+            std::move_backward(where,requests.meshes.begin()+requests.meshCount-1u,
+                               requests.meshes.begin()+requests.meshCount);
+            *where={i,*first,cost};
+        }
+        return false;
+    };
+    forecast.scan.advance(city_->visibility,city_->visibilityRoots,forecast.points.front(),visit);
+    if (forecast.publishPartial || !forecast.scan.active()) current=requests;
 }
 Scene::CityResidency Scene::cityResidency(V3 center,float radius) const {
     CityResidency result;
@@ -852,11 +862,23 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const rf::VisibilityBounds bounds{tile.center,tile.halfExtent};
             const float distance=std::sqrt(distanceSquared);
             const float rankBias=ahead || distance<95.f?44.f:0.f;
-            resolveBuildingDetail(tile,wantsGeometry,[&](auto mesh) {
+            const float reach=buildingDetailReach(detailDistance,tile.halfExtent.y);
+            const bool retain=showFx && !outdoor->preloadView && retainFacade(tile,distance,reach);
+            resolveBuildingDetail(tile,wantsGeometry || retain,[&](auto mesh) {
                 return renderer_.requestMesh(mesh,std::max(0.f,distance-rankBias));
             });
-            tile.detailBlend=tile.detailed?facadeHandoff(tile.detailBlend,distance,
-                buildingDetailReach(detailDistance,tile.halfExtent.y),outdoor->deltaSeconds,outdoor->preloadView):0.f;
+            // Request a small visible preview even while geometry is in flight.
+            // Never wait on the CPU or withhold the mesh requests above.
+            bool colorReady=true;
+            if (showFx && ahead && wantsGeometry && tile.detailBlend<.32f && !outdoor->preloadView) {
+                const int edge=facadePreviewEdge(facadeEdge(distance),uploadPressure);
+                for (auto texture:tile.facadePreviews) if (!renderer_.textureMipReady(texture,edge)) {
+                    requestTexture(texture,edge,.24f*distance);
+                    colorReady=false;
+                }
+            }
+            tile.detailBlend=tile.detailed?facadeHandoff(tile.detailBlend,wantsGeometry?distance:reach,
+                reach,outdoor->deltaSeconds,outdoor->preloadView,colorReady):0.f;
             if (wantsGeometry) {
                 if (tile.detailed) ++cityStreamingStats_.buildingTilesDetailed;
                 else ++cityStreamingStats_.buildingTilesWaiting;
@@ -865,7 +887,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const float arrival=predictBuildings?arrivalByTile[n].nearest:unreachable;
             const bool alongRoute=arrival<unreachable;
             if (!inGuard && !alongRoute && !aroundCar) continue;
-            const float reach=buildingDetailReach(detailDistance,tile.halfExtent.y);
             // A navigation turn can bring an off-axis tile into view before
             // the nearest tile down a straight sightline will need detail.
             const float untilDetail=std::max(0.f,distance-reach);
@@ -914,7 +935,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 {&tile,textureDistance(uploadDistance,uploadLead),cpuTextureDistance,rank});
             // Resident groups should not crowd out pending uploads. Keep
             // imminent off-axis groups warm even when no GPS route is set.
-            if (!wantsGeometry && uploadDistance<reach+lead*.55f && !tile.streamedMeshes.empty()) {
+            if (!wantsGeometry && !retain && uploadDistance<reach+lead*.55f && !tile.streamedMeshes.empty()) {
                 const ApproachingTile entry{&tile,uploadDistance,cpuDistance,rank};
                 if (std::ranges::any_of(tile.streamedMeshes,[&](auto mesh) { return !renderer_.meshResident(mesh); }))
                     queueTile(approachingMeshes,meshCount,entry);
@@ -966,8 +987,15 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         unsigned roomTextures=interiors?(extended?20u:10u):0u;
         unsigned facadeTextures=(extended?40u:24u)-roomTextures/2u;
         unsigned surfaceTextures=(extended?32u:16u)-roomTextures/2u;
+        // Use the existing budget for low-cost wall previews before auxiliary
+        // maps. Keep decoding the fine levels while visible requests drain.
         for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
-            const int covered=std::min(previewEdge,facadeEdge(item.uploadDistance));
+            const int edge=facadePreviewEdge(facadeEdge(item.uploadDistance),uploadPressure);
+            for (auto texture:item.tile->facadePreviews)
+                prefetchTexture(texture,edge,5.f+item.rank,previewTextures);
+        }
+        for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
+            const int covered=std::min(uploadPressure?128:previewEdge,facadeEdge(item.uploadDistance));
             const auto rank=10.f+item.rank;
             for (const auto color:item.tile->colorTextures)
                 prefetchTexture(color,covered,rank,previewTextures);
@@ -977,7 +1005,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         for (const auto& item:std::span(approachingMaterials).first(materialCount)) {
             const int refinement=facadeEdge(item.prepareDistance);
-            const int upload=facadeEdge(item.uploadDistance);
+            const int upload=std::min(uploadPressure?256:fullEdge,facadeEdge(item.uploadDistance));
             const auto rank=22.f+item.rank;
             for (const auto color:item.tile->colorTextures)
                 prefetchTexture(color,renderer_.textureMipReady(color,previewEdge)?upload:std::min(previewEdge,upload),
@@ -1025,7 +1053,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         cityStreamingStats_.buildingLookAheadMeshes=missingMeshes;
         unsigned surfaceSlots=compact?0u:extended?18u:9u;
         const unsigned available=surfaceSlots;
-        for (const auto& entry:std::span(roadReadAhead_.roadSurfaces).first(roadReadAhead_.surfaceCount)) {
+        for (const auto& entry:std::span(roadReadAhead_.current.roadSurfaces).first(roadReadAhead_.current.surfaceCount)) {
             if (!textured || !surfaceSlots || entry.arrival>preparationLead+290.f) break;
             const auto& m=world.batches[entry.batch].material;
             const float rank=9.f+entry.arrival*.42f;
@@ -1053,7 +1081,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const unsigned retentionLimit=extended?24u:8u;
         const float retentionReach=extended?std::clamp(150.f+speed*4.2f,150.f,640.f):
             std::clamp(96.f+speed*2.7f,96.f,370.f);
-        for (const auto& item:std::span(roadReadAhead_.meshes).first(roadReadAhead_.meshCount)) {
+        for (const auto& item:std::span(roadReadAhead_.current.meshes).first(roadReadAhead_.current.meshCount)) {
             const auto& part=world.batches[item.batch];
             if (part.terrainFallbackTile && world.fineTerrainTiles[part.terrainFallbackTile-1u]) continue;
             const float rank=52.f+item.rank;
@@ -1471,7 +1499,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (range<=0.f) return;
         // Batches with no replacement mesh can use the same hysteresis as
         // paired terrain and foliage. Only decorative layers participate.
-        const bool fineLayer=maximum && !batch.coarse.value && !displaced &&
+        // A hysteretic range changes when a batch is first selected. Keep
+        // the fade band fixed instead so its first sample stays transparent.
+        const bool fadingTrim=showFx && tile && facadeTrim(batch);
+        const bool fineLayer=maximum && !fadingTrim && !batch.coarse.value && !displaced &&
             batch.roadsideSign==~0u && (vegetation || batch.layer==SceneryLayer::ArchitectureDetail ||
                 batch.layer==SceneryLayer::CloseDetail || batch.layer==SceneryLayer::Clutter);
         const float exitScale=fineLayer && batch.fineSelected?fineLayerExitScale:1.f;
@@ -1481,7 +1512,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const auto center=relocation?rf::transformPoint(*relocation,batch.center):batch.center;
         const rf::VisibilityBounds bounds{center,extent+boundsPadding};
         const float squared=bounds.distanceSquared(eye);
-        if (outdoor && !building && !ridge && !displaced && !batch.fixture && batch.roadsideSign==~0u &&
+        if (outdoor && !fadingTrim && !building && !ridge && !displaced && !batch.fixture && batch.roadsideSign==~0u &&
             batch.reflection==ReflectiveSurface::None && squared>85.f*85.f) {
             const float size=std::max({extent.x,extent.y,extent.z});
             const float angularRadius=std::array{.0075f,.0045f,.0028f,.0016f}[options_.geometry]/
@@ -1530,7 +1561,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                                const RoadsideSign* displaced) {
         const auto [i,distance,surfaceDistance,range,inView,reflected,inProbe,
             nearbyCaster,fineGroundCover,buildingSurface]=candidate;
-        const auto& batch=world.batches[i];
+        auto& batch=world.batches[i];
         if (batch.groveBand) {
             const auto group=static_cast<unsigned>(std::abs(batch.groveBand));
             if (group>=prep.distantGroves.size()) prep.distantGroves.resize(group+1u);
@@ -1563,7 +1594,17 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         // The upload pass runs before draw lists resolve mesh handles. Queue
         // the material and draw now for uncovered geometry only.
         const auto mesh=resident || waitForUpload?batch.mesh:batch.coarse;
-        if (!mesh.value) return;
+        const bool trim=showFx && tile && facadeTrim(batch);
+        if (!mesh.value) {
+            if (trim) batch.detailReveal=0.f;
+            return;
+        }
+        float opacity=1.f;
+        if (trim && inView) {
+            const float metres=batch.detailRange>0.f && !relocation?surfaceDistance:distance;
+            opacity=tile->detailBlend*trimHandoff(batch.detailReveal,metres,range,
+                outdoor->deltaSeconds,outdoor->preloadView);
+        }
         const auto submit=[&](const gfx::Material& material) {
             auto transform=batch.model;
             if (relocation) transform=*relocation*transform.value_or(Mat4::identity());
@@ -1586,6 +1627,12 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 draw.material.castShadow=false;
                 draw.material.castLocalShadow=false;
                 draw.material.temporalReactive=true;
+            } else if (opacity<1.f) {
+                if (opacity<=0.f) return;
+                // The wall underneath retains depth. Transparency belongs
+                // only to these decorative attachments during the transition.
+                draw.captureInProbes=draw.captureInReflections=false;
+                fadeFacadeTrim(draw.material,opacity);
             }
             if (outdoor && (building || range>settings.viewDistance)) draw.viewDistanceOverride=range;
             renderer_.submit(draw);
@@ -1606,7 +1653,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         const float textureDistance=(buildingSurface?rf::mix(surfaceDistance,distance,.28f):
             distance*(batch.ledDisplay?.62f:1.f))+(inView?0.f:55.f);
         const auto windowContrast=[&](float previous) {
-            if (!maximum || !tile) return previous;
+            if (!tile) return previous;
             // Use one distance curve for detailed and proxy windows, even
             // when the proxy is temporarily visible during a mesh upload.
             const float metres=std::sqrt(buildingStreetDistanceSquared(eye,{tile->center,tile->halfExtent}));
@@ -1679,8 +1726,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 prefetchTexture(source.ormTexture,std::min(asphaltEdge,2048),42.f,pavementTextures);
             }
         }
-        requestTexture(source.albedoTexture,colorEdge,textureDistance);
-        if (detailedMaterial) requestTexture(source.normalTexture,surfaceEdge,textureDistance+3.f);
+        const int seedEdge=facadePreviewEdge(colorEdge,uploadPressure);
+        const bool seeding=inView && tile && batch.facadeAtlas && source.albedoTexture.value &&
+            !outdoor->preloadView && !renderer_.textureMipReady(source.albedoTexture,seedEdge);
+        // Keep the first upload small after a turn. Already resident walls
+        // continue requesting their original full-resolution levels.
+        requestTexture(source.albedoTexture,seeding?seedEdge:colorEdge,textureDistance);
+        if (detailedMaterial && !seeding) requestTexture(source.normalTexture,surfaceEdge,textureDistance+3.f);
         const bool streetFinish=batch.reflection==ReflectiveSurface::Asphalt ||
             batch.reflection==ReflectiveSurface::StreetFilm || batch.roadMarking;
         const int ormLimit=buildingSurface?surfaceEdge:
@@ -1688,7 +1740,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             richMaterials && inView && distance<22.f &&
             batch.reflection==ReflectiveSurface::Asphalt?2048:
             richMaterials && inView && distance<48.f?1024:512;
-        if (!compact) requestTexture(source.ormTexture,std::min(surfaceEdge,ormLimit),textureDistance+6.f);
+        if (!compact && !seeding) requestTexture(source.ormTexture,std::min(surfaceEdge,ormLimit),textureDistance+6.f);
         const int emissionEdge=outdoor && batch.windowEmission?emissionMip(surfaceDistance,colorEdge):colorEdge;
         if (litScene && !batch.facadeAtlas && (!outdoor || !batch.windowEmission || skylineWindowLight>0.f))
             requestTexture(source.emissiveTexture,emissionEdge,textureDistance+3.f);
@@ -1858,11 +1910,6 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (outdoor) cityStreamingStats_.visibilityWorkers=workers;
     }
     if (profiling) cityStreamingStats_.visibilitySubmitMs=stageTime();
-    // Keep resources just beyond the viewport warm without submitting a
-    // distance-sorted request for every hidden batch along the full horizon.
-    if (!outdoor || !cityStreamingStats_.visibleStructuresPending)
-        for (const auto& candidate:offscreenMeshes.first(offscreenCount))
-            renderer_.requestMesh(candidate.mesh,candidate.distance+62.f);
     if (race) {
         const auto props=race->roadsideSigns();
         CityPreparation::Selection displaced;
@@ -1885,6 +1932,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         constexpr std::array texturesPerBand{5u,4u,3u,3u};
         const auto& guard=*cityStreamGuard_;
         const bool scanningTurn=roadReadAhead_.corner.remaining>0.f;
+        const bool busy=uploadPressure || cityStreamingStats_.visibleStructuresPending;
         auto& scan=cityTextureScan_;
         // Every node and remaining batch is tested against the latest
         // frustum on consumption. Resetting to root zero each 96 m would
@@ -1916,11 +1964,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             // Keep the BVH cursor moving through a pan instead of repeatedly
             // starting at the first street. This adds no offscreen draws.
             const bool surround=scanningTurn && band==0u;
-            // Keep the CPU traversal moving when a long frame covers more
-            // road. This changes neither the upload quota nor the draw list.
-            const unsigned nodes=surround?2400u:scanVisits(nodesPerBand[band],
+            // Prepare uncovered structure on all sides BEFORE a turn. Reuse
+            // the existing scan and mesh slots, never widen the draw frustum.
+            const float behind=band==0u && !busy?72.f:0.f;
+            // Do not turn a reversal into a second wave of speculative
+            // uploads while the new view still needs its own resources.
+            const unsigned nodes=scanVisits(surround && !busy?384u:nodesPerBand[band],
                 roadReadAhead_.speed,outdoor->deltaSeconds);
-            unsigned slots=surround?32u:texturesPerBand[band];
+            unsigned slots=surround && !busy?12u:texturesPerBand[band];
             const auto queue=[&](const StaticBatch& batch,int colorEdge,int surfaceEdge,float rank) {
                 const auto& material=batch.material;
                 prefetchTexture(material.albedoTexture,colorEdge,rank,slots);
@@ -1943,8 +1994,12 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 float detailReach=batch.detailRange>0.f?std::min(range,batch.detailRange+96.f):range;
                 if (batch.layer==SceneryLayer::ArchitectureDetail)
                     detailReach=std::min(detailReach,architectureRange+96.f);
-                if (squared<inner*inner || squared>detailReach*detailReach ||
-                    (!surround && !guard.intersects(part))) return;
+                if (squared<inner*inner || squared>detailReach*detailReach) return;
+                if (squared<behind*behind && batch.streamed && !batch.coarse.value &&
+                    structuralLayer(batch.layer) && batch.buildingLod==~0u &&
+                    !broken(batch.roadsideSign) && !viewport.intersects(part))
+                    warmOffscreen(batch.mesh,std::sqrt(squared));
+                if (!surround && !guard.intersects(part)) return;
                 if (surround) {
                     const auto distance=std::max(0.f,std::sqrt(squared)-9.f);
                     const bool wall=batch.buildingLod!=~0u || buildingLayer(batch.layer) ||
@@ -1980,8 +2035,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 cursor.pending.pop_back();
                 if (buildingsOnly && !node.hasBuildings) continue;
                 const rf::VisibilityBounds bounds{node.center,node.halfExtent};
-                if (bounds.distanceSquared(eye)>range*range || farthestSquared(bounds)<inner*inner ||
-                    (!surround && !guard.intersects(bounds))) continue;
+                const auto squared=bounds.distanceSquared(eye);
+                if (squared>range*range || farthestSquared(bounds)<inner*inner ||
+                    (!surround && squared>=behind*behind && !guard.intersects(bounds))) continue;
                 if (node.left) {
                     const auto& a=world.visibility[node.left];
                     const auto& b=world.visibility[node.right];
@@ -1996,6 +2052,11 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             }
         }
     }
+    // Keep resources just beyond the viewport warm without submitting a
+    // distance-sorted request for every hidden batch along the full horizon.
+    if (!outdoor || !cityStreamingStats_.visibleStructuresPending)
+        for (const auto& candidate:offscreenMeshes.first(offscreenCount))
+            renderer_.requestMesh(candidate.mesh,candidate.distance+62.f);
     for (const auto texture:pendingWorldTextures_) {
         auto& demand=worldTextureDemands_[texture.value];
         const bool present=!demand.edge || renderer_.textureMipReady(texture,demand.edge);
