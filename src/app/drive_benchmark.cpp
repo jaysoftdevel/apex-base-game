@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "city_preload.hpp"
 #include "drive_history.hpp"
 #include "drive_inspection.hpp"
 #include <thread>
@@ -66,7 +67,22 @@ std::ofstream reportFile(const std::filesystem::path& path) {
 }
 }
 
+drive::Itinerary Game::beginBenchmark(const DriveConfig& config,Scene::OpeningCar first,bool liveWindow) {
+    if (liveWindow) scene_.startGarage(std::move(first));
+    drive::Itinerary route(layout_,config.scenario.time);
+    // Use the very first lane pose. A waypoint may be on a different side
+    // of a streaming-cell boundary. The rest of the route stays navigation data.
+    if (liveWindow && !scene_.cityReady()) startCityPreload(route.frames.front().position);
+    return route;
+}
+
+void Game::serviceBenchmarkPreload(CarClass model) {
+    scene_.streamLoadingCar(model);
+    if (cityPreload_) cityPreload_->serviceMenuFrame();
+}
+
 void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset,DriveConfig config,
+                          const drive::Itinerary& route,
                           Clock::time_point launched,LoadingScreen* loading) {
     const auto& scenario=config.scenario;
     const auto model=scenario.model;
@@ -92,7 +108,9 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         loading->update("Preparing benchmark",.94f,true);
     }
     const auto progress=[&](std::string_view phase,float amount) {
-        if (loading) loading->update(phase,.94f+.055f*amount);
+        if (!loading) return;
+        loading->update(phase,.94f+.055f*amount);
+        if (loading->skipRequested()) throw jsd::shell::StartupCancelled{};
     };
     drive::Inspection inspector;
     drive::LayerTimings timings;
@@ -130,7 +148,6 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             width!=platform_.width || height!=platform_.height)
             throw std::runtime_error("Display size changed. Keep the benchmark visible and restart the run.");
     };
-    const drive::Itinerary route(layout_,scenario.time);
     std::vector<float> windows;
     if (sampled) {
         const auto plan=route.schedule(true);
@@ -198,9 +215,18 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         throw std::runtime_error("Failed to save benchmark settings "+error);
 
     const auto& start=route.frames.front();
-    scene_.prepare(progress,start.position);
-    scene_.warmCity(start.position,150.f,progress);
+    const auto startSetup=Clock::now();
     Race actor(layout_,model,{},start.position,start.heading);
+    actor.setTrafficEnabled(true);
+    const auto beforeDistrict=Clock::now();
+    const auto prepareDistrict=[&](std::string_view phase,float amount) { progress(phase,.82f*amount); };
+    std::size_t overlapped=0;
+    if (cityPreload_) {
+        auto preloaded=joinCityPreload(&actor,prepareDistrict,overlapped);
+        scene_.prepare(prepareDistrict,start.position,std::move(preloaded),preloadOrigin_);
+    } else if (!scene_.cityReady()) scene_.prepare(prepareDistrict,start.position);
+    else scene_.warmCity(start.position,CityBuild::entryRadius,prepareDistrict);
+    const auto districtReady=Clock::now();
     actor.addCityScenery(scene_.cityArt());
     drive::History<drive::Checkpoint> history;
     std::vector<RoadsideSign> originalSigns;
@@ -212,10 +238,21 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     conditions.hours=route.hourAt(0.f);
     conditions.seconds=120.;
     actor.setWeather(conditions);
-    actor.setTrafficEnabled(true);
     actor.carLights=true;
     actor.setAirTrafficClock(-1.,31u); // Follow the replay weather clock, even offscreen.
-    scene_.prepareDrivingVehicles(actor,progress);
+    const auto beforeVehicles=Clock::now();
+    scene_.prepareDrivingVehicles(actor,[&](std::string_view phase,float amount) {
+        progress(phase,.82f+.18f*amount);
+    });
+    const auto vehiclesReady=Clock::now();
+    metadata<<"startup_actor_ms="<<ms(beforeDistrict-startSetup)
+        <<"\nstartup_city_wait_ms="<<ms(districtReady-beforeDistrict)
+        <<"\nstartup_scenery_bind_ms="<<ms(beforeVehicles-districtReady)
+        <<"\nstartup_vehicle_wait_ms="<<ms(vehiclesReady-beforeVehicles)
+        <<"\nstartup_models_overlapped="<<overlapped
+        <<"\nstartup_district_radius_m="<<CityBuild::entryRadius
+        <<"\nstartup_pending_clusters="<<scene_.pendingCityClusters()<<'\n';
+    metadata.flush();
     if (loading) {
         loading->update("Starting benchmark",1.f,true);
         if (loading->skipRequested()) throw jsd::shell::StartupCancelled{};
@@ -393,6 +430,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         return beforeHud;
     };
     const auto beforeWarmup=Clock::now();
+    std::uint64_t warmCopyBytes=0,warmMipBytes=0;
     for (unsigned j=0;j<warmup;++j) {
         pump();
         samples.clear();
@@ -405,7 +443,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         scene_.streamCity(dt);
         capture();
         platform_.present();
-        trace.collectGpu(renderer_.statistics());
+        const auto& stats=renderer_.statistics();
+        warmCopyBytes+=stats.copyMipUploadBytes;
+        warmMipBytes+=stats.mipUploadBytes;
+        trace.collectGpu(stats);
     }
     renderer_.waitForGpu();
     const auto& first=renderer_.statistics();
@@ -413,6 +454,12 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (!outputWidth || !outputHeight || !first.renderWidth || !first.renderHeight)
         throw std::runtime_error("Benchmark received an empty framebuffer");
     const auto width=first.renderWidth,height=first.renderHeight;
+    metadata<<"warmup_copy_queue_ready="<<first.textureCopyQueueReady
+        <<"\nwarmup_copy_inflight_textures="<<first.copyMipInFlightTextures
+        <<"\nwarmup_copy_mip_bytes="<<warmCopyBytes
+        <<"\nwarmup_mip_bytes="<<warmMipBytes
+        <<"\nwarmup_gpu_local_usage_bytes="<<first.gpuMemoryUsageBytes
+        <<"\nwarmup_gpu_local_budget_bytes="<<first.gpuMemoryBudgetBytes<<'\n';
     metadata<<"width="<<width<<"\nheight="<<height<<"\noutput_width="<<outputWidth<<"\noutput_height="<<outputHeight<<"\n";
     Playback playback;
     DrivingPipeline<Playback,bool> pipeline(playback);

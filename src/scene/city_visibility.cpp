@@ -778,7 +778,9 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             std::clamp(48.f+speed*3.25f,48.f,271.f);
         const float preparationLead=extended?std::clamp(184.f+speed*10.4f,184.f,1100.f):
             std::clamp(128.f+speed*7.6f,128.f,630.f);
-        const float prepareDistance=std::min(buildingLimit,std::max(extended?1720.f:1000.f,detailDistance*1.20f+lead));
+        const float prepareDistance=buildingPreparationReach(
+            std::min(buildingLimit,std::max(extended?1720.f:1000.f,detailDistance*1.20f+lead)),
+            detailDistance,outdoor->preloadView);
         const float routeCorridor=extended?std::clamp(detailDistance*.58f,82.f,190.f):
             std::clamp(detailDistance*.45f,64.f,140.f);
         cityStreamingStats_.cpuLeadMetres=preparationLead;

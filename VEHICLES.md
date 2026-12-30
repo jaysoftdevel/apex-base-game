@@ -1,5 +1,11 @@
 # Apex Relay vehicle inputs
 
+## Textured paint on Windows
+
+Embedded base color textures need Pillow with JPEG and PNG support. The importer first tries the build interpreter's installed codecs. If that fails on Windows, it checks the matching wheel in `python-wheels/` against its pinned SHA-256 digest and extracts it to `build/vehicle-python/`. This works offline with standard x64 CPython 3.10 through 3.15. It leaves installed packages, global Python settings and the original GLBs unchanged. Existing NumPy and SciPy requirements still apply.
+
+If the report says **Vehicle paint dependency Pillow unavailable**, check the interpreter path and the two import errors in the report. Restore any missing or changed Pillow wheel from the update. For an incomplete cache, close all builds, delete only the cache subdirectory identified by the error and run `build.bat` again. A dependency error needs no changes to the car. A separate **Cannot decode embedded paint texture** error identifies the image index in the GLB.
+
 ## Change the fleet
 
 1. Use the ZIP checkout under `car-assets/vehicle-zips/assets/vehicles/` or supply local GLBs or ZIPs in `car-assets/assets/vehicles/`. Use one self-contained car per GLB. The build searches subdirectories, accepts mixed-case extensions and spaces, and allows gaps in numbered filenames. Keep at least one playable car.

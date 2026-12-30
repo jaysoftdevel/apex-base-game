@@ -244,7 +244,11 @@ def layer_rows(folder):
              fmt(metric(row, "mean_graph_passes"), 1)] for row in read_rows(path)]
 
 
-def dashboard(folder, run, steps, frames, sections, overall, findings, layers):
+STARTUP_NOTE = ("These waits are part of startup. District generation and model decoding can overlap "
+                "shader preparation. Copy queue uploads are included in total texture uploads.")
+
+
+def dashboard(folder, run, steps, frames, sections, overall, findings, layers, startup=()):
     """Create one portable report. Store only the fields used for inspection."""
     compact = []
     for row in frames:
@@ -263,6 +267,13 @@ def dashboard(folder, run, steps, frames, sections, overall, findings, layers):
     data = {"meta":run, "findings":findings, "points":compact, "route":coords, "sections":sections, "total":overall}
     encoded = json.dumps(data, ensure_ascii=True, separators=(",",":"), allow_nan=False).replace("<", "\\u003c")
     template = Path(__file__).with_name("drive_report.html").read_text(encoding="utf-8")
+    if startup:
+        # Reuse the report values and units in the standalone offline viewer.
+        metrics = "".join(f"<div><dt>{escape(label)}</dt><dd>{escape(value)}</dd></div>"
+                          for label, value in startup)
+        panel = ('<section><h2>Loading and streaming</h2><p class="note">' + STARTUP_NOTE +
+                 '</p><dl class="metric">' + metrics + '</dl></section>')
+        template = template.replace("<!-- STARTUP -->", panel)
     if layers:
         def line(tag, row):
             return "<tr>" + "".join(f"<{tag}>{escape(x)}</{tag}>" for x in row) + "</tr>"
@@ -350,6 +361,31 @@ def summarize(folder, workbook=None):
         ["Start through trace export", fmt(float(run["launch_to_report_ms"])/1000)],
         ["Simulated driving", fmt(sim_time)],
         ["Process CPU on route, all threads", fmt(float(run["process_cpu_ms"])/1000 if run["process_cpu_ms"] else None)]]))
+    startup = []
+    if "startup_city_wait_ms" in run:
+        # Keep older run.txt files readable. These intervals are part of
+        # load_ms. Async district and vehicle work can overlap other phases.
+        for label, key in (("Simulation setup", "startup_actor_ms"),
+                           ("Wait for starting district", "startup_city_wait_ms"),
+                           ("Scenery and traffic setup", "startup_scenery_bind_ms"),
+                           ("Remaining vehicle work", "startup_vehicle_wait_ms")):
+            if key in run:
+                startup.append([label, fmt(float(run[key])/1000, 3) + " s"])
+        for label, key, unit in (("Starting district radius", "startup_district_radius_m", " m"),
+                                 ("Pending scenery jobs at entry", "startup_pending_clusters", ""),
+                                 ("Texture copies pending on final warmup frame", "warmup_copy_inflight_textures", ""),
+                                 ("Models ready during district wait", "startup_models_overlapped", "")):
+            if key in run:
+                startup.append([label, run[key] + unit])
+        if "warmup_copy_queue_ready" in run:
+            startup.append(["Dedicated texture copy queue", "Ready" if run["warmup_copy_queue_ready"] in ("1", "true") else "Unavailable"])
+        for label, key in (("Texture mips uploaded during warmup", "warmup_mip_bytes"),
+                           ("Of those, uploaded on the copy queue", "warmup_copy_mip_bytes"),
+                           ("Local GPU memory sampled during warmup", "warmup_gpu_local_usage_bytes"),
+                           ("Local GPU memory budget", "warmup_gpu_local_budget_bytes")):
+            if key in run and ("gpu_local" not in key or float(run[key])>0):
+                startup.append([label, fmt(float(run[key])/1048576) + " MiB"])
+        lines += ["## Loading and streaming", STARTUP_NOTE, table(["Stage or resource", "Value"], startup)]
     lines += ["## Frame pacing", table(["Section", "Frames", "Avg FPS", "1% low", "Median ms", "P95 ms",
                                        "P99 ms", "Worst ms", ">33.33 ms", "Spikes"],
         [[p["section"], p["frames"], *[fmt(p[k]) for k in ("avg_fps", "low_1pct_fps", "median_ms",
@@ -544,7 +580,7 @@ def summarize(folder, workbook=None):
           f"CPU cores {fmt(overall['cpu_cores'])} | Peak RSS {fmt(overall['peak_rss_mib'])} MiB")
     print("Software graphics. Physical GPU readings unavailable." if software else
           f"GPU {fmt(overall['gpu_ms'])} ms | Peak adapter VRAM {fmt(overall['adapter_vram_mib'])} MiB")
-    dashboard(folder, run, steps, frames, sections, overall, findings, layers)
+    dashboard(folder, run, steps, frames, sections, overall, findings, layers, startup)
     print("Report", folder / "report.html")
     if workbook is not None:
         stages = dict(traffic=mean(frames, "traffic_update_ms"), physics=mean(frames, "physics_solve_ms"),

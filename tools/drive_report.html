@@ -32,6 +32,7 @@
 <!-- RENDER_LAYERS -->
 <section><h2>Section comparison</h2><p class="note">Select a section to inspect its slowest frame. Times are in milliseconds.</p>
 <div class="scroll"><table><thead><tr><th>Section</th><th>Frames</th><th>FPS</th><th>1% low</th><th>Median</th><th>P95</th><th>P99</th><th>Worst</th><th>Spikes</th><th>Peak RAM</th></tr></thead><tbody id="sections"></tbody></table></div></section>
+<!-- STARTUP -->
 <section><h2>Execution and resource use</h2><dl class="metric" id="usage"></dl></section>
 <footer><p id="notes" class="note"></p><p class="note">A spike takes over 50 ms and more than twice the median of the previous 5–30 consecutive frames. CPU and rendering measurements overlap. N/A means the counter was unavailable. Process RAM includes the entire application. System and adapter readings include other applications. Prep lanes count the threads that shared the draw preparation work for a frame. Other threads can run physics, streaming or audio at the same time. Counter age shows how recently the system metrics were sampled. Averages weight each frame equally. See report.md for stage distributions and counter coverage.</p></footer>
 <script id="data" type="application/json">REPORT_DATA_GOES_HERE</script>

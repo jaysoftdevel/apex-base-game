@@ -1,8 +1,16 @@
 # Apex Game Base
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.171 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.172 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
+
+## World entry in 0.1.79
+
+Free roam and the driving benchmark warm the starting district within 130 m of the spawn, measured to the nearest point of each cell. The loader keeps the road network, physics, placement heights, coarse ground and structural silhouettes available across Glassport. It streams higher detail toward the camera, selected route and likely turns. The survey cache is optional and is rebuilt when its build key or stored data changes.
+
+The player, race grid, nearby vehicles and a representative of each active traffic type are prioritized. A distant NPC can briefly use another vehicle of matching type fitted to its physical dimensions. Its real model loads in the background. The handoff waits while the stand-in remains visible within 35 m. Reference captures that require the complete vehicle set retain that mode.
+
+Benchmark reports separate the wait for the district, scenery setup and remaining vehicle preparation. Compare startup plus warmup at the same preset, route, car and resolution. A first run builds caches. Compare it separately from later runs. DX12 can transfer ready texture mip chains on the copy queue when the graphics queue has more work than fits in one upload slice. Copy totals are part of the mip total. The local memory sample is not a peak.
 
 ## Vehicle lights in 0.1.77
 

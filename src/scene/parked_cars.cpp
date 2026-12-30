@@ -20,8 +20,8 @@ void Scene::drawParkedCars(const ParkedTraffic& parking,const scene_detail::View
         look.dirt=car.sheltered?.038f+.07f*grime:.095f+.26f*grime;
         const float distance=rf::distance(view.origin,bounds.center);
         const auto id=(1ull<<50)+std::uint64_t(index)*256u;
-        auto& art=vehicleArt(car.model);
-        const auto pose=car.pose();
+        auto pose=car.pose();
+        auto& art=trafficArt(car.model,id,distance,true,distance*1.35f,pose);
         // Parked vehicles have their switched circuits off. Unswitched KHR
         // emitters retain their authored state.
         art.drawAuthoredLights(pose,{},(1ull<<32)+index);

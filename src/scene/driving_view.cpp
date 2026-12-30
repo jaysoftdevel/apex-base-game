@@ -43,6 +43,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
                         std::optional<CareerCharacter> character,bool preloadView) {
     const auto& player=race.racers.front().vehicle;
     auto& playerArt=vehicleArt(player.model);
+    streamTraffic();
     const bool exploring=race.openWorld()!=nullptr;
     const auto body=player.pose(alpha);
     const V3 car=rf::transformPoint(body,{});
@@ -426,7 +427,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         // Bound the near-field LEDs by the same axle plane as the far banks.
         float radius=0.f;
         if (rearFade>0.f && lighting.rearRoadFilm>0.f) {
-            const auto& spec=vehicle.spec();
+            const auto& spec=carSpec(art.model());
             const auto plane=rearPlane(vehicle.wheels,pose,spec.ride);
             const auto chassis=pose*rf::compose({0,0,-spec.massCenter()});
             for (unsigned bank=0;bank<3;++bank) {
@@ -604,18 +605,27 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     }
     for (const auto& traffic:race.traffic()) {
         const auto& vehicle=traffic.vehicle;
-        const auto pose=vehicle.pose(alpha);
-        const auto center=rf::transformPoint(pose,{});
+        const auto physicalPose=vehicle.pose(alpha);
+        const auto center=rf::transformPoint(physicalPose,{});
         const float distance=rf::distance(center,camera.position);
         const float reach=std::max(npcTrafficHeadReach,npcRearRange(trafficTailReach,weather.fog));
-        if (distance>reach) continue;
-        const unsigned index=fieldSize+traffic.id;
-        auto& art=vehicleArt(vehicle.model);
-        const float lightFade=smooth(0.f,.7f,traffic.lightFadeSeconds);
-        authoredNpc(art,vehicle,pose,distance,index,traffic.litIndicators(),trafficTailReach,lightFade);
         const auto& bounds=vehicle.spec();
         const float halfLength=std::max(2.8f,bounds.length*.61f);
-        if (distance>12.f && !viewBounds.sees(center,{halfLength,bounds.height,halfLength},reach,3.f)) {
+        const bool visible=distance<=12.f || viewBounds.sees(center,{halfLength,bounds.height,halfLength},
+            std::max(reach,trafficBodyReach+160.f),3.f);
+        if (distance>reach) {
+            if (visible && trafficStream_.enabled && !vehicles_[unsigned(vehicle.model)] &&
+                !predictionFailed_[unsigned(vehicle.model)])
+                trafficStream_.request(vehicle.model,distance+80.f);
+            continue;
+        }
+        const unsigned index=fieldSize+traffic.id;
+        const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
+        auto pose=physicalPose;
+        auto& art=trafficArt(vehicle.model,id,distance,visible,distance+(visible?0.f:420.f),pose);
+        const float lightFade=smooth(0.f,.7f,traffic.lightFadeSeconds);
+        authoredNpc(art,vehicle,pose,distance,index,traffic.litIndicators(),trafficTailReach,lightFade);
+        if (!visible) {
             if (visibleHeadlightSpill(center,pose,distance))
                 drawNpcBeam(art,farDetail,pose,distance,npcHeadlights*lightFade,vehicle.damage,index);
             continue;
@@ -635,12 +645,18 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         look.headlampGain=trafficHeadlampGain(tailNight)*lightFade;
         npcLensGain(look,distance,trafficTailReach,trafficBodyReach,lightFade);
         look.frontLampFill=npcFrontLights-npcHeadlights;
-        const auto id=(1ull<<48)+uint64_t(traffic.id)*256u;
         const bool nearby=distance<=154.f;
         look.stableShadow=nearby && shadowSettings.shadows!=gfx::Quality::Off;
         look.indicators=traffic.litIndicators();
-        const auto wheels=vehicle.renderWheels(alpha,pose);
-        if (nearby) contactShades(vehicle,pose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
+        auto wheels=vehicle.renderWheels(alpha,physicalPose);
+        if (nearby) contactShades(vehicle,physicalPose,wheels,distance,(1ull<<53)+uint64_t(traffic.id)*8u);
+        if (art.model()!=vehicle.model) {
+            const auto& source=carSpec(art.model());
+            for (unsigned w=0;w<wheels.size();++w) {
+                const auto offset=wheels[w].springLength-(bounds.ride+wheelMountHeight-bounds.radius(w<2u));
+                wheels[w].springLength=source.ride+wheelMountHeight-source.radius(w<2u)+offset*source.height/bounds.height;
+            }
+        }
         const auto lod=art.draw(pose,look,wheels,distance,id,false,options_.geometry,&vehicleStructures);
         if (fxEnabled) drawHeadlightOptics(art,lod,pose,vehicle.damage,viewBounds,pixelsAtOneMetre,distance,npcFrontLights*lightFade,
             lighting.night,npcTrafficHeadReach,false);

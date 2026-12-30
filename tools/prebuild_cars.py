@@ -18,7 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT/'car-assets'
 SLOT_LIMIT = 190  # traffic starts after the persistent catalog
-SOURCES = [Path(__file__), Path(__file__).with_name('glb_vehicle.py'), Path(__file__).with_name('check_assets.py'),
+SOURCES = [Path(__file__), Path(__file__).with_name('vehicle_pillow.py'), Path(__file__).with_name('glb_vehicle.py'), Path(__file__).with_name('check_assets.py'),
            Path(__file__).with_name('vehicle_inputs.py'), Path(__file__).with_name('zip_vehicles.py')]
 # Preserve the numeric save/calibration IDs of recognized, already-baked assets.
 # This map does not add a single vehicle to the active inventory.
@@ -140,6 +140,15 @@ def convert(path, tmp, relative, *, role='player'):
 def fix_for(stage, message):
     """Suggest checks without changing the model or guessing wheel positions."""
     text = message.lower()
+    # Check before wheel, image and texture diagnostics. PIL errors often
+    # mention .whl paths or PIL.Image and are independent of GLB validity.
+    if 'vehicle paint dependency pillow' in text or 'processor requires pillow' in text:
+        if sys.platform == 'win32':
+            return ('Use standard x64 CPython 3.10 through 3.15. Restore the matching Pillow wheel in '
+                    'python-wheels from the Windows update and rerun build.bat. '
+                    'Check the interpreter and DLL error above. No model re-export is required.')
+        return ('Use the build Python with Pillow and its JPEG and PNG codecs, or restore the offline '
+                'build environment. No model re-export is required.')
     if stage in ('archive', 'extract') or 'split zip' in text or 'cluster set' in text:
         if 'unsafe' in text or 'portable' in text:
             return 'Repack regular files with relative paths, no links and no encryption. Use Stored or Deflate.'

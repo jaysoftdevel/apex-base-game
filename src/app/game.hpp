@@ -26,6 +26,7 @@ unsigned cycle(unsigned value,int direction,unsigned count);
 class PerformanceTrace;
 class LoadingScreen;
 class CityPreload;
+namespace drive { struct Itinerary; }
 class CareerAutosave;
 struct FramePhases;
 enum class RouteProfile { Standard, Minimal, Max, Raster, Rtx, Max30 };
@@ -68,7 +69,9 @@ public:
     void capture(const std::filesystem::path& out);
     void captureRenderProfile(const std::filesystem::path& out);
     void captureRouteProfile(const std::filesystem::path& out,RouteProfile mode);
-    void driveBenchmark(const std::filesystem::path&,GraphicsPreset,DriveConfig,
+    drive::Itinerary beginBenchmark(const DriveConfig&,Scene::OpeningCar,bool liveWindow);
+    void serviceBenchmarkPreload(CarClass);
+    void driveBenchmark(const std::filesystem::path&,GraphicsPreset,DriveConfig,const drive::Itinerary&,
                         Clock::time_point launched,LoadingScreen*);
     void captureNightReference(const std::filesystem::path& out,bool daylight,bool roads,bool architecture,bool streetscape);
     void captureLoading(const std::filesystem::path& out);
@@ -159,7 +162,8 @@ private:
     void loadSession(bool manual);
     void savePrefs() const;
     void saveSeries();
-    void prepareCity(std::optional<V3> start={},const Race* race=nullptr,float radius=130.f);
+    std::unique_ptr<CityBuild> joinCityPreload(const Race*,const LoadingProgress&,std::size_t& overlapped);
+    void prepareCity(std::optional<V3> start={},Race* race=nullptr,float radius=CityBuild::entryRadius);
     void prepareDrivingView(Race&,const WeatherFrame&,bool headlights,
                             std::optional<CareerCharacter> character=std::nullopt);
     void startCityPreload(V3 origin);

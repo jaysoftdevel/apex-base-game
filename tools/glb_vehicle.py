@@ -870,15 +870,16 @@ def paint_labels(scene, p, uv, color, f, material, corner):
         bitmap = None
         texture = pbr.get('baseColorTexture')
         if texture is not None:
-            try:
-                from PIL import Image
-            except ImportError as exc:
-                raise ValueError('The vehicle paint processor requires Pillow from the offline build environment') from exc
+            from vehicle_pillow import image_module
+            Image = image_module()
             tex = element(scene.g.get('textures', []), texture['index'])
             image = element(scene.g.get('images', []), tex['source'])
             data, _ = scene.view(image['bufferView'])
-            with Image.open(BytesIO(data)) as im:
-                bitmap = np.asarray(im.convert('RGB'))
+            try:
+                with Image.open(BytesIO(data)) as im:
+                    bitmap = np.asarray(im.convert('RGB'))
+            except (OSError, ValueError) as exc:
+                raise ValueError(f'Cannot decode embedded paint texture {tex["source"]}: {exc}') from exc
             size = np.array(bitmap.shape[1::-1])
             coords = (uv[tri].mean(axis=1) % 1 * size).astype(int) % size
             albedo *= linear_rgb(bitmap[coords[:, 1], coords[:, 0]]/255.)

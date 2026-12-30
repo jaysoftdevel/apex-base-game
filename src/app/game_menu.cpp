@@ -387,6 +387,18 @@ void Game::act(Choice choice) {
         if (row==PauseTraffic && race_) {
             menu_.npcTraffic=!race_->trafficEnabled();
             race_->setTrafficEnabled(menu_.npcTraffic);
+            if (menu_.npcTraffic && race_->openWorld()) {
+                // Starting with traffic off skips network and truck/bus preparation.
+                // Reconcile on the pause screen before any active simulation tick.
+                try {
+                    prepareCity({},race_.get());
+                    loadingDistrictVisible_=false;
+                } catch (...) {
+                    race_->setTrafficEnabled(false);
+                    menu_.npcTraffic=false;
+                    throw;
+                }
+            }
             renderer_.resetHistory();
             savePrefs();
         }

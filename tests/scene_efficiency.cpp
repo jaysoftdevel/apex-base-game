@@ -17,6 +17,12 @@
 #include "weather_synth.hpp"
 #include <frontier/object_pool.hpp>
 
+static_assert(relay::scene_detail::buildingPreparationReach(1720.f,388.f,true)<560.f);
+static_assert(relay::scene_detail::buildingPreparationReach(1720.f,388.f,true)>
+              relay::scene_detail::buildingDetailReach(388.f,200.f)*relay::scene_detail::buildingExitScale);
+static_assert(relay::scene_detail::buildingPreparationReach(1720.f,388.f,false)==1720.f);
+static_assert(relay::scene_detail::buildingPreparationReach(80.f,110.f,true)==80.f);
+
 #include <cmath>
 #include <iostream>
 #include <random>

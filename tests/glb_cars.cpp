@@ -1,5 +1,6 @@
 // Verify the same files, matrices, plate fitting and optical geometry used by VehicleArt.
 #include "vehicle.hpp"
+#include "scene/traffic_stream.hpp"
 #include "installed_finishes.hpp"
 #include "career.hpp"
 #include <sstream>
@@ -21,6 +22,44 @@
 #include <string>
 
 namespace {
+void checkTrafficStreaming() {
+    using namespace relay;
+    using scene_detail::TrafficStream;
+    const auto require=[](bool pass) { if (!pass) throw std::runtime_error("Traffic streaming regression"); };
+    const auto empty=TrafficStream::representatives(productionCar,false,false);
+    for (auto item:empty) require(!item);
+    const auto parked=TrafficStream::representatives(productionCar,false,true);
+    require(parked[0] && !parked[1] && !parked[2] && !parked[3]);
+    const auto moving=TrafficStream::representatives(productionCar,true,true);
+    for (unsigned i=unsigned(CarClass::GritlineCompact);i<carModelCount;++i) {
+        const auto model=CarClass(i);
+        if (!installedTraffic(model)) continue;
+        const auto group=TrafficStream::role(model);
+        require(moving[group] && TrafficStream::role(*moving[group])==group);
+        const auto& a=carSpec(model);
+        const auto& b=carSpec(*moving[group]);
+        auto fit=TrafficStream::fit(Mat4::identity(),a,b);
+        for (const float side:{-.5f,.5f}) {
+            const auto corner=rf::transformPoint(fit,{side*b.width,-b.ride,side*b.length-b.massCenter()});
+            require(rf::distance(corner,{side*a.width,-a.ride,side*a.length-a.massCenter()})<.0001f);
+        }
+    }
+    TrafficStream jobs;
+    jobs.request(CarClass::Portliner,215.f);
+    jobs.request(productionCar,16.f);
+    jobs.request(CarClass::GritlineLorry,26.f);
+    require(jobs.next==productionCar);
+    require(jobs.useStandIn(false,1u,10.f,true));
+    jobs.begin();
+    require(!jobs.next && jobs.useStandIn(true,1u,9.f,true));
+    require(!jobs.useStandIn(true,2u,9.f,true));
+    jobs.begin();
+    require(!jobs.useStandIn(true,1u,60.f,true));
+    jobs.request(productionCar,3.f);
+    jobs.cut();
+    require(!jobs.next && !jobs.useStandIn(true,1u,6.f,true));
+}
+
 void checkLightRig() {
     using namespace rf;
     using namespace relay;
@@ -308,6 +347,7 @@ void checkBoundaries() {
 
 int main(int argc,char** argv) try {
     using namespace relay;
+    checkTrafficStreaming();
     checkLightRig();
     checkBoundaries();
     checkPaint();

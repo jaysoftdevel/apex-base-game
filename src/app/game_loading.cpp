@@ -81,7 +81,39 @@ void Game::preloadMenuCity() {
     if (cityPreload_) cityPreload_->serviceMenuFrame();
 }
 
-void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
+// A single owner-thread handoff for both entry points. Never hold a
+// renderer staging scope while servicing a second producer.
+std::unique_ptr<CityBuild> Game::joinCityPreload(const Race* race,const LoadingProgress& cityProgress,
+                                                 std::size_t& overlapped) {
+    overlapped=0;
+    const bool overlap=race && race->openWorld() && rf::availableHardwareThreads()>=4u;
+    if (overlap && rf::availableHardwareThreads()>=6u) scene_.startTrafficNetwork(*race);
+    const auto fleet=overlap?scene_.pendingDrivingVehicles(*race):std::vector<CarClass>{};
+    // Measure the actual wait after the menu. Phase names are supplied
+    // by the worker and are valid only for the duration of a callback.
+    auto since=Clock::now();
+    std::string waitingFor;
+    const auto timedPhase=[&](std::string_view phase) {
+        if (phase==waitingFor) return;
+        const auto now=Clock::now();
+        if (!waitingFor.empty())
+            std::clog<<"Apex Relay city stage  "<<waitingFor<<"  "
+                <<std::chrono::duration_cast<std::chrono::milliseconds>(now-since).count()<<" ms wait\n";
+        waitingFor=phase;
+        since=now;
+    };
+    auto preloaded=cityPreload_->finish([&](std::string_view phase,float completion) {
+        timedPhase(phase);
+        cityProgress(phase,completion*.90f);
+        if (overlapped<fleet.size() && scene_.stepDrivingVehicle(fleet[overlapped]))
+            ++overlapped;
+    });
+    timedPhase({});
+    cityPreload_.reset();
+    return preloaded;
+}
+
+void Game::prepareCity(std::optional<V3> start,Race* race,float radius) {
     loadingDistrictVisible_=false;
     if (loadingScreen_) {
         const auto* pending=race?race:race_.get();
@@ -135,42 +167,25 @@ void Game::prepareCity(std::optional<V3> start,const Race* race,float radius) {
     if (ready) {
         if (start) warmDistrict(*start,radius);
     } else if (cityPreload_) {
-        const bool overlap=loadingScreen_ && race && race->openWorld() && rf::availableHardwareThreads()>=4u;
-        const auto fleet=overlap?scene_.pendingDrivingVehicles(*race):std::vector<CarClass>{};
-        // Measure the actual wait after the menu. Phase names are supplied
-        // by the worker and are valid only for the duration of a callback.
-        auto since=Clock::now();
-        std::string waitingFor;
-        const auto timedPhase=[&](std::string_view phase) {
-            if (phase==waitingFor) return;
-            const auto now=Clock::now();
-            if (!waitingFor.empty())
-                std::clog<<"Apex Relay city stage  "<<waitingFor<<"  "
-                    <<std::chrono::duration_cast<std::chrono::milliseconds>(now-since).count()<<" ms wait\n";
-            waitingFor=phase;
-            since=now;
-        };
-        auto preloaded=cityPreload_->finish([&](std::string_view phase,float completion) {
-            timedPhase(phase);
-            cityProgress(phase,completion*.90f);
+        auto preloaded=joinCityPreload(loadingScreen_?race:nullptr,[&](std::string_view phase,float completion) {
+            cityProgress(phase,completion);
             abort();
-            if (overlapped<fleet.size() && scene_.stepDrivingVehicle(fleet[overlapped]))
-                ++overlapped;
-        });
-        timedPhase({});
-        cityPreload_.reset();
+        },overlapped);
+        // Keep pumping events but let scene ownership and race markers
+        // finish switching together before honouring a cancel.
         scene_.prepare(cityProgress,preloadOrigin_,std::move(preloaded),preloadOrigin_);
         abort();
-        if (start) {
-            if (rf::flatDistance(*start,preloadOrigin_)>.01f) warmDistrict(*start,std::max(radius,173.f));
-            else if (radius>130.f) warmDistrict(*start,radius);
-        }
+        if (start && (rf::flatDistance(*start,preloadOrigin_)>.01f || radius>CityBuild::entryRadius))
+            warmDistrict(*start,std::max(radius,CityBuild::entryRadius));
     } else {
         scene_.prepare(cityProgress,start);
         // Let the synchronous fallback constructor establish ownership before aborting.
         abort();
-        if (start && radius>130.f) warmDistrict(*start,radius);
+        if (start && radius>CityBuild::entryRadius) warmDistrict(*start,radius);
     }
+    // A new race needs its parking index before the exact near-car pass.
+    // The pause menu can enable traffic on an already bound race (no start).
+    if (start && race) race->addCityScenery(scene_.cityArt());
     const auto preparedAt=Clock::now();
     if (race) scene_.prepareDrivingVehicles(*race,[&](std::string_view phase,float completion) {
         if (completion<1.f) progress(phase,cityCompletion+(.88f-cityCompletion)*completion);

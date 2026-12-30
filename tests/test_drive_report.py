@@ -66,6 +66,28 @@ class DriveReportTest(unittest.TestCase):
             self.assertIn("50.00", report)
             self.assertIn("N/A", report)
 
+    def test_startup_breakdown(self):
+        for extended in (False, True):
+            if extended:
+                self.metadata.update(startup_city_wait_ms=1250, startup_actor_ms=21,
+                                     startup_district_radius_m=130, startup_pending_clusters=11,
+                                     warmup_mip_bytes=31457280, warmup_copy_mip_bytes=6291456,
+                                     warmup_copy_queue_ready=1, warmup_gpu_local_budget_bytes=0)
+            self.write()
+            with contextlib.redirect_stdout(io.StringIO()):
+                bench.summarize(self.directory)
+            report = (self.directory / "report.md").read_text(encoding="utf-8")
+            viewer = (self.directory / "report.html").read_text(encoding="utf-8")
+            self.assertEqual("Loading and streaming" in report, extended)
+            self.assertEqual("Loading and streaming" in viewer, extended)
+            if extended:
+                self.assertIn("1.25", report)
+                self.assertIn("130 m", report)
+                self.assertIn("6.00 MiB", viewer)
+                self.assertIn("30.00 MiB", report)
+                self.assertIn("6.00 MiB", report)
+                self.assertNotIn("Local GPU memory budget", report)
+
     def test_seek_report(self):
         self.metadata.update(timeline_seeks=2, route_complete=0)
         for i, row in enumerate(self.steps):

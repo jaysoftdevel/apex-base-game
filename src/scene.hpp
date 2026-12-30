@@ -5,6 +5,7 @@
 #include "scene/city_preparation.hpp"
 #include "scene/stream_window.hpp"
 #include "scene/steam_budget.hpp"
+#include "scene/traffic_stream.hpp"
 
 #include "race.hpp"
 
@@ -39,11 +40,12 @@ public:
     void prepare(const LoadingProgress& loading={},std::optional<V3> start={},
                  std::unique_ptr<CityBuild> preloaded={},V3 preloadOrigin={});
     // Build the same ordered set during city work and during the final join.
-    std::vector<CarClass> pendingDrivingVehicles(const Race&);
+    std::vector<CarClass> pendingDrivingVehicles(const Race&,bool exactFleet=false);
+    void startTrafficNetwork(const Race&);
     bool stepDrivingVehicle(CarClass);
     void prepareDrivingVehicles(const Race&,const LoadingProgress& loading={});
     void prepareCareerDriver(CareerCharacter character) { drivers_.prepareCareerHead(unsigned(character)); }
-    void warmCity(V3 center,float radius=130.f,const LoadingProgress& loading={});
+    void warmCity(V3 center,float radius=CityBuild::entryRadius,const LoadingProgress& loading={});
     bool preloadDrivingView(const Race&,RaceEffects&,CameraView,std::optional<CareerCharacter>,
                             const LoadingProgress& loading={});
     void streamCity(float dt);
@@ -154,7 +156,10 @@ private:
     void drawNavigation(const Navigation&);
     void drawGarageVehicle(WorldArt&,const gfx::Camera&,gfx::Environment,V3 pivot,CarClass,
                            const VehicleLook&,float rideOffset,bool cinema=false,bool livePreview=false);
-    enum class VehicleUse { Drive, Preview, Predict, Interleave, Drain };
+    enum class VehicleUse { Drive, Preview, Predict, Interleave, Drain, Traffic };
+    scene_detail::TrafficStream trafficStream_;
+    void streamTraffic();
+    VehicleArt& trafficArt(CarClass,std::uint64_t id,float distance,bool visible,float rank,Mat4& pose);
     bool advanceVehicle(CarClass,VehicleUse,std::future<jsd::SceneAsset> first={});
     bool serviceVehicle(CarClass requested,VehicleUse use);
     void retainPreview(CarClass);
@@ -170,6 +175,7 @@ private:
     CarClass buildingModel_{};
     std::array<bool,carModelCount> predictionFailed_{};
     bool trafficPrepared_{};
+    std::future<void> trafficNetwork_;
     bool minimalPreset_{};
     GraphicsOptions options_=graphics(GraphicsPreset::Performance);
     float aspect_=16.f/9.f;

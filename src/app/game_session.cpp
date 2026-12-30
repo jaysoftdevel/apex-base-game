@@ -172,8 +172,8 @@ void Game::loadSession(bool manual) {
             if (openWorld) recoverFormerSafehouse(*next,layout_);
             if (profile && profile->active()==car)
                 next->racers.front().vehicle.bodyStyle=profile->car().body.installed;
+            next->setTrafficEnabled(menu_.npcTraffic);
             prepareCity(next->racers.front().vehicle.state.position,next.get());
-            next->addCityScenery(scene_.cityArt());
             if (careerMode) next->keepPlayerCondition();
             if (kind==SessionKind::Race) {
                 const auto format=seriesRace?RaceFormat::Championship:careerMode && rules?RaceFormat::Career:

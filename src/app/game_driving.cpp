@@ -97,7 +97,6 @@ void Game::startRace(Venue venue,CarClass car,Tune tune,bool tournament,bool fre
     }
     prepareCity(layout_.track(venue).at(freeDrive?-14.f:trackInfo(venue).type==EventType::Drag?-4.5f:-20.f).position,
         next.get());
-    next->addCityScenery(scene_.cityArt());
     if (!freeDrive) next->racingLine();
     prepareDrivingView(*next,weather_.sample(),lightsOn_,
         menu_.careerMode?std::optional(career_.character()):std::nullopt);
@@ -128,8 +127,8 @@ std::unique_ptr<Race> Game::prepareOpenWorldRace(CarClass model,Tune tune,const 
         owner->install(player);
     }
     if (condition) condition->apply(player);
+    next->setTrafficEnabled(menu_.npcTraffic);
     prepareCity(spawn.first,next.get());
-    next->addCityScenery(scene_.cityArt());
     return next;
 }
 void Game::startOpenWorld(std::optional<Venue> after) {

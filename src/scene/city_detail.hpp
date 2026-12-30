@@ -241,6 +241,12 @@ inline void resolveBuildingDetail(BuildingLod& tile,bool wanted,Request&& reques
 // Keep the full mesh group pinned for the last frames of a rapid retreat.
 // Bound that extra hold so a teleport cannot request the previous district.
 inline constexpr float facadeReleaseMargin=30.f;
+// During initial residency no road prediction is consumed. Bound this
+// repeated pass by the largest possible detailed tower and its release band.
+inline constexpr float buildingPreparationReach(float normal,float detailDistance,bool preload) {
+    return preload?std::min(normal,detailDistance*1.20f*buildingExitScale+facadeReleaseMargin):normal;
+}
+
 inline bool retainFacade(const BuildingLod& tile,float metres,float reach) {
     return tile.detailBlend>0.f && metres<reach*buildingExitScale+facadeReleaseMargin;
 }

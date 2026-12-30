@@ -1,6 +1,7 @@
 #include "run.hpp"
 #include "display.hpp"
 #include "game.hpp"
+#include "drive_route.hpp"
 #include "performance_trace.hpp"
 #include "renderer_check.hpp"
 #include "sdl_game.hpp"
@@ -354,7 +355,7 @@ int runApexRelay(int argc,char** argv) {
         // Asset packages are mounted and preferences resolved. Start the very
         // first car while the host prepares audio, shaders, the UI and world.
         Scene::OpeningCar firstCar;
-        if (interactive) {
+        if (interactive || driveScreen) {
             firstCar.model=availableModel(prefs.menu.model);
             if (rf::availableHardwareThreads()>1u)
                 firstCar.asset=std::async(std::launch::async|std::launch::deferred,
@@ -399,7 +400,9 @@ int runApexRelay(int argc,char** argv) {
         std::optional<PerformanceTrace> trace;
         if (tracePerformance) trace.emplace(platform,jsd::utf8_path(argv[2]));
         Game game(platform,renderer,audio,ui,data,std::move(prefs));
+        std::optional<drive::Itinerary> itinerary;
         if (interactive) game.startInteractive(trace?&*trace:nullptr,*loadingScreen,std::move(firstCar));
+        else if (drive) itinerary.emplace(game.beginBenchmark(driveConfig,std::move(firstCar),driveScreen));
         if (loadingScreen || (drive && !software)) {
             if (!loadingScreen || !loadingScreen->skipRequested()) {
                 struct YieldOptionalShaders {};
@@ -408,6 +411,7 @@ int runApexRelay(int argc,char** argv) {
                     renderer.warmupDeferredShaders([&](const auto& step) {
                         shaderProgress(step,.77f,.15f);
                         if (interactive) game.preloadMenuCity();
+                        else if (driveScreen) game.serviceBenchmarkPreload(driveConfig.scenario.model);
                         // Finish priming the selected effects once on cacheable
                         // drivers. A skip still yields immediately. Do not spend
                         // an unbounded interval on a non-persistent backend.
@@ -434,7 +438,7 @@ int runApexRelay(int argc,char** argv) {
         }
         if (drive) {
             try {
-                game.driveBenchmark(jsd::utf8_path(argv[2]),*drivePreset,driveConfig,launched,
+                game.driveBenchmark(jsd::utf8_path(argv[2]),*drivePreset,driveConfig,*itinerary,launched,
                                     loadingScreen?&*loadingScreen:nullptr);
             } catch (const jsd::shell::StartupCancelled&) {
                 std::cout<<"Drive cancelled. No complete result was recorded.\n";
