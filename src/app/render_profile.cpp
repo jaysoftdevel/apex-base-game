@@ -47,7 +47,8 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
     constexpr unsigned samples=24;
     constexpr float dt=1.f/30.f;
     for (const auto& shot:shots) {
-        auto options=graphics(software?GraphicsPreset::Minimal:GraphicsPreset::High);
+        const auto preset=software?GraphicsPreset::Minimal:GraphicsPreset::High;
+        auto options=graphics(preset);
         options.renderer.gpuProfiling=true;
         options.renderer.gpuTargetHz=0;
         if (shot.rayGeometry && !software) {
@@ -55,7 +56,7 @@ void Game::captureRenderProfile(const std::filesystem::path& out) {
             options.renderer.worldRayReflections=true;
             options.streetReflections=StreetReflections::ScreenSpace;
         }
-        scene_.setGraphics(options);
+        scene_.setGraphics(options,preset);
         renderer_.setSettings(options.renderer);
         renderer_.resetHistory();
         scene_.cameraCut();

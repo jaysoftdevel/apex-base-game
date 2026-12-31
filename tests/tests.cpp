@@ -320,6 +320,28 @@ void suburbanYardsAndTrafficLights() {
         std::abs(rf::dot(back,house.front)-lot.backDepth)<.001f &&
         lot.property.width>house.width,
         "Front and back yards must follow the actual footprint and street orientation");
+    // Use the real driveway alignment with a controlled patch of terrain.
+    // The survey endpoint must stay inside the public sidewalk for routing.
+    const auto& layout=cityLayout();
+    unsigned checkedHomes=0;
+    for (const auto& home:layout.garages()) if (home.residence()) {
+        const auto& street=layout.streets()[home.approach.street];
+        auto sill=home.at(GarageSite::cottageX,GarageSite::cottageZ+GarageSite::cottageHalfDepth+1.44f);
+        const auto along=street.project(sill).along;
+        auto foot=street.at(along,home.streetSide*(street.halfWidth+street.vergeWidth(along,home.streetSide)-.24f));
+        sill.y=foot.y=.021f;
+        const auto direction=rf::normalized(foot-sill);
+        const scenery::Parcel path{(sill+foot)*.5f,direction,rf::cross(V3{0,1,0},direction),1.3f,rf::flatDistance(foot,sill)};
+        PavingGrid flat{sill.x-16.f,sill.z-16.f,32.f,32.f,2,2,{0,0,0,0}};
+        const auto fits=[&](float height) {
+            sill.y=height;
+            return scenery::fitsResidentialApproach(layout,flat,{{sill,foot},path},home.outward);
+        };
+        require(fits(.021f) && fits(.30f) && !fits(-.15f) && !fits(path.depth+1.f),
+                "Home entrance must admit flat and raised walks and reject buried or unreachable thresholds");
+        ++checkedHomes;
+    }
+    require(checkedHomes>0,"No residential garage access tested");
 }
 
 void temporalScaleUnderLoad() {
@@ -4207,7 +4229,7 @@ void visualCrashSeverity() {
                     "Crash deformation was not transformed into car coordinates");
                 folds[hit]=scar.visualCrush();
             }
-            require(folds[0]==0.f && folds[1]>.03f && folds[1]<.30f && folds[2]>.85f && folds[2]<1.f && folds[3]==1.f,
+            require(folds[0]==0.f && folds[1]>.14f && folds[1]<.94f && folds[2]>folds[1] && folds[2]>.90f && folds[3]==1.f,
                 "Whole-part folding did not increase with crash severity");
         }
 
@@ -4994,7 +5016,10 @@ void expandedCity() {
             continue;
         }
         const auto host=road.mainline()?index:road.mergeHighway;
-        const bool urban=trunkIndex(sections[host].connector()?sections[host].sourceHighway:host)<3u;
+        // The stadium slips are outside the Beltway even where the bore
+        // itself starts on the ring.
+        const bool urban=!road.stadiumBranch() &&
+            trunkIndex(sections[host].connector()?sections[host].sourceHighway:host)<3u;
         for (const auto& at:road.stations) for (float lateral:{road.edge(at,-1.f),0.f,road.edge(at,1.f)})
             require(withinBeltway(at.at(lateral))==urban,"A motorway crossed the wrong side of the Beltway");
     }
@@ -5170,6 +5195,17 @@ void expandedCity() {
             for (float lateral=section.edge(at,-1.f);lateral<=section.edge(at,1.f);lateral+=1.17f) {
                 const auto p=at.at(lateral);
                 const auto ground=city.paving(p.x,p.z);
+                if (section.covered(at.distance)) {
+                    require(ground.elevation>=p.y+7.44f,"A tunnel roof projects through the ground");
+                    continue;
+                }
+                if (section.stadiumBranch() && p.y<ground.elevation-.028f) {
+                    const V3 top{p.x,ground.elevation,p.z};
+                    require(highway.cutDistance(top)<0.f,"Terrain blocks the open tunnel approach");
+                    require(ground.road>=0.f || (approach && (ground.street==approach || ground.junction==terminal)),
+                        "Open tunnel approach intersects a surface road");
+                    continue;
+                }
                 if (!approach || at.distance>5.f)
                     require(p.y>=ground.elevation-.028f,"The deck clips the terrain");
                 if (ground.road<0.f && (!approach || (ground.street!=approach && ground.junction!=terminal))) {
@@ -5449,7 +5485,7 @@ void expandedCity() {
                 const float dir=Highway::travelSign(side)*(mouth.entering?1.f:-1.f);
                 const auto point=[&](float d) {
                     const auto on=road.at(mouth.station+dir*d);
-                    return on.at(side*(Highway::outerLaneEdge+Highway::auxiliaryBufferWidth+
+                    return on.at(side*(road.laneHalfWidth()+Highway::auxiliaryBufferWidth+
                         road.at(mouth.station).auxiliary(side)*.5f));
                 };
                 float actual=0.f;
@@ -5538,8 +5574,8 @@ void expandedCity() {
         const auto merge=positionOn(target,ramp.mergeDistance);
         const float travel=Highway::travelSign(ramp.mergeSide)*(ramp.entrance?1.f:-1.f);
         const auto tangent=rf::cross(merge.right,V3{0,1,0});
-        const float laneCenter=ramp.connector()?Highway::connectorLaneCenter:
-            target.regionalLink()?Highway::linkAuxiliaryCenter:Highway::auxiliaryLaneCenter;
+        const float laneCenter=target.laneHalfWidth()+Highway::auxiliaryBufferWidth+
+            Highway::auxiliaryLaneWidth*float(ramp.lanes())*.5f;
         const float mergeCenter=ramp.mergeTerminal?Highway::terminalLaneCenter:laneCenter;
         require((ramp.mergeTerminal || ramp.mergeGapEnd-ramp.mergeGapStart>10.f) &&
             rf::flatDistance(last,merge.at(ramp.mergeSide*mergeCenter))<.08f &&
@@ -5578,8 +5614,8 @@ void expandedCity() {
                 "An interchange connector has fewer than two full-width lanes");
             for (float station=0.f;station<ramp.length();station+=9.f) {
                 const auto at=ramp.at(station);
-                for (float side:{-1.f,1.f}) {
-                    const auto lane=at.at(side*Highway::rampLaneWidth*.5f);
+                for (unsigned k=0;k<ramp.lanes();++k) {
+                    const auto lane=at.at((float(k)+.5f)*Highway::rampLaneWidth-ramp.laneHalfWidth());
                     const auto pavement=highway.contact(lane+V3{0,.23f,0},.20f);
                     require(pavement && std::abs(pavement->height-lane.y)<.06f,
                         "A lane through a motorway interchange lacks continuous pavement");
@@ -5592,7 +5628,8 @@ void expandedCity() {
             const float direct=rf::flatDistance(first,last);
             const float ringSide=ramp.sourceHighway==0u?ramp.sourceMergeSide:ramp.mergeSide;
             const bool flyover=radialEnd && !(ramp.sourceTerminal || ramp.mergeTerminal);
-            const float maximum=ramp.regionalLink()?direct*1.19f:
+            // The M45 reaches the M5 via the stadium district.
+            const float maximum=ramp.stadiumBranch()?std::min(3000.f,direct*1.40f):ramp.regionalLink()?direct*1.19f:
                 flyover?(ramp.interchange>=40u?770.f:700.f):radialEnd?430.f:ramp.directionalFlyover?direct*1.48f:590.f;
             require(ramp.length()<=maximum && (!radialEnd || flyover || ramp.length()<direct*1.35f),
                 "A motorway interchange takes an unnecessarily long route");
@@ -5608,7 +5645,15 @@ void expandedCity() {
                 const auto& road=sections[trunk];
                 const bool farEnd=along>road.length()*.5f;
                 const float inward=farEnd?-1.f:1.f;
-                require(Highway::travelSign(side)==inward*(intoCity?1.f:-1.f),
+                if (ramp.stadiumBranch()) {
+                    // Both express links use the same M5 carriageway at different
+                    // stations. Check direction through the district itself.
+                    const float heading=intoCity?1.f:-1.f;
+                    const float through=ramp.at(ramp.portalEnd).center.z-ramp.at(ramp.portalStart).center.z;
+                    require(road.name=="M5 Northstar" && side==-1.f && ringSide==-heading &&
+                        heading*through>1200.f && ramp.lanes()==3u,
+                        "The M45 has a reversed bore or joins the wrong carriageway");
+                } else require(Highway::travelSign(side)==inward*(intoCity?1.f:-1.f),
                     "A Beltway connector faces away from the city or its terminal");
                 ++ringLinks.at(trunkIndex(trunk)-1u)[farEnd][intoCity][ringSide>0.f];
                 if (ramp.sourceTerminal || ramp.mergeTerminal)
@@ -5635,7 +5680,8 @@ void expandedCity() {
             const bool regional=ramp.interchange>=18u;
             if (regional && target.mainline()) ++regionalAccess[trunkIndex(ramp.mergeHighway)][ramp.entrance];
             if (ramp.mergeHighway!=0u)
-                require(ramp.length()+approach.length<=(ramp.interchange==61u?465.f:ramp.interchange>=40u?440.f:regional?325.f:310.f) &&
+                require(ramp.length()+approach.length<=(ramp.stadiumBranch()?620.f:
+                    ramp.interchange==61u?465.f:ramp.interchange>=40u?440.f:regional?325.f:310.f) &&
                     ramp.length()<rf::flatDistance(first,last)*1.29f,
                     "A cross-city ramp takes an unnecessarily long route to its street");
             if (ramp.mergeHighway==0 && ramp.interchange>=1u && ramp.interchange<=accessTypes.size()) {
@@ -5666,7 +5712,8 @@ void expandedCity() {
                 for (float w=-4.f;w<=4.f;w+=.25f) {
                     const auto point=station.at(w);
                     const auto ground=city.paving(point.x,point.z);
-                    require(ground.road<=0.f && ground.elevation<=point.y+.005f,
+                    const bool cut=ramp.stadiumBranch() && highway.cutDistance({point.x,ground.elevation,point.z})<0.f;
+                    require(ground.road<=0.f && (ground.elevation<=point.y+.005f || cut),
                         "A raised sidewalk or shoulder intrudes into a motorway ramp");
                 }
             }
@@ -5711,7 +5758,7 @@ void expandedCity() {
                 const float offset=side*(ramp.laneHalfWidth()+Highway::rampClearance);
                 const auto shoulder=rf::mix(a.at(offset),b.at(offset),.5f)+V3{0,.20f,0};
                 require(std::abs(ramp.edge(a,side))>std::abs(offset) &&
-                    highway.contact(shoulder).has_value() && highway.reserves(shoulder),
+                    highway.contact(shoulder).has_value() && (ramp.covered((a.distance+b.distance)*.5f) || highway.reserves(shoulder)),
                     "Ramp clearance strip is missing pavement or vegetation exclusion");
             }
         }

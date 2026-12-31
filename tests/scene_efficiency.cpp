@@ -1,5 +1,12 @@
+#include <frontier/detail/light_clusters.hpp>
 #include "scene_visibility.hpp"
 #include "scene/city_detail.hpp"
+#include "scene/compact_visibility.hpp"
+#include "scene/stream_roots.hpp"
+#include "scene/runtime_budget.hpp"
+#include "scene/street_lighting.hpp"
+#include "scene/traffic_light_budget.hpp"
+#include "scene/vehicle_rear_optics.hpp"
 #include "scene/asset_pipeline.hpp"
 #include "scene/driving_optics.hpp"
 #include "scene/stream_window.hpp"
@@ -32,6 +39,309 @@ static_assert(relay::scene_detail::buildingPreparationReach(80.f,110.f,true)==80
 namespace {
 void require(bool condition,const char* why) {
     if (!condition) throw std::runtime_error(why);
+}
+
+void sharedLightRows() {
+    using namespace rf::gfx::detail;
+    // Two lights exchange at x=32. The list length stays constant, but
+    // merging across that boundary would give the wrong light to half a row.
+    const std::vector<ProjectedLight> sources{
+        {8,{-1,-1,1,1},.1f,40.f}, {2,{-1,-1,-.01f,1},.1f,40.f},
+        {6,{-1,-1,1,1},.1f,40.f}, {3,{.01f,-1,1,1},.1f,40.f},
+        {7,{-1,-1,1,1},.1f,40.f}, {4,{-.5f,-.49f,.49f,-.01f},2.1f,3.8f},
+        {9,{.02f,.01f,.025f,.02f},.1f,40.f}
+    };
+    std::vector<std::array<unsigned,2>> cells;
+    std::vector<unsigned> ids;
+    for (bool topDown:{false,true}) for (unsigned slices:{1u,4u}) {
+        const auto grid=buildLightGrid(sources,2048,1024,5,slices,topDown,1000000,cells,ids);
+        require(grid.columns==64 && grid.rows==32 && grid.slices==slices && grid.shift==5,
+                "Sharing changed the grid resolution");
+        std::size_t visited=0;
+        for (unsigned z=0;z<slices;++z) for (unsigned y=0;y<32;++y) for (unsigned x=0;x<64;++x) {
+            const unsigned v=topDown?31-y:y;
+            const auto [first,n]=cells[(z*32+y)*64+x];
+            const bool strip=(slices==1 || z==1) && x>=16 && x<48 && v>=8 && v<16;
+            const bool point=x==32 && v==16;
+            require(first+n<=ids.size() && n==4u+strip+point,"Light range or depth mismatch");
+            const auto* row=ids.data()+first;
+            require(row[0]==8 && row[1]==(x<32?2u:6u) && row[2]==(x<32?6u:3u) &&
+                    row[3]==7 && (!strip || row[4]==4) && (!point || row[4]==9),
+                    "Light identity or accumulation order changed");
+            visited+=n;
+        }
+        require(grid.references==visited && grid.peakLights==5 && ids.size()<visited/4,
+                "Expected shared storage and original logical counts");
+        const auto empty=buildLightGrid({},2048,1024,5,1,topDown,1000000,cells,ids);
+        require(!empty.references && std::all_of(cells.begin(),cells.end(),
+                [](const auto& cell){return cell[1]==0;}),"A later view reused stale grid entries");
+    }
+}
+
+void fullDetailTraversal() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    StaticNode leaf{};
+    StaticBatch b{};
+    b.material.castShadow=false; b.layer=SceneryLayer::Infrastructure;
+    indexCompactBatch(leaf,0,b);
+    b.layer=SceneryLayer::CloseDetail; b.material.castShadow=true;
+    indexCompactBatch(leaf,1,b);
+    b.layer=SceneryLayer::SurfaceDetail; b.material.castShadow=false; b.streamed=true;
+    indexCompactBatch(leaf,2,b);
+    b.streamed=false; b.roadsideSign=0; b.detailRange=96.f;
+    indexCompactBatch(leaf,3,b);
+    auto mask=[&](V3 center,bool guard,bool maximum,bool shadow=false,bool reflection=false) {
+        const rf::VisibilityBounds bounds{center,{2,2,2}};
+        return fullDetailMask(leaf,guard,bounds.distanceSquared({}),bounds,{},fullDetailLimit(147.f,maximum),maximum,shadow,reflection);
+    };
+    require(mask({0,0,320},false,false)==13u,"High keeps visible, streamed and stateful props");
+    require(mask({0,0,320},true,false)==12u,"High guard retains streaming and prop history");
+    require(mask({0,0,320},true,false,true,false)==14u,"High guard retains shadow casters");
+    require(mask({0,0,320},true,false,false,true)==13u,"High guard retains probe candidates");
+    require(mask({0,0,320},true,true)==14u,"Max guard retains detail history");
+    require(mask({0,340,18},false,true)==0xffu && fullDetailLimit(240.f,true)>240.f*fineLayerExitScale,"Preserve elevated geometry and custom detail ranges");
+    StaticNode merged{}; merged.mergeMasks(StaticNode{},leaf);
+    require(merged.propMask==8u && merged.fineMask==2u && merged.casterMask==2u && merged.reflectionMask==1u,"Parent node preserves all pass masks");
+}
+
+void lampTraversal() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    std::vector<gfx::Light> lamps(700);
+    std::mt19937 rng{32756};
+    std::uniform_real_distribution<float> coord(-560.f,560.f);
+    for (auto& lamp:lamps) {
+        lamp.type=gfx::LightType::Spot;
+        lamp.position={coord(rng),30.f+.04f*coord(rng),coord(rng)};
+        lamp.radius=25.f;
+    }
+    const auto get=[&](unsigned i){return streetLampBounds(lamps[i]);};
+    SceneVisibility tree;
+    tree.build(553,get);
+    tree.append(553,unsigned(lamps.size()),get);
+    for (unsigned i=0;i<24;++i) {
+        gfx::Camera cam{{0,1,0},{std::sin(float(i)),0,std::cos(float(i))},62.f,.1f,std::nullopt};
+        cam.farPlane=930.f;
+        const ViewBounds view(cam,1.77f);
+        const float reach=i%2u?320.f:550.f;
+        const auto eligible=[&](const rf::VisibilityBounds& box) {
+            return lightBoundsDistanceSquared(view.origin,box)<reach*reach && view.frustum.intersects(box);
+        };
+        std::vector<unsigned> direct,masked;
+        tree.query(eligible,[&](unsigned id,const auto& box) {
+            if (eligible(box)) direct.push_back(id);
+        });
+        queryLampCones(tree,view,reach,[&](unsigned id,int planes) {
+            masked.push_back(id);
+            const rf::VisibilityBounds bulb{lamps[id].position,{1,1,1}};
+            require((view.frustum.clip(bulb,planes)!=rf::CullingFrustum::outside)==view.frustum.intersects(bulb),
+                    "A lamp mask changed diffuser visibility");
+        });
+        require(masked==direct,"Changed streetlamp visibility or submission order");
+    }
+}
+
+void compactTraversal() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    // The ordering is deliberate. Leaf masks refer to the final, post-BVH
+    // batch order and the stream constructor publishes more than one root.
+    StaticNode leaf{};
+    StaticBatch batch{};
+    batch.layer=SceneryLayer::Main;
+    indexCompactBatch(leaf,0,batch);
+    batch.streamed=true;
+    batch.layer=SceneryLayer::Infrastructure;
+    indexCompactBatch(leaf,1,batch);
+    batch.layer=SceneryLayer::ArchitectureDetail;
+    indexCompactBatch(leaf,2,batch);
+    batch.layer=SceneryLayer::Buildings;
+    batch.buildingLod=0u;
+    indexCompactBatch(leaf,3,batch);
+    batch.layer=SceneryLayer::Main;
+    batch.detailRange=compactNearRange;
+    indexCompactBatch(leaf,4,batch);
+    batch.detailRange=compactNearRange+1.f;
+    indexCompactBatch(leaf,7,batch);
+    const auto mask=[&](V3 center,V3 half,bool guard) {
+        const rf::VisibilityBounds b{center,half};
+        return compactCameraMask(leaf,guard,b.distanceSquared({}),b,{});
+    };
+    require(mask({0,0,320},{2,2,2},false)==0x8bu,"Far surface or infrastructure dropped");
+    require(mask({0,0,320},{2,2,2},true)==0x82u,"Guard visited resident or grouped meshes");
+    require(mask({0,0,320},{2,2,140},true)==0x96u,"Long structure lost its near upload");
+    require(mask({0,350,18},{2,2,2},true)==0x96u,"Tower height suppressed facade trim");
+    leaf.begin=8;
+    leaf.end=16;
+    std::vector<StaticNode> nodes(3);
+    nodes[1]=leaf;
+    nodes[2].begin=16;
+    nodes[2].end=24;
+    nodes[2].prefetchMask=nodes[2].continuationMask=0x20u;
+    std::vector<unsigned> roots{0,1};
+    publishCityTree(nodes,roots,2);
+    require(roots.size()==2 && nodes[roots.back()].prefetchMask==0xb6u &&
+            nodes[roots.back()].continuationMask==0xabu,"Stream merge lost camera masks");
+    for (bool minimal:{false,true}) for (float scale:{.66f,1.f,1.42f}) {
+        const auto free=CompactDistances::forView(minimal,scale,0.f);
+        const auto busy=CompactDistances::forView(minimal,scale,1.f);
+        require(busy.proxyScale>.64f && busy.proxyScale<free.proxyScale && free.proxyScale<=1.f &&
+                busy.trimScale>.7f && busy.trimScale<free.trimScale && free.trimScale<=1.f,
+                "Low-preset proxy or trim distance exceeded its bounds");
+    }
+}
+
+void adaptiveScene() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    RuntimeBudget budget;
+    gfx::Statistics samples{};
+    const auto drive=[&](unsigned frames,float ms,bool enabled=true) {
+        for (unsigned i=0;i<frames;++i) {
+            samples.gpuTimingFrameId=++samples.frameId;
+            samples.gpuMilliseconds=ms;
+            budget.sample(samples,ms*.001f,enabled);
+        }
+    };
+    for (auto preset:{GraphicsPreset::High,GraphicsPreset::Max,GraphicsPreset::Custom}) {
+        budget.configure(preset);
+        drive(100,50.f);
+        require(!budget.active() && budget.pressure()==0.f,"quality profile lost detail");
+    }
+    budget.configure(GraphicsPreset::Performance);
+    drive(24,16.f);
+    drive(1,182.f);
+    drive(90,16.f);
+    require(!budget.minimal() && budget.performance() && budget.pressure()==0.f,"isolated stall changed LOD");
+    drive(60,25.f);
+    const auto partial=budget.pressure();
+    require(partial>.2f && partial<1.f,"slow performance frames ignored");
+    for (int i=0;i<50;++i) budget.sample(samples,.02f,true);
+    drive(80,40.f,false);
+    require(budget.pressure()==partial,"paused, duplicate or inspection frame changed budget");
+    drive(60,50.f);
+    require(budget.pressure()==1.f,"unbounded overload");
+    drive(60,11.f);
+    require(budget.pressure()==1.f,"premature recovery");
+    drive(640,11.f);
+    require(budget.pressure()==0.f,"budget did not recover");
+    budget.configure(GraphicsPreset::Minimal);
+    drive(110,25.f);
+    require(budget.minimal() && !budget.performance() && budget.pressure()==0.f,"wrong Minimal target");
+    samples.gpuMilliseconds=80.;
+    samples.frameId+=9;
+    for (int i=0;i<100;++i) {
+        ++samples.frameId;
+        budget.sample(samples,.022f,true);
+    }
+    require(budget.pressure()==0.f,"stale graphics timer");
+    samples.cpuMilliseconds=52.;
+    drive(70,20.f);
+    require(budget.pressure()>0.f,"slow CPU frames ignored");
+    budget.configure(GraphicsPreset::Max);
+    require(budget.pressure()==0.f && !budget.active(),"preset transition retained pressure");
+}
+
+void lampBudgets() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    RuntimeBudget budget;
+    for (unsigned tier=0;tier<3;++tier) {
+        budget.configure(tier?GraphicsPreset::Performance:GraphicsPreset::Minimal);
+        const auto normal=lampPools(tier,budget);
+        gfx::Statistics samples{};
+        for (unsigned i=0;i<80u;++i) {
+            samples.gpuTimingFrameId=++samples.frameId;
+            samples.gpuMilliseconds=70.;
+            budget.sample(samples,.05f,true);
+        }
+        const auto busy=lampPools(tier,budget);
+        require(busy.road<normal.road && normal.road<streetPoolReach(tier) &&
+                busy.track<normal.track && normal.track<streetPoolReach(tier,true) &&
+                busy.tunnel<normal.tunnel && normal.tunnel<streetPoolReach(tier),
+                "Lighting did not reduce work on an economy preset");
+        for (float reach:{busy.road,busy.track,busy.tunnel}) {
+            require(lampPoolFade(80.f,reach)==1.f && lampPoolFade(reach,reach)==0.f &&
+                    lampPoolFade(reach-6.f,reach)>0.f && lampPoolFade(reach-6.f,reach)<1.f,
+                    "Near pools must stay bright and fade continuously at distance");
+        }
+        for (auto preset:{GraphicsPreset::High,GraphicsPreset::Max,GraphicsPreset::Custom}) {
+            budget.configure(preset);
+            const auto full=lampPools(tier,budget);
+            require(full.road==streetPoolReach(tier) && full.track==streetPoolReach(tier,true) &&
+                    full.tunnel==streetPoolReach(tier),"Full or custom illumination was reduced");
+        }
+    }
+}
+
+void trafficIllumination() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    RuntimeBudget runtime;
+    gfx::Statistics stats{};
+    for (auto preset:{GraphicsPreset::Minimal,GraphicsPreset::Performance,GraphicsPreset::High,
+                     GraphicsPreset::Max,GraphicsPreset::Custom}) {
+        runtime.configure(preset);
+        const auto start=trafficLightBudget(runtime,2u);
+        stats.cpuMilliseconds=96.;
+        for (unsigned i=0;i<200;++i) {
+            ++stats.frameId;
+            runtime.sample(stats,.033f,true);
+        }
+        const auto busy=trafficLightBudget(runtime,2u);
+        const bool low=preset==GraphicsPreset::Minimal || preset==GraphicsPreset::Performance;
+        if (low) {
+            require(busy.activation<start.activation && start.activation<trafficHeadlampActivation &&
+                    busy.beamReach<start.beamReach && start.beamReach<trafficLowBeamReach,
+                    "Traffic beams did not adapt to load");
+            require(busy.floorReach>12.f && busy.floorReach<38.f && busy.tread(12.f)==0.f,
+                    "Traffic contacts did not keep near grounding");
+            require(npcRearBankBlend(1.f,2u,runtime.active())==1.f,"Expected one spill per rear bank");
+        } else {
+            require(busy.activation==158.f && busy.beamReach==118.f && busy.floorReach==38.f &&
+                    busy.tread(10.f)==1.f && npcRearBankBlend(1.f,2u,runtime.active())==0.f,
+                    "A full preset lost traffic detail");
+        }
+        require(busy.fade(12.f)==1.f && busy.fade(busy.activation*.875f)>.45f &&
+                busy.fade(busy.activation*.875f)<.55f && busy.fade(busy.activation)==0.f &&
+                npcRearVisibility(busy.activation,0.f,340.f)>0.f,"Unsynchronised traffic lighting");
+    }
+}
+
+void fixtureBudgets() {
+    using namespace relay;
+    using namespace relay::scene_detail;
+    RuntimeBudget runtime;
+    runtime.configure(GraphicsPreset::Minimal);
+    const auto minimum=fixtureBudgetFor(0u,runtime);
+    require(!minimum.paths && minimum.doors==1u && minimum.houseReach<housePoolRange(0u) &&
+            !minimum.signals && minimum.airportSpots==1u,"Minimal direct light budget");
+    for (unsigned tier=0;tier<4;++tier) {
+        runtime.configure(GraphicsPreset::Custom);
+        const auto stock=fixtureBudgetFor(tier,runtime);
+        require(stock.exterior==std::array{1u,3u,7u,11u}[tier] &&
+                stock.reach==entranceRange(tier) && stock.houseReach==housePoolRange(tier),
+                "Custom light ranges changed");
+        if (tier==1 || tier==2) {
+            runtime.configure(GraphicsPreset::Performance);
+            const auto limited=fixtureBudgetFor(tier,runtime);
+            require(limited.paths<stock.paths && limited.doors<stock.doors && limited.exterior<stock.exterior &&
+                    limited.airportSpots<stock.airportSpots && limited.reach<stock.reach &&
+                    limited.houseReach<stock.houseReach && limited.airportReach<stock.airportReach &&
+                    !limited.ridge && !limited.accents && limited.signals<=1u,
+                    "Performance secondary light budget");
+        }
+        for (auto preset:{GraphicsPreset::High,GraphicsPreset::Max}) {
+            runtime.configure(preset);
+            const auto full=fixtureBudgetFor(tier,runtime);
+            require(full.exterior==stock.exterior && full.houseReach==stock.houseReach &&
+                    full.ridge==stock.ridge && full.airportReach==stock.airportReach &&
+                    full.doors==stock.doors && full.paths==stock.paths &&
+                    full.signals==stock.signals && full.accents==stock.accents,
+                    "Upper presets must retain all fixture lighting");
+        }
+    }
 }
 
 void facadeFades() {
@@ -390,6 +700,26 @@ void clumps() {
         require(!useImpostor(true,1000,d,false),"untextured impostor");
         require(switchDistance(quality,1.5f)>d,"telephoto reach");
         require(trimU(quality,0)>.25f*float(quality) && trimU(quality,1)<.25f*float(quality+1),"trim gutter");
+        for (const float scale:{.65f,1.f,1.8f}) {
+            const auto full=lod(quality,scale,false,false,1.f);
+            require(full.impostorDistance==switchDistance(quality,scale) && full.canopyScale==1.f,
+                    "High, Max or Custom lost grove detail");
+            for (const bool minimal:{true,false}) {
+                const auto idle=lod(quality,scale,minimal,!minimal,0.f);
+                const auto busy=lod(quality,scale,minimal,!minimal,1.f);
+                require(busy.impostorDistance<idle.impostorDistance && idle.impostorDistance<full.impostorDistance &&
+                        busy.canopyScale<idle.canopyScale && idle.canopyScale<1.f,
+                        "Grove detail did not follow frame pressure");
+                const float release=165.f*busy.canopyScale*1.10f;
+                require(!useImpostor(true,release,busy.impostorDistance,true) &&
+                        !useImpostor(true,165.f,busy.impostorDistance,true),
+                        "Grove impostors displaced nearby branch meshes");
+                const float handoff=busy.impostorDistance*1.05f;
+                require(useImpostor(false,handoff,busy.impostorDistance,true) &&
+                        !useImpostor(false,handoff,busy.impostorDistance,false),
+                        "Grove card handoff ignored texture pass");
+            }
+        }
     }
     require(sky().sample(0,.68f)<sky().sample(0,1.f),"skylight bake");
     const auto crown=crownAtlas(),wood=barkTrims();
@@ -447,6 +777,14 @@ int main() try {
     residency();
     shutter();
     assets();
+    sharedLightRows();
+    fullDetailTraversal();
+    lampTraversal();
+    compactTraversal();
+    adaptiveScene();
+    lampBudgets();
+    trafficIllumination();
+    fixtureBudgets();
     facadeFades();
     forecastReversal();
     visibility();
@@ -454,7 +792,7 @@ int main() try {
     clumps();
     pool();
     sound();
-    std::cout<<"Visibility, streaming, shutter, ordered decode, depth, groves, pooling and stereo synthesis passed\n";
+    std::cout<<"Visibility, lamp selection, light grids, streaming, shutter, ordered decode, depth, groves, pooling and stereo synthesis passed\n";
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';
     return 1;

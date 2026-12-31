@@ -52,10 +52,10 @@ void Game::captureLoading(const std::filesystem::path& out) {
     }
 }
 
-void Game::startCityPreload(V3 origin) {
+void Game::startCityPreload(V3 origin,bool background) {
     if (cityPreload_ || preloadUnavailable_) return;
     try {
-        cityPreload_=std::make_unique<CityPreload>(renderer_,layout_,origin);
+        cityPreload_=std::make_unique<CityPreload>(renderer_,layout_,origin,background);
         preloadOrigin_=origin;
     } catch (const std::system_error& error) {
         preloadUnavailable_=true;
@@ -75,7 +75,7 @@ void Game::preloadMenuCity() {
         const auto approach=layout_.track(Venue::River).at(-74.f);
         const bool startingCareer=screen_==Screen::CareerRoster || pendingCareerCharacter_.has_value();
         startCityPreload(startingCareer?newCareerSpawn().first:
-            lastOpenPosition_?lastOpenPosition_->first:layout_.recoveryPoint(approach.position,approach.tangent).first);
+            lastOpenPosition_?lastOpenPosition_->first:layout_.recoveryPoint(approach.position,approach.tangent).first,true);
     }
     if (cityPreload_) cityPreload_->serviceMenuFrame();
 }
@@ -158,7 +158,7 @@ void Game::prepareCity(std::optional<V3> start,Race* race,float radius) {
         });
     };
     if (!ready && loadingScreen_ && !cityPreload_)
-        startCityPreload(start.value_or(layout_.event(Venue::River).position));
+        startCityPreload(start.value_or(layout_.event(Venue::River).position),false);
     // While Glassport builds on its worker, let the existing vehicle worker
     // decode the exact spawn fleet. Both dispatchers are pumped on the owner
     // thread, outside each other's staging scopes. No race state escapes here.

@@ -80,10 +80,10 @@ struct Itinerary {
         const auto bore=std::find_if(roads.begin(),roads.end(),[&](const HighwaySection& r){
             return r.stadiumBranch() && r.connector() && roads[r.sourceHighway].ring();
         });
-        if (bore==roads.end() || bore->portalEnd<=bore->portalStart || bore->lanes()!=2u)
+        if (bore==roads.end() || bore->portalEnd<=bore->portalStart || bore->lanes()!=Highway::stadiumLanes)
             throw std::runtime_error("Missing northbound M45 tunnel");
         const auto portal=[&](float station) {
-            const auto lane=bore->at(station).at(-.5f*Highway::rampLaneWidth);
+            const auto lane=bore->at(station).at(-bore->outerLinkLane());
             Waypoint target{bore->name,city.nearestRoad(lane,true),lane};
             target.motorway=MotorwayPoint{unsigned(bore-roads.begin()),station,-1.f};
             return target;

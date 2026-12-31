@@ -155,7 +155,9 @@ private:
         return screen_==Screen::Garage || screen_==Screen::Tuning ||
             screen_==Screen::PaintShop || screen_==Screen::Repair || screen_==Screen::Dealer || screen_==Screen::Safehouse;
     }
-    void updateMusic(const Input&);
+    enum class MusicMode { Game, Benchmark, BenchmarkPaused };
+    void updateMusic(const Input&,MusicMode mode=MusicMode::Game);
+    void drawRadio(bool driving,const WeatherFrame&);
     enum class SessionKind { City, Race, Career, Championship, CityReturn };
     void refreshSaveActions();
     bool saveSession(bool manual);
@@ -166,7 +168,7 @@ private:
     void prepareCity(std::optional<V3> start={},Race* race=nullptr,float radius=CityBuild::entryRadius);
     void prepareDrivingView(Race&,const WeatherFrame&,bool headlights,
                             std::optional<CareerCharacter> character=std::nullopt);
-    void startCityPreload(V3 origin);
+    void startCityPreload(V3 origin,bool background);
     void cancelLoading(const char* message);
     rf::Platform& platform_;
     gfx::Renderer& renderer_;

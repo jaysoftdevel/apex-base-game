@@ -196,6 +196,33 @@ void Race::collisions(float dt,DriveTimes* timing) {
         const auto found=roadsideSignBodies_.find(body.value);
         return found==roadsideSignBodies_.end()?nullptr:&roadsideSigns_[found->second];
     };
+    const auto considerImpact=[&](const auto& event,float closing,float impulse,const Participant& a,
+                                   const Participant& b,jsd::Body solid,const RoadsideSign* post) {
+        const float invA=float(world_.massProperties(event.a).inverseMassPerKg);
+        const float invB=float(world_.massProperties(event.b).inverseMassPerKg);
+        const float invPair=invA+invB;
+        if (invPair<=0.f) return;
+        // Bound the solver's impulse estimate by the compression impulse. Its excess is rebound.
+        const float energy=.5f*closing*std::min(impulse,closing/invPair);
+        const bool twoCars=a.vehicle && b.vehicle;
+        for (const bool first:{true,false}) {
+            const auto& hit=first?a:b;
+            if (!hit.vehicle) continue;
+            const auto cooldown=hit.racer?hit.racer->impactCooldown:hit.traffic->impactCooldown;
+            if (cooldown>0.f) continue;
+            const float invMass=first?invA:invB;
+            // Approximate crush compliance from vehicle mass, or assign full work to a car striking a fixed wall.
+            const float share=invMass/invPair;
+            float equivalentSpeed=std::sqrt(2.f*energy*share*invMass);
+            if (post) equivalentSpeed=roadsideStrikeSpeed(*post,closing);
+            auto& crash=crashes[slot(hit)];
+            if (equivalentSpeed<std::max(2.45f,crash.equivalentSpeed)) continue;
+            const float sign=first?-1.f:1.f;
+            crash={hit,event.position,event.normal*sign,event.tangent*(-sign),
+                first?event.localPointA:event.localPointB,equivalentSpeed,twoCars,post?post->appearance:~0u,
+                wallMetal(solid,event.normal)};
+        }
+    };
     for (const auto& event:world_.contacts()) {
         if (timing && event.began && !event.sensor) {
             const auto driver=racers.front().vehicle.body;
@@ -216,36 +243,22 @@ void Race::collisions(float dt,DriveTimes* timing) {
         if (post) collideRoadside(*post,event,true);
         if (closing<2.45f) continue;
         if (isTrafficCone(solid)) continue;
-        const float invA=float(world_.massProperties(event.a).inverseMassPerKg);
-        const float invB=float(world_.massProperties(event.b).inverseMassPerKg);
-        const float invPair=invA+invB;
-        if (invPair<=0.f) continue;
-        // Bound the solver's impulse estimate by the compression impulse. Its excess is rebound.
-        const float energy=.5f*closing*std::min(event.estimatedNormalImpulseNs,closing/invPair);
-        const bool twoCars=a.vehicle && b.vehicle;
-        for (const bool first:{true,false}) {
-            const auto& hit=first?a:b;
-            if (!hit.vehicle) continue;
-            const auto cooldown=hit.racer?hit.racer->impactCooldown:hit.traffic->impactCooldown;
-            if (cooldown>0.f) continue;
-            const float invMass=first?invA:invB;
-            // Approximate crush compliance from vehicle mass, or assign full work to a car striking a fixed wall.
-            const float share=invMass/invPair;
-            float equivalentSpeed=std::sqrt(2.f*energy*share*invMass);
-            if (post) equivalentSpeed=roadsideStrikeSpeed(*post,closing);
-            auto& crash=crashes[slot(hit)];
-            if (equivalentSpeed<std::max(2.45f,crash.equivalentSpeed)) continue;
-            const float sign=first?-1.f:1.f;
-            crash={hit,event.position,event.normal*sign,event.tangent*(-sign),
-                first?event.localPointA:event.localPointB,equivalentSpeed,twoCars,post?post->appearance:~0u,
-                wallMetal(solid,event.normal)};
-        }
+        considerImpact(event,closing,event.estimatedNormalImpulseNs,a,b,solid,post);
     }
     for (auto& racer:racers) racer.scrapeCooldown=std::max(0.f,racer.scrapeCooldown-dt);
     WallContact sliding;
     auto& player=racers.front().vehicle;
     for (const auto& contact:world_.contactMotion()) {
-        if (contact.separationMetres>0.f || contact.slidingSpeedMps<.55f) continue;
+        if (contact.separationMetres>0.f) continue;
+        // A persistent pair is not another contact start. In particular
+        // never break signs or count a benchmark collision twice.
+        if (contact.renewedClosingSpeedMps>=2.45f && contact.normalImpulseNs>0.f) {
+            const auto a=actor(contact.a),b=actor(contact.b);
+            const auto solid=a.vehicle?contact.b:contact.a;
+            if ((a.vehicle || b.vehicle) && !roadside(solid) && !isTrafficCone(solid))
+                considerImpact(contact,contact.renewedClosingSpeedMps,contact.normalImpulseNs,a,b,solid,nullptr);
+        }
+        if (contact.slidingSpeedMps<.55f) continue;
         const bool playerFirst=contact.a==player.body;
         const bool playerContact=playerFirst || contact.b==player.body;
         const float metal=playerContact?wallMetal(playerFirst?contact.b:contact.a,contact.normal):-1.f;
@@ -268,7 +281,11 @@ void Race::collisions(float dt,DriveTimes* timing) {
             const float compression=contact.normalImpulseNs/(vehicle.spec().mass*1.35f);
             const float pressure=wall::tirePressure(vehicle,normal)/(vehicle.spec().mass*7.8f);
             const float strength=scrapeStrength(contact.slidingSpeedMps,std::max(compression,pressure));
-            if (strength>scuffs[index].strength)
+            // Keep a body-side grind visible if the floor pan also rubs the
+            // road. Only the strongest real contact within a class wins.
+            const bool side=std::abs(normal.y)<.65f;
+            const bool hadSide=scuffs[index].actor.vehicle && std::abs(scuffs[index].normal.y)<.65f;
+            if (side!=hadSide?side:strength>scuffs[index].strength)
                 scuffs[index]={hit,contact.position,normal,contact.tangent*(-sign),
                     first?contact.localPointA:contact.localPointB,first?contact.b:contact.a,strength,metal};
         }
@@ -284,7 +301,7 @@ void Race::collisions(float dt,DriveTimes* timing) {
         // The chassis sampler requires a ground reaction at the point. Wheel
         // slip and nearby terrain alone never qualify for paint wear.
         const float strength=scrapeStrength(scrape.speed,1.f);
-        if (strength>scuffs[i].strength)
+        if (strength>scuffs[i].strength && (!scuffs[i].actor.vehicle || std::abs(scuffs[i].normal.y)>=.65f))
             scuffs[i]={hit,scrape.point,scrape.normal,scrape.tangent,scrape.localPoint,{},strength};
         if (!scuffs[i].actor.vehicle) hit.vehicle->endScrape();
     };

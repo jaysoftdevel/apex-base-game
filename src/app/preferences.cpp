@@ -290,13 +290,25 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         // Migrate only unmodified stock profiles. Older saves can have
         // half the current scenery range, including the accelerated tier.
         if (current==GraphicsPreset::Performance) for (auto tier:tiers) {
-            auto old=graphics(current,tier);
+            const auto stock=graphics(current,tier);
+            auto old=stock;
+            // Through 0.2.6 only the software tier disabled both passes.
+            // Compare the entire original profile before changing either.
+            if (tier!=PerformanceTier::Software)
+                old.renderer.shadows=old.renderer.ambientOcclusion=gfx::Quality::Low;
+            const auto matches=[&](GraphicsOptions previous) {
+                if (m.graphics==previous) return true;
+                previous.renderer.viewDistance*=.5f;
+                return m.graphics==previous;
+            };
+            if (matches(old)) {
+                m.graphics=stock;
+                break;
+            }
             old.renderer.renderScale=tier==PerformanceTier::Accelerated?.90f:tier==PerformanceTier::Software?.60f:.75f;
             if (tier==PerformanceTier::Accelerated) old.renderer.viewDistance=1200.f;
-            const bool exact=m.graphics==old;
-            old.renderer.viewDistance*=.5f;
-            if (exact || m.graphics==old) {
-                m.graphics=graphics(current,tier);
+            if (matches(old)) {
+                m.graphics=stock;
                 break;
             }
         }

@@ -52,6 +52,15 @@ void loadingBudget() {
     require(!clock.sample(start+43ms) && clock.sample(start+48ms),"Slow presentation starved uploads");
     clock.presented(start+73ms);
     require(clock.sample(start+74ms,true),"Capture blocked by upload budget");
+    relay::LoadingClock benchmark;
+    require(benchmark.sample(start),"Missing first benchmark frame");
+    benchmark.presented(start+2ms,true);
+    require(benchmark.sample(start+17ms),"Fast benchmark preview lost a refresh");
+    benchmark.presented(start+67ms,true);
+    require(!benchmark.sample(start+73ms) && benchmark.sample(start+83ms),
+            "Slow benchmark preview did not yield a bounded upload window");
+    benchmark.presented(start+108ms,true);
+    require(benchmark.sample(start+109ms,true),"Benchmark capture blocked by upload budget");
 }
 void cacheIntegrity() {
     namespace fs=std::filesystem;

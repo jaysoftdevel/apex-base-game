@@ -53,7 +53,6 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
         const auto heading=rf::transformVector(pose,{std::sin(w.steer),0.f,std::cos(w.steer)});
         const auto side=rf::normalized(rf::cross(w.normal,heading));
         if (rf::length(side)<.89f) continue;
-        const auto dir=rf::normalized(rf::cross(side,w.normal));
         // Project the rendered hub onto the suspension plane. The simulated
         // contact can be a physics tick ahead; raw damper load can pulse
         // between zero and several kN while the tread stays on the road.
@@ -67,6 +66,9 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
         offset+=(contact-center)*weight;
         normal+=w.normal*weight;
         support+=weight;
+        // The chassis still needs all four samples after the tread fades.
+        if (treadVisibility<=0.f) continue;
+        const auto dir=rf::normalized(rf::cross(side,w.normal));
         const float radius=car.radius(j<2);
         // Half of the chord cut by a tyre compressed against the road.
         const float sag=std::clamp(w.deflection,0.f,radius*.15f);
@@ -91,7 +93,7 @@ void vehicleContacts(const CarSpec& car,const Mat4& pose,const std::array<Wheel,
         (1.f-smooth(.050f,.17f,height-car.ride));
     // Two short, softer shadows inside the loaded wheel pairs. Slots
     // 5 and 6 are reserved in each vehicle's block of eight contact IDs.
-    if (axleDetail) for (unsigned axle=0;axle<2;++axle) {
+    if (axleDetail && treadVisibility>0.f) for (unsigned axle=0;axle<2;++axle) {
         const auto j=axle*2;
         const float load=std::min(weights[j],weights[j+1]);
         if (load<=0.f) continue;

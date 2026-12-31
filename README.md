@@ -16,13 +16,71 @@ Open any image at full size or compare the original captures from [Glassport Sta
 
 ## Build the game
 
-This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.176 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
+This workspace contains Apex Relay, organized into separately versioned source components. Rendering and physics use JSD Game Engine 0.5.178 with Apex Relay's rendering updates. `ENGINE_REVISION` records the [upstream engine baseline](https://github.com/jaysoftdevel/3d-engine/commit/5910437dddf630e127549ed50f0a59d6b9dfc7e3).
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
+## Lighting performance in 0.2.7
+
+Minimal and Performance spend less time lighting the road behind distant traffic. You can still see the bulbs on distant cars, streetlights and tunnel fixtures. Their light on the pavement fades sooner, with a tighter range when frame times stay high. Player headlights retain their beam settings.
+
+- **Minimal** skips individual tyre shadows on traffic, light shafts from streetlamps and accent lighting along pedestrian paths. It keeps a simple shadow under nearby vehicles.
+- **Performance** turns off sun shadow maps and screen-space ambient occlusion on hardware where those passes were active. Close traffic retains soft shadows underneath and brief tyre contact shading. Expect less shading around corners and beneath structures.
+- Both presets use fewer secondary lights around houses, monuments and the airport. High, Max and Custom retain their existing lighting and shadow budgets. This patch leaves resolution, world draw distances and texture detail unchanged.
+
+## High and Max performance in 0.2.6
+
+High and Max keep their existing view and streaming distances, texture resolution, mesh detail, vegetation transitions, shadows, reflections, light ranges and post-processing. The adaptive scene controller remains limited to Minimal and Performance.
+
+- The city renderer checks groups of objects before scheduling work. It keeps separate records for shadow casters, reflection contributors, streamed meshes and objects with a previous detail level. It also checks horizontal distance so tall façades keep their trim.
+- Street and tunnel lamps inherit the camera planes already checked for the group. The renderer checks each light volume independently of its visible bulb, so a lamp outside the frame can still light the road.
+- On dense light grids, adjacent screen tiles can share the same ordered list of lights. This reduces CPU writes and GPU uploads while preserving the original tile coverage and accumulation order.
+- Vehicles reuse draw preparation across pieces of a single uploaded mesh. Every piece retains its own submission, including transparent glass. Damage projections are reused only when the model and contact data match.
+- The mixer computes the fixed playback rates for rolling, gravel, spray, brake, skid and scrape sounds when the audio device is configured. Pitch, voice count, filtering and synthesis stay live.
+
+## Adaptive scene detail in 0.2.5
+
+Minimal and Performance now adjust distant scenery while driving. The game uses completed CPU and GPU timings when available and elapsed frame time as a fallback. It responds to sustained overload and restores detail more slowly once the load falls. The controller leaves resolution, saved preferences, traffic density and world streaming distances alone. It holds its current level while paused and during layer inspection.
+
+| Preset | Scene timing target | Distant detail | Ambient traffic engines |
+|---|---|---|---|
+| Minimal | 30 FPS | Earlier roadside and canopy simplification, fading façade trim and shorter distant light pools | Up to two within 96 m |
+| Performance | 60 FPS | More detail retained, with the same gradual adjustments across hardware tiers | Up to four within 124 m |
+| High, Max and Custom | Existing renderer settings | Existing detail and lighting ranges | Existing voice selection |
+
+The timing targets guide detail changes. Achievable frame rate depends on the hardware and scene.
+
+- On the two lower presets, frustum and occlusion tests discard entire branches before scheduling workers. Streaming still looks around corners, and shadows and reflections keep independent visibility checks.
+- Shared roadside meshes use consistent materials for batching. Trees switch to crossed billboard cards at a distance. The switch accounts for the projected size of each group and uses separate entry and exit distances.
+- Streetlamps retain their visible emitters. Only their more distant road illumination fades earlier under load. Vehicle lights, tunnel fixtures and track projectors keep their ranges.
+- Procedural vegetation writes indexed leaves directly, reuses construction buffers and skips redundant samples when baking sky lighting and generating the bark trim sheets.
+- The vehicle compiler shares identical encoded channels and uses eight-bit normalized color only where it preserves the previous 16-bit values exactly, in addition to the existing paint coverage encoding. It removes unused image, texture and sampler entries when material references are fully understood. Release builds continue to discard unused code.
+- The mixer reserves voices for the player and race rivals before selecting nearby traffic. Ambient engines fade over the last 32 m on the two lower presets. Radio and tunnel processing are unchanged.
+
+The first build after upgrading from 0.2.4 regenerates the cooked vehicles. Source GLBs, ZIP archives and saved profiles stay in place.
+
+## Collision damage, radio and tunnel sound in 0.2.4
+
+- The player, race rivals and moving traffic share a stronger crash response. The speed into the surface, contact impulse and relative masses determine the energy absorbed by each vehicle. Repeated impacts can deepen a dent and loosen parts. A hit to the side has less room to crush the car than a hit to the nose.
+- A sustained wall grind wears through paint at the point of contact. The streak follows movement across the panel. When one bumper corner stays against the wall, wear builds up in that spot. The surface fit follows rounded bumper edges and leaves gaps at openings.
+- The upper-right radio panel shows the clock, station and track while driving and in on-screen benchmarks. It also indicates mute, power-off, zero volume and unavailable audio. Benchmark radio changes last only for the run.
+- Engine and tyre sounds pick up a deeper stereo echo in tunnels. The effect builds with speed and load, softens in the cockpit and fades at the portals.
+
+## Home entrances and Stadium Express in 0.2.3
+
+- Paths at houses, rowhouses and apartment buildings follow the ground in level sections. A change in height adds stairs with a concrete base that extends into the soil. The safehouse has a supported porch and a separate path beside the driveway.
+- The M45 now carries three through lanes in each direction under Glassport Stadium. Each direction keeps a separate single-lane stadium exit and entrance. In the drive benchmark, seek to 64% for the approach.
+- New benchmark runs use `glassport-12` because the extra lanes change traffic and passing choices. Compare runs within the same recipe. The report reader still accepts earlier results.
+
+## Benchmark loading in 0.2.2
+
+The live benchmark reserves 30% of its progress bar for engine startup. The remaining stages track city construction, the starting district and vehicle preparation. The neighbourhood passes report progress by streets processed. Percentages describe work completed and do not predict remaining time.
+
+Compare `startup_city_wait_ms` and `startup_vehicle_wait_ms` in the measurement folder’s `run.txt` with the same preset, car and shader cache state. The numbered `startup_city_stage_N` entries identify the observed phase and the matching `_ms` entries give its wait in milliseconds. Work completed before the benchmark starts waiting is excluded from these stage times.
+
 ## Traffic and roads in 0.2.0
 
-Apex Relay 0.2.0 is the baseline for the 0.2.x series. Game patches start at 0.2.1. JSD remains at 0.5.176.
+Apex Relay 0.2.0 is the baseline for the 0.2.x series. Game patches start at 0.2.1. That baseline shipped with JSD 0.5.176.
 
 - NPCs and the benchmark driver follow their lane centres and settle back after a pass. Trucks follow their body centre, while buses follow the path checked for their overhang.
 - The M45 and local tunnels get more traffic within the existing vehicle pool. Front and rear NPC indicators have brighter lenses and a wider, softer glow.
@@ -56,7 +114,7 @@ Apex Relay 0.2.0 is the baseline for the 0.2.x series. Game patches start at 0.2
 - Trucks with no configured speed governor can drive normally. Freight routes account for turning radius, and long trucks have a progressive steering boundary at junction exits.
 - Stadium stalls use the street fleet and parked-car colliders. A bay stays empty when no installed NPC car fits.
 - City and airport parking garages have open decks, angled façade fins, switchback stair towers, revised ramps, marked aisles, pedestrian crossings and illuminated entrances.
-- M45 Stadium Express replaces the former local stadium tunnel. Two one-way bores with two lanes each link the M40 and M5 under the stadium district. Separate entry and exit ramps serve each direction. Follow the illuminated overhead signs to the stadium or stay on the main carriageway.
+- M45 Stadium Express replaces the former local stadium tunnel. Two one-way bores link the M40 and M5 under the stadium district. Separate entry and exit ramps serve each direction. Follow the illuminated overhead signs to the stadium or stay on the main carriageway.
 
 ## Vehicle finishes and visibility in 0.1.83
 
@@ -256,7 +314,7 @@ The guide ranks passing lanes 30 times per second. It predicts the space needed 
 
 The live HUD uses the driving shortcut area for the preset, route section, distance progress, elapsed time, system CPU and RAM, and adapter GPU and VRAM. A dash means the counter is unavailable. The FPS readout includes frame time.
 
-The benchmark starts in chase view with the HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. By default, heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe `glassport-11` keeps the driver facing the next leg at both surface checkpoints. With the route clock, it reaches the ridge at 18:00 and downtown at 20:00. The M45 enters cover at 19.04 km and emerges at 20.88 km. At 19.73 km the car passes beneath the stadium at about 20:27. The chase camera follows the road underground, then turns toward the stadium on the M40 around kilometre 24.94 at 21:00. Choose **Inspect M45 tunnel** or **Inspect stadium pass** in the HTML report to select the closest measured frame in the corresponding section. The default clock follows distance, so traffic delays leave the stadium lighting unchanged. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
+The benchmark starts in chase view with the HUD, streams scenery, updates traffic, processes collisions and plays vehicle audio. By default, heavy rain and wet roads continue from 16:00 to 22:00 in game. The guided driver follows a route, forecasts gaps and uses throttle, steering and service brakes. Traffic can delay the car. Recipe `glassport-12` keeps the driver facing the next leg at both surface checkpoints. With the route clock, it reaches the ridge at 18:00 and downtown at 20:00. The M45 enters cover at 19.04 km and emerges at 20.87 km. At 19.73 km the car passes beneath the stadium at about 20:27. The chase camera follows the road underground, then turns toward the stadium on the M40 around kilometre 24.94 at 21:00. Choose **Inspect M45 tunnel** or **Inspect stadium pass** in the HTML report to select the closest measured frame in the corresponding section. The default clock follows distance, so traffic delays leave the stadium lighting unchanged. The driver considers crossing two motorway lanes, borrowing a full-width exit lane and passing on the opposing side of undivided streets. It predicts traffic through the return, rejects blind crests and keeps its original destination. At a narrow meeting with a turning vehicle, the guide checks its own curb for room to give way. At a standstill the driver can back up to make steering room after checking rear traffic, parked cars and the road behind. The report counts a pass after the car returns. Giving way does not count as a pass. Inspect the contact count separately. The guide corrects the car to its course at 30 Hz. Only compare timings across the same route recipe. The live route clock follows real time with the normal physics catch-up limit. A prolonged stall can extend the drive. The benchmark measures presentation intervals at the selected preset with adaptive resolution and frame interpolation disabled. It requests uncapped presentation and warns if the driver declines VSync control. The output and HUD start at the display’s pixel resolution. Minimal holds the gameplay starting scale throughout the benchmark, up to 810 pixels high. Normal play can still adjust the viewport while driving. The operating system, driver and game control thread and GPU scheduling.
 
 Each scenario option is independent. For example, run `benchmark.bat --preset performance --car camaro-v8 --time night --weather showers` on Windows or `bash benchmark.sh --preset performance --car camaro-v8 --time night --weather showers` on Linux. Omitting all three options uses the last selected car, the distance-based clock and heavy rain. Fixed lighting keeps traffic and physics running. Match the car, time and weather as well as the recipe and graphics settings when comparing runs.
 
@@ -285,7 +343,7 @@ Each scenario option is independent. For example, run `benchmark.bat --preset pe
 
 The launcher groups runs by preset, local start date, local time and game version. Each run has its own start time to the millisecond. Simultaneous launches get a numeric suffix if needed.
 
-A Max session might be saved as `benchmarks/drive-max-2026-12-30_19-30-00-v0.2.1/`. Inside it, a measurement folder such as `ApexRelay-FPS-2026-12-30_19-30-04-318-v0.2.1/` contains the trace files. Use the measurement folder with `--report`. Existing folders keep their original names.
+A Max session might be saved as `benchmarks/drive-max-2026-12-30_19-30-00-v0.2.2/`. Inside it, a measurement folder such as `ApexRelay-FPS-2026-12-30_19-30-04-318-v0.2.2/` contains the trace files. Use the measurement folder with `--report`. Existing folders keep their original names.
 
 ### Excel history
 
@@ -335,7 +393,7 @@ In the main menu and garages, scroll to zoom, hold the right mouse button and dr
 
 The title presents the active car in a live pit bay. Its ceiling panels account for light on the car and the highlights in its paint. The workshops use their own lighting rig. Garage controls and vehicle specifications frame the car on either side.
 
-The radio uses the active keyboard layout. On German keyboards, press **+** for the next song, **#** for the next station and **-** to toggle mute. **T** switches the radio on or off. The compact LCD shows the station, song and Glassport time. It shows Glassport's weekday and date when the radio is off. A speaker icon indicates mute while the current broadcast keeps running silently.
+The radio uses the active keyboard layout. On German keyboards, press **+** for the next song, **#** for the next station and **-** to toggle mute. **T** switches the radio on or off. The compact LCD shows the station, song and Glassport time. When the radio is off, the panel shows **Radio off**, the clock and Glassport's weekday and date. A speaker icon indicates mute while the current broadcast keeps running silently.
 
 Source builds copy the current assets into the game directory. For a pack-only player build, cook the three asset packs from the updated source tree. The world, audio and vehicle packs use a shared release format.
 
@@ -586,7 +644,7 @@ The host draws a progress strip during device initialization. Once the renderer 
 
 The four minimap letters follow the same directions as the full map. North is cyan. All letters stay upright as the road view turns.
 
-Switch **Driving HUD** to **Compact** in Settings for a smaller speed and gear display and quieter overlays. The radio display sits below the minimap. The FPS and frame-time overlay remains separately configurable.
+Switch **Driving HUD** to **Compact** in Settings for a smaller speed and gear display and quieter overlays. The radio display stays above the weather in the upper-right corner. The FPS and frame-time overlay remains separately configurable.
 
 The HUD, map, showroom previews follow their submission order. In regular driving F12 captures the scene before HUD drawing. Frame interpolation is optional during driving with vertical sync on a display of at least 90 Hz while frame time is below 50 ms. Each presented frame receives the HUD at display resolution.
 

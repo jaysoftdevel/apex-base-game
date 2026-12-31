@@ -290,8 +290,9 @@ GraphicsOptions graphics(GraphicsPreset preset,PerformanceTier tier) {
         s.viewDistance=fast?1120.f:cityMinimumViewDistance;
         s.textureQuality=fast?gfx::TextureQuality::Medium:gfx::TextureQuality::Low;
         s.anisotropy=fast?8:software?2:4;
-        s.shadows=software?Q::Off:Q::Low;
-        s.ambientOcclusion=software?Q::Off:Q::Low;
+        // Keep sky fill and vehicle contact patches. Avoid both the sun
+        // depth pass and the screen-space occlusion pass on this preset.
+        s.shadows=s.ambientOcclusion=Q::Off;
         s.globalIllumination=G::AmbientProbe;
         s.illuminationQuality=Q::Low;
         s.gpuTargetHz=60;

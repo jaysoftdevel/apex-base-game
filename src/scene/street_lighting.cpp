@@ -6,11 +6,12 @@
 
 namespace relay::scene_detail {
 
-void FixtureOptics::emit(const gfx::Light& source,float power,float scale) const {
+void FixtureOptics::emit(const gfx::Light& source,float power,float scale,int planes) const {
     if (power<=0.f || source.intensity<=0.f || source.type!=gfx::LightType::Spot) return;
     const auto toEye=view.origin-source.position;
     const float squared=rf::dot(toEye,toEye);
-    if (squared>=reach*reach || !view.frustum.intersects({source.position,{.55f,.55f,.55f}})) return;
+    if (squared>=reach*reach || (planes && view.frustum.clip({source.position,{.55f,.55f,.55f}},planes)==
+        rf::CullingFrustum::outside)) return;
     const float distance=std::sqrt(squared);
     const float facing=rf::dot(toEye,source.direction)/std::max(.01f,distance);
     const float aperture=smooth(-.52f,.45f,facing);
@@ -18,11 +19,11 @@ void FixtureOptics::emit(const gfx::Light& source,float power,float scale) const
     // Expand unresolved sources to a filtered pixel and reduce their
     // energy. Nearby, hand their core back to the physical diffuser.
     const float filtered=smooth(16.f,162.f,distance);
-    const float radius=std::max(std::clamp(source.sourceRadiusMetres*1.65f,.14f,.38f),
-        distance*.00148f)*rf::mix(.79f,1.f,luminous);
     const float glow=power*scale*opticVisibility(distance,reach)*aperture*luminous*
         (.26f+.74f*smooth(1.6f,19.f,distance))*(1.f-.32f*filtered)/(1.f+extinction*distance);
     if (glow<.004f) return;
+    const float radius=std::max(std::clamp(source.sourceRadiusMetres*1.65f,.14f,.38f),
+        distance*.00148f)*rf::mix(.79f,1.f,luminous);
     auto color=colored(source.color,4.35f);
     color.a=glow;
     sprites.push_back({source.position,{},color,radius,0.f,0.f,.025f,0.f,gfx::ParticleStyle::Light,{}});
@@ -74,13 +75,13 @@ void balanceStreetLampPools(WorldArt& world) {
 
 StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,const ViewBounds& view,
     const Race* race,unsigned quality,float power,bool castShadows,const WeatherFrame& weather,
-    std::vector<gfx::ParticleSprite>& glows) {
+    std::vector<gfx::ParticleSprite>& glows,const RuntimeBudget& budget) {
     StreetShadows shadows;
     if (power<=0.f || renderer.inspectionStage()<gfx::InspectionStage::Lighting) return shadows;
+    const auto pools=lampPools(quality,budget);
+    const bool compact=budget.active();
+    castShadows=castShadows && !compact;
     const bool showOptics=renderer.inspectionStage()>=gfx::InspectionStage::Effects;
-    const auto visible=[&](const rf::VisibilityBounds& bounds,float reach) {
-        return lightBoundsDistanceSquared(view.origin,bounds)<reach*reach && view.frustum.intersects(bounds);
-    };
     const auto broken=[&](unsigned index) {
         if (!race || index>=world.roadsideLightOwners.size()) return false;
         const auto* prop=race->roadsideProp(world.roadsideLightOwners[index]);
@@ -89,11 +90,10 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     constexpr float shadowReach=46.f;
     std::array<float,3> nearestShadows{shadowReach,shadowReach,shadowReach};
     if (castShadows) {
-        const auto nearby=[&](const rf::VisibilityBounds& bounds) { return visible(bounds,shadowReach); };
-        world.lampVisibility.query(nearby,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+        queryLampCones(world.lampVisibility,view,shadowReach,[&](unsigned index,int) {
             const unsigned id=world.streetLights[index];
             const auto& light=world.lights[id];
-            if (!light.castShadow || broken(id) || !nearby(bounds)) return;
+            if (!light.castShadow || broken(id)) return;
             const float distance=std::sqrt(lightDistanceSquared(view.origin,light.position));
             const auto at=std::upper_bound(nearestShadows.begin(),nearestShadows.end(),distance);
             if (at==nearestShadows.end()) return;
@@ -102,10 +102,11 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         });
     }
 
-    const auto inView=[&](const rf::VisibilityBounds& bounds) { return visible(bounds,streetLampVisibility); };
+    const float searchReach=showOptics?streetLampVisibility:pools.track;
+    const float ordinaryReach=showOptics?opticRange(quality):pools.road;
     // Lamp shafts occupy the existing additive batch. Keep one extra
     // candidate so the last slot fades continuously as the car moves.
-    const auto shaftCount=std::array{2u,4u,7u,10u}[quality];
+    const auto shaftCount=compact?(budget.minimal()?0u:2u):std::array{2u,4u,7u,10u}[quality];
     const auto shaftLimit=std::array{48.f,65.f,89.f,112.f}[quality];
     struct Shaft { float metres; const gfx::Light* source; };
     std::array<Shaft,11> shafts;
@@ -121,18 +122,20 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
     // reduces the illuminance at the street, even after the rain has stopped.
     const float poolTransmission=refined?std::exp(-.025f*moisture):rf::mix(1.f,wetStreetTransmission,film);
     const float opticalExtinction=airExtinction(weather);
-    world.lampVisibility.query(inView,[&](unsigned index,const rf::VisibilityBounds& bounds) {
+    queryLampCones(world.lampVisibility,view,searchReach,[&](unsigned index,int planes) {
         const auto id=world.streetLights[index];
-        if (!inView(bounds) || broken(id)) return;
+        if (broken(id)) return;
         const auto& source=world.lights[id];
         const float distanceSquared=lightDistanceSquared(view.origin,source.position);
-        if (distanceSquared>=streetLampVisibility*streetLampVisibility) return;
-        const float distance=std::sqrt(distanceSquared);
         const bool track=scenery::trackLamp(source);
+        const float reach=track?searchReach:ordinaryReach;
+        if (distanceSquared>=reach*reach) return;
+        const float distance=std::sqrt(distanceSquared);
         // Preserve the visible bulb and glow long after its road pool
         // becomes subpixel. Full-range clusters were shading the same
         // wet pixels against lamps up to a kilometre down the road.
-        const float rangeFade=streetPoolFade(quality,distance,track);
+        const float poolReach=track?pools.track:pools.road;
+        const float rangeFade=distanceSquared<poolReach*poolReach?lampPoolFade(distance,poolReach):0.f;
         if (rangeFade>0.f) {
             auto light=source;
             const float overlap=index<world.streetLightOverlapGain.size()?world.streetLightOverlapGain[index]:1.f;
@@ -157,17 +160,18 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
             // Only resolve the last few centimetres of contact in camera
             // depth. Long rays here repeat the bumper at each sample. Fill
             // lights have no physical emitter and cannot cast a silhouette.
-            light.contactShadowReach=quality>=2u && !scenery::junctionFill(source)?
+            light.contactShadowReach=!compact && quality>=2u && !scenery::junctionFill(source)?
                 .19f*(1.f-smooth(16.f,29.f,distance)):0.f;
             // Keep the strip geometry in wet highlights beyond the near
             // pool so a receding reflection never snaps to a point source.
             const float detail=refined?1.f-smooth(86.f+70.f*film,158.f+152.f*film,distance):
-                quality<=1u?0.f:1.f-smooth(63.f+19.f*film,124.f+66.f*film,distance);
+                quality<=1u?0.f:compact?1.f-smooth(28.f,60.f,distance):
+                1.f-smooth(63.f+19.f*film,124.f+66.f*film,distance);
             light.sourceSpan=light.sourceSpan*detail;
             light.sourceCrossSpan=light.sourceCrossSpan*detail;
-            light.fogScattering=rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
+            light.fogScattering=compact?0.f:rf::clamp(light.fogScattering*detail*(1.f+.42f*weather.rain+.25f*weather.fog));
             renderer.light(light);
-            if (showOptics && distance<sentinel->metres && source.direction.y<-.32f &&
+            if (showOptics && shaftCount && distance<sentinel->metres && source.direction.y<-.32f &&
                 source.type==gfx::LightType::Spot && !scenery::junctionFill(source)) {
                 // Check the shaft, not just the bulb. It may enter the top
                 // of the frame on the approach before its source is visible.
@@ -180,11 +184,12 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
                 }
             }
         }
-        if (!showOptics || scenery::junctionFill(source) || !view.frustum.intersects({source.position,{1.f,1.f,1.f}})) return;
+        // The small bulb is inside streetLampBounds. A shaft, in contrast,
+        // can extend beyond it and still uses its own full test above.
+        if (!showOptics || scenery::junctionFill(source) || (planes &&
+            view.frustum.clip({source.position,{1.f,1.f,1.f}},planes)==rf::CullingFrustum::outside)) return;
         const float opticScale=std::clamp(source.sourceRadiusMetres/.11f,.50f,1.f);
         const float far=smooth(465.f,streetLampVisibility,distance);
-        const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale*
-            (track?1.f+std::min(.65f,source.sourceRadiusMetres*1.35f):1.f);
         const float opticReach=track?streetLampVisibility:opticRange(quality);
         if (distance>=opticReach) return;
         const float fade=opticVisibility(distance,opticReach);
@@ -198,6 +203,11 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         // lamp. Raindrops add neutral attenuation and leave the colour
         // temperature of nearby fixtures intact.
         const float throughAir=refined?std::exp(-opticalDepth):1.f/(1.f+opticalDepth);
+        const float alpha=power*(.26f+.74f*smooth(6.f,61.f,distance))*rf::mix(1.f,.48f,far)*opticScale*fade*aperture*throughAir;
+        // A dim lamp may still contribute a flare. Decide both before
+        // evaluating the second exponential and reconstructing its colour.
+        const bool flareCandidate=lens>0.f && sightLength<182.f && sightLength>.1f;
+        if (alpha<.004f && !flareCandidate) return;
         const float aerosol=refined?1.f-std::exp(-.00056f*sightLength):0.f;
         const auto lampTint=refined?Color{source.color.r*(1.f+.077f*aerosol),source.color.g,
             source.color.b*(1.f-.225f*aerosol),1.f}:source.color;
@@ -206,12 +216,9 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
         // A recessed roadway lamp has relatively little side leakage.
         // Keep its hot core white at grazing angles without turning the
         // broad aureole into a second white bulb.
-        const float lampGain=refined?rf::mix(4.38f,6.20f,smooth(-.21f,.54f,facing)):4.15f;
-        auto color=colored(blend(lampTint,{1,1,1,1},refined?.13f:.19f),lampGain);
-        color.a=power*(.26f+.74f*smooth(6.f,61.f,distance))*rf::mix(1.f,.48f,far)*opticScale*fade*aperture*throughAir;
         // A coronal fringe and aperture rays are local to the same optical
         // centre. Never add a shifted copy below or in front of the fixture.
-        if (lens>0.f && sightLength<182.f && sightLength>.1f) {
+        if (flareCandidate) {
             const auto eyeRay=sightLine*(-1.f/sightLength);
             const float forward=rf::dot(view.forward,eyeRay);
             const float x=std::abs(rf::dot(view.right,eyeRay))/(std::max(.01f,forward)*view.horizontal);
@@ -225,8 +232,14 @@ StreetShadows drawStreetLights(gfx::Renderer& renderer,const WorldArt& world,con
                 glows.push_back({source.position,{},flare,.68f+.022f*sightLength,0.f,0.f,.015f,0.f,
                     gfx::ParticleStyle::LensFlare,{}});
         }
-        if (color.a>=.004f)
+        if (alpha>=.004f) {
+            const float size=std::max(rf::mix(.26f,.61f,far),distance*.00122f)*opticScale*
+                (track?1.f+std::min(.65f,source.sourceRadiusMetres*1.35f):1.f);
+            const float lampGain=refined?rf::mix(4.38f,6.20f,smooth(-.21f,.54f,facing)):4.15f;
+            auto color=colored(blend(lampTint,{1,1,1,1},refined?.13f:.19f),lampGain);
+            color.a=alpha;
             glows.push_back({source.position,{},color,size,0.f,0.f,.025f,0.f,gfx::ParticleStyle::Light,{}});
+        }
     });
     for (auto i=shafts.begin();i!=sentinel && i->source;++i) {
         const auto& lamp=*i->source;

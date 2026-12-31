@@ -1,4 +1,5 @@
-#include "app/drive_route.hpp"
+#include "app/drive_passing.hpp"
+#include "audio.hpp"
 #include "city/tunnels.hpp"
 #include "road_rules.hpp"
 #include "vehicle.hpp"
@@ -13,10 +14,27 @@ namespace {
 void require(bool ok,const char* why) {
     if (!ok) throw std::runtime_error(why);
 }
+void checkTrafficAudio() {
+    using namespace relay;
+    constexpr auto minimal=TrafficVoiceBudget::forPreset(GraphicsPreset::Minimal);
+    constexpr auto performance=TrafficVoiceBudget::forPreset(GraphicsPreset::Performance);
+    static_assert(minimal.slots(1)==2 && performance.slots(1)==4);
+    static_assert(minimal.slots(vehicleAudioCars)==0 && performance.slots(vehicleAudioCars-1)==1);
+    static_assert(minimal.range>=trafficRoadAudioRange && performance.range>minimal.range);
+    for (auto budget:{minimal,performance})
+        require(budget.engineGain(35.f)==1.f && budget.engineGain(budget.range-16.f)==.5f &&
+                budget.engineGain(budget.range)==0.f,"Abrupt traffic engine cutoff");
+    for (auto preset:{GraphicsPreset::High,GraphicsPreset::Max,GraphicsPreset::Custom}) {
+        const auto full=TrafficVoiceBudget::forPreset(preset);
+        require(full.slots(1)==vehicleAudioCars-1 && full.range==150.f && full.engineGain(140.f)==1.f,
+                "Full traffic audio was limited");
+    }
+}
 }
 
 int main(int argc,char** argv) try {
     using namespace relay;
+    checkTrafficAudio();
     const auto& city=cityLayout();
     unsigned junctions=0;
     for (const auto& node:city.junctions()) {
@@ -61,8 +79,20 @@ int main(int argc,char** argv) try {
         require(road.regionalLink()==road.connector(),"Invalid express route");
         if (road.connector()) {
             ++bores;
-            require(road.lanes()==2 && road.portalEnd-road.portalStart>1750.f,"Missing highway bore");
+            require(road.lanes()==3 && road.portalEnd-road.portalStart>1750.f,"Missing highway bore");
             require(roads[road.sourceHighway].ring()!=roads[road.mergeHighway].ring(),"No ring connection");
+            const auto middle=road.at((road.portalStart+road.portalEnd)*.5f);
+            const auto heading=rf::normalized(rf::cross(middle.right,V3{0,1,0}));
+            for (int lane:{-1,0,1}) {
+                const auto point=middle.at(float(lane)*Highway::rampLaneWidth);
+                const auto pass=app::drive::passRoad({point,heading,0.f,25.f,0u,{}});
+                require(pass.road==&road && pass.parallelConnector && pass.count==2u,
+                        "Wrong number of passing lanes in M45");
+                for (int other:{-1,0,1}) if (lane!=other) {
+                    const auto kind=std::abs(other-lane)==1?app::drive::PassKind::Regular:app::drive::PassKind::Multiple;
+                    require(pass.supports({float(other-lane)*Highway::rampLaneWidth,kind}),"Invalid M45 passing lane");
+                }
+            }
             unsigned connections=0;
             for (const auto& ramp:roads) if (!ramp.connector() && ramp.stadiumBranch() &&
                 &roads[ramp.mergeHighway]==&road) {
@@ -144,8 +174,12 @@ int main(int argc,char** argv) try {
         if (!hit || hit->section!=bore.sourceHighway) continue;
         const float gap=ring.station((bore.sourceMergeDistance-hit->distance)*Highway::travelSign(bore.sourceMergeSide));
         if (gap<80.f || gap>300.f) continue;
-        const float lane=Highway::auxiliaryLaneCenter+Highway::auxiliaryLaneWidth;
+        const float lane=Highway::auxiliaryLaneCenter+2.f*Highway::auxiliaryLaneWidth;
         require(std::abs(hit->offset-bore.sourceMergeSide*lane)<.025f,"Benchmark drifts in the M45 approach lane");
+        const auto pass=app::drive::passRoad(route.frames[i]);
+        require(pass.road==&ring && pass.supports({Highway::auxiliaryLaneWidth,app::drive::PassKind::Regular}) &&
+                pass.supports({2.f*Highway::auxiliaryLaneWidth,app::drive::PassKind::Multiple}),
+                "M45 collector lacks two inward passing lanes");
         ++collectorSamples;
     }
     require(collectorSamples>60,"Missing outer collector before M45");
@@ -157,7 +191,7 @@ int main(int argc,char** argv) try {
         const auto hit=hw.contact(pose.position);
         require(hit && hit->section==entry->section && std::abs(hit->height-pose.position.y)<.06f &&
                 rf::dot(hit->direction,pose.heading)>.98f,"Benchmark leaves the M45 tunnel");
-        require(std::abs(hit->offset+Highway::rampLaneWidth*.5f)<.025f,"Benchmark drifts in the M45 bore");
+        require(std::abs(hit->offset+Highway::rampLaneWidth)<.025f,"Benchmark drifts in the M45 bore");
         require(pose.sector=="M45 tunnel" && route.stadiumYaw(pose)==0.f,"Invalid tunnel overview");
         if (sampled[i]==Route::Kind::Timed) ++timed;
     }

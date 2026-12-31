@@ -41,7 +41,7 @@ std::array<float,4> vehicleScreenBounds(const ViewBounds& view,const Mat4& pose,
 
 gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float alpha,float dt,const OrbitInput& orbitInput,
                         const gfx::Camera* filmCamera,bool frontView,const Navigation* navigation,
-                        std::optional<CareerCharacter> character,bool preloadView) {
+                        std::optional<CareerCharacter> character,bool preloadView,bool adaptDetail) {
     const auto& player=race.racers.front().vehicle;
     auto& playerArt=vehicleArt(player.model);
     const auto& graphics=renderer_.settings().effective;
@@ -292,6 +292,7 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     if (!filmCamera && !preloadView) forecastRoadAhead(car,player.state.velocity,dt,navigation);
     else roadReadAhead_={};
     const auto& lastFrame=renderer_.statistics();
+    runtimeBudget_.sample(lastFrame,dt,adaptDetail && !preloadView && !filmCamera && layer==gfx::InspectionStage::Full);
     const unsigned renderHeight=lastFrame.renderHeight;
     // Read the previous frame before beginCityFrame resets its counters.
     float ventCapacity=0.f;
@@ -424,11 +425,14 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
     const float npcTailLampGain=trafficRunningGain(tailNight);
     const float npcTailFill=rf::mix(.27f,.16f,npcHeadlights);
     constexpr unsigned farDetail=vehicleMeshLods-1u;
+    const auto trafficLights=trafficLightBudget(runtimeBudget_,options_.geometry);
     const auto authoredNpc=[&](const VehicleArt& art,const Vehicle& vehicle,const Mat4& pose,
                                float distance,unsigned index,unsigned indicators,float reach,float spawn) {
         if (!lightsEnabled || !art.hasAuthoredLights()) return;
         const VehicleLampState state{npcHeadlights>0.f,vehicle.brake>.015f,vehicle.gear<0,indicators};
-        const float detail=1.f-npcRearBankBlend(distance,options_.localLights);
+        const bool compact=runtimeBudget_.active();
+        const float frontFade=compact?spawn*trafficLights.fade(distance):spawn;
+        const float detail=1.f-npcRearBankBlend(distance,options_.localLights,compact);
         const float rearFade=spawn*npcRearVisibility(distance,weather.fog,reach)*detail;
         // The wet specular point can lie beyond a short KHR culling range.
         // Bound the near-field LEDs by the same axle plane as the far banks.
@@ -445,8 +449,10 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
                 radius=std::max(radius,npcMirrorReach(lighting.rearRoadFilm,mirror.range));
             }
         }
-        art.drawAuthoredLights(pose,state,index,rearFade,spawn,radius,
-            lighting.beamScattering*.085f*(1.f-smooth(24.f,84.f,distance)));
+        // Rear banks follow the vehicle fade independently of beam distance.
+        if (compact && frontFade<=0.f && !state.reverse && !state.indicators) return;
+        art.drawAuthoredLights(pose,state,index,rearFade,frontFade,radius,
+            lighting.beamScattering*.085f*(1.f-smooth(24.f,84.f,distance)),compact?trafficLights.beamReach:0.f);
     };
     const auto npcLensGain=[&](VehicleLook& look,float distance,float reach,float bodyReach,float spawn) {
         // Fade the last subpixel triangles into the bank proxy *before* the
@@ -490,18 +496,19 @@ gfx::Camera Scene::race(const Race& race,RaceEffects& vfx,CameraView view,float 
         shadowSettings.shadows!=gfx::Quality::Off,tailNight,weather.wetness);
     const auto contactShades=[&](const Vehicle& vehicle,const Mat4& pose,const std::array<Wheel,4>& wheels,
                                  float distance,uint64_t serial,bool primary=false) {
-        const float reach=options_.geometry>=2u?38.f:24.f;
+        const bool compact=!primary && runtimeBudget_.active();
+        const float reach=compact?trafficLights.floorReach:(options_.geometry>=2u?38.f:24.f);
         if (!fxEnabled || distance>=reach || preloadView) return;
         const float visibility=1.f-smooth(.62f*reach,reach,distance);
         // Retire individual tread patches before their projected height
         // falls under one pixel. The larger underbody can still read well.
-        const float tread=1.f-smooth(11.f,19.f,distance);
+        const float tread=compact?trafficLights.tread(distance):1.f-smooth(11.f,19.f,distance);
         vehicleContacts(vehicle.spec(),pose,wheels,vehicle.damage,tyreShade_,serial,visibility,underbody,
             [&](const gfx::Draw& draw) { renderer_.submit(draw); },tread,.048f,primary);
     };
     const auto exhaustSample=vfx.takeExhaustSample();
     const auto visibleHeadlightSpill=[&](V3 center,const Mat4& pose,float distance) {
-        return lightsEnabled && npcHeadlights>.04f && seesTrafficBeam(viewBounds,center,pose,distance);
+        return lightsEnabled && npcHeadlights>.04f && seesTrafficBeam(viewBounds,center,pose,distance,trafficLights);
     };
     std::optional<DriverAppearance> appearance;
     if (character) {

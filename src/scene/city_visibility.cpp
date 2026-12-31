@@ -1,5 +1,6 @@
 #include "scene.hpp"
 #include "grove_lod.hpp"
+#include "compact_visibility.hpp"
 #include "city/stadium.hpp"
 #include "stream_roots.hpp"
 #include "city_shadows.hpp"
@@ -163,11 +164,15 @@ void WorldArt::indexNewBatches() {
             visibility[id].left=build(build,begin,middle);
             visibility[id].right=build(build,middle,end);
             auto& node=visibility[id];
-            node.distantMask=visibility[node.left].distantMask | visibility[node.right].distantMask;
+            const auto& left=visibility[node.left];
+            const auto& right=visibility[node.right];
+            node.mergeMasks(left,right);
         } else {
             auto& node=visibility[id];
-            for (unsigned i=begin;i<end;++i)
+            for (unsigned i=begin;i<end;++i) {
                 if (distantCityBatch(*this,batches[i])) node.distantMask|=std::uint8_t(1u<<(i-begin));
+                indexCompactBatch(node,i-begin,batches[i]);
+            }
         }
         return id;
     };
@@ -1169,7 +1174,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (color.a<.004f) return;
         sceneSprites_.push_back({p,{},color,radius,0.f,0.f,.10f,0.f,gfx::ParticleStyle::Light,{}});
     };
-    const bool economyLamps=outdoor && options_.localLights<=1;
+    const auto pools=fixtureBudgetFor(options_.localLights,runtimeBudget_);
+    const bool economyLamps=outdoor && (options_.localLights<=1 || runtimeBudget_.active());
     const FixtureOptics optics{view,sceneSprites_,opticRange(options_.localLights),
         outdoor?airExtinction(outdoor->weather):0.f};
     const auto lampInView=[&](const rf::VisibilityBounds& bounds){return optics.visible(bounds);};
@@ -1182,7 +1188,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     }
     if (outdoor && litScene) {
         const auto tier=options_.localLights;
-        drawTunnelLights(world,optics,tier,showFx,[&](const gfx::Light& strip) { renderer_.light(strip); });
+        drawTunnelLights(world,optics,tier,showFx,[&](const gfx::Light& strip) { renderer_.light(strip); },runtimeBudget_);
         const float lampStrength=outdoor->streetLamps;
         // Pedestrian and heritage accents use inexpensive pools around their fixtures.
         const auto submitAccent=[&](std::span<const Local> candidates,unsigned slots,float fade) {
@@ -1193,7 +1199,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 if (light.intensity<.001f) continue;
                 light.castShadow=false;
                 light.contactShadowReach=0.f;
-                FixtureOptics::filter(light,candidate.distance,entranceRange(tier),economyLamps);
+                FixtureOptics::filter(light,candidate.distance,pools.reach,economyLamps);
                 renderer_.light(light);
             }
         };
@@ -1201,7 +1207,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         if (monumentPower>0.f) {
             // Silhouette lights keep their slots as the camera passes the smaller architectural accents.
             constexpr unsigned keySlots=2u;
-            const unsigned accentSlots=std::array{0u,0u,2u,4u}[tier];
+            const unsigned accentSlots=pools.accents;
             const float distanceLimit=std::array{112.f,112.f,148.f,178.f}[tier];
             constexpr float signReach=465.f;
             const float detailLimit=tier==3u?94.f:72.f;
@@ -1215,7 +1221,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 [&](unsigned index,const rf::VisibilityBounds&) {
                 const auto& fixture=world.monumentSpots[index];
                 if (showFx) optics.emit(fixture.light,monumentPower,fixture.ridge?.30f:.65f);
-                if (fixture.accent && !accentSlots) return;
+                if ((fixture.accent && !accentSlots) || (fixture.ridge && !pools.ridge)) return;
                 const auto& spot=fixture.light;
                 const float distance=rf::distance(eye,spot.position);
                 const float spotReach=fixture.ridge?signReach:fixture.accent?detailLimit:distanceLimit;
@@ -1223,7 +1229,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 if (strength<=0.f) return;
                 if (fixture.ridge) {
                     // Lower presets keep the distance-graded enamel alone.
-                    if (tier>=2u && ridgeCount<ridgeLamps.size())
+                    if (ridgeCount<ridgeLamps.size())
                         ridgeLamps[ridgeCount++]={&spot,strength,distance};
                 } else if (fixture.accent) insert(accents,accentCount,accentSlots+1u,{&spot,strength,distance});
                 else insert(keys,keyCount,keySlots+1u,{&spot,strength,distance});
@@ -1233,8 +1239,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             submitAccent(std::span(accents).first(accentCount),accentSlots,4.f);
         }
         if (lampStrength>0.f) {
-            const unsigned slots=std::array{1u,2u,5u,7u}[tier];
-            const float walkReach=entranceRange(tier);
+            const unsigned slots=pools.paths;
+            const float walkReach=pools.reach;
             std::array<Local,8> paths{};
             unsigned count=0;
             // Share the existing nearest-light budget without treating fixed
@@ -1242,7 +1248,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const auto considerPath=[&](unsigned source) {
                 const auto& light=world.lights[source];
                 const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
-                if (distance<walkReach) {
+                if (slots && distance<walkReach) {
                     const float strength=lampStrength*(1.f-smooth(walkReach*.72f,walkReach,distance));
                     insert(paths,count,slots+1u,{&light,strength,distance});
                 }
@@ -1263,8 +1269,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             submitAccent(std::span(paths).first(count),slots,7.f);
             // Entry optics are independent of streamed door trim and
             // pool selection. Include one spare to blend at a rank change.
-            const unsigned doorwaySlots=std::array{3u,5u,8u,12u}[tier];
-            const float entryReach=entranceRange(tier);
+            const unsigned doorwaySlots=pools.doors;
+            const float entryReach=pools.reach;
             std::array<Local,13> entries{};
             unsigned entryCount=0;
             const FixtureOptics homes{view,sceneSprites_,std::min(houseOpticRange(tier),buildingLimit),
@@ -1278,7 +1284,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 const float distance=std::sqrt(lightDistanceSquared(eye,light.position));
                 if (showFx && home) homes.emit(light,lampStrength*houseApproach(distance,homes.reach),2.34f);
                 else if (showFx) optics.emit(light,lampStrength,1.22f);
-                const float pool=home?housePoolRange(tier):entryReach;
+                const float pool=home?pools.houseReach:entryReach;
                 if (distance>=pool) return;
                 const float power=home?houseApproach(distance,pool):1.f-smooth(pool*.52f,pool,distance);
                 insert(entries,entryCount,doorwaySlots+1u,{&light,lampStrength*power,distance});
@@ -1286,8 +1292,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             submitAccent(std::span(entries).first(entryCount),doorwaySlots,21.f);
         }
         if (lampStrength>0.f && airport::contains(eye,optics.reach)) {
-            const auto slots=std::array{2u,4u,8u,12u}[tier];
-            const auto reach=std::array{105.f,165.f,230.f,320.f}[tier];
+            const auto slots=pools.airportSpots;
+            const auto reach=pools.airportReach;
             std::array<Local,13> spots{};
             unsigned count=0;
             world.airportSpotVisibility.queryFrustum(view.frustum,view.origin,optics.reach,
@@ -1300,7 +1306,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             });
             submitAccent(std::span(spots).first(count),slots,10.f);
         }
-        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,outdoor->weather,sceneSprites_);
+        streetShadows=drawStreetLights(renderer_,world,view,race,tier,lampStrength,lampShadows,outdoor->weather,
+            sceneSprites_,runtimeBudget_);
     }
     const auto& shadowInfluences=streetShadows.volumes;
     const auto shadowCount=streetShadows.count;
@@ -1410,6 +1417,12 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         return mirror && squared<190.f*190.f && bounds.center.y+bounds.halfExtent.y>=CityLayout::waterLevel-.08f &&
             mirror->frustum.intersects(bounds);
     };
+    const bool adaptive=outdoor && runtimeBudget_.active();
+    const auto distances=adaptive?CompactDistances::forView(runtimeBudget_.minimal(),screenScale,
+        runtimeBudget_.pressure()):CompactDistances{1.f,1.f};
+    const auto groveLod=grove::lod(options_.geometry,screenScale,outdoor && runtimeBudget_.minimal(),
+        outdoor && runtimeBudget_.performance(),runtimeBudget_.pressure());
+    const float nearLimit=fullDetailLimit(clutterRange,maximum);
     const float furnitureRange=streetFurnitureRange(camera.fovDegrees,viewportHeight_);
     const float closeDetailRange=std::array{0.f,32.f,56.f,86.f}[std::min(options_.materialDetail,3u)];
     const float architectureRange=compact?38.f:architectureDetailRange(options_.geometry);
@@ -1485,7 +1498,8 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
                 if (prop.lodFrame!=textureFrame) {
                     // Resolve all parts of one prop together. Leave a small deadband
                     // so camera bounce near the switch distance cannot alternate meshes.
-                    const float reach=roadsideDetailRange(prop.lod,options_.geometry)*(prop.proxySelected?.94f:1.04f);
+                    const float reach=roadsideDetailRange(prop.lod,options_.geometry)*distances.proxyScale*
+                        (prop.proxySelected?.94f:1.04f);
                     const auto p=relocation?rf::transformPoint(*relocation,prop.position):prop.position;
                     proxy=lightDistanceSquared(eye,p)>=reach*reach;
                     selected.props.push_back({batch.roadsideSign,proxy});
@@ -1529,9 +1543,12 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         // A hysteretic range changes when a batch is first selected. Keep
         // the fade band fixed instead so its first sample stays transparent.
         const bool fadingTrim=showFx && tile && facadeTrim(batch);
-        const bool fineLayer=maximum && !fadingTrim && !batch.coarse.value && !displaced &&
-            batch.roadsideSign==~0u && (vegetation || batch.layer==SceneryLayer::ArchitectureDetail ||
-                batch.layer==SceneryLayer::CloseDetail || batch.layer==SceneryLayer::Clutter);
+        // Only shorten attachments with an opaque wall and an existing
+        // crossfade. Preserve the wall, openings, road surfaces and signs.
+        if (adaptive && fadingTrim && range>28.f && !batch.fixture && !batch.ledDisplay &&
+            !batch.highwayPanel && batch.roofLighting==~0u)
+            range=std::max(28.f,range*distances.trimScale);
+        const bool fineLayer=maximum && !fadingTrim && !displaced && hasFineHistory(batch);
         const float exitScale=fineLayer && batch.fineSelected?fineLayerExitScale:1.f;
         if (fineLayer) range=std::min(layerLimit,range*exitScale);
         const float radius=relocation?rf::length(batch.halfExtent):0.f;
@@ -1574,12 +1591,13 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         }
         const float distance=std::sqrt(squared);
         const float surfaceDistance=surfaceSquared==squared?distance:std::sqrt(surfaceSquared);
-        const float fine=batch.fineRange>0.f?batch.fineRange*detailScale:terrainRange;
+        const float fine=batch.fineRange>0.f?batch.fineRange*detailScale*
+            (batch.groveBand>0?groveLod.canopyScale:1.f):terrainRange;
         if (batch.coarse.value) batch.fineSelected=fine>0.f && distance<fine*(batch.fineSelected?1.10f:1.f);
         selected.candidates.push_back({i,distance,surfaceDistance,range,inView,reflected,inProbe,
             nearbyCaster,fineGroundCover,buildingSurface});
     };
-    const float groveDistance=grove::switchDistance(options_.geometry,screenScale);
+    const float groveDistance=groveLod.impostorDistance;
     // Modulate the existing vertex wind, which is shared by depth, velocity
     // and colour. Root anchors and static building materials stay still.
     const float gust=outdoor?std::clamp(.37f+.104f*rf::length(outdoor->weather.wind),.37f,1.52f)*
@@ -1669,6 +1687,14 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             renderer_.submit(draw);
         };
         if (!textured) {
+            submit();
+            return;
+        }
+        if (adaptive && batch.roadsideProxy && !displaced && (inView || reflected)) {
+            // Art::roadsideProp bakes the entire silhouette and colour into
+            // one shared opaque mesh per prop type. No map or glass is used.
+            // Distance fades on unused fields would split identical GL keys.
+            material.normalScale=material.glassThickness=0.f;
             submit();
             return;
         }
@@ -1899,22 +1925,25 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     if (!world.visibility.empty()) {
         prep.work.clear();
         const auto visit=[&](auto&& node,unsigned index,CameraMasks masks,bool shadow,bool reflection,
-                             CityPreparation::Selection* output)->void {
+                             CityPreparation::Selection* output,bool classified=false)->void {
             const auto& item=world.visibility[index];
             // Clip the large branches once. The published roots and their
             // children partition the batch indices, so a worker owns every
             // fineSelected bit in its subtree exclusively.
-            if (!output && item.end-item.begin<=512u) {
+            const bool schedule=!output && item.end-item.begin<=512u;
+            if (schedule && !outdoor) {
                 prep.work.push_back({index,masks,shadow,reflection});
                 return;
             }
             const rf::VisibilityBounds bounds{item.center,item.halfExtent+boundsPadding};
             const float squared=bounds.distanceSquared(eye);
-            const float nodeRange=std::max(item.hasBuildings?buildingLimit:limit,item.hasRidge?ridgeLimit:limit);
-            masks=squared<nodeRange*nodeRange?clipCamera(bounds,masks):CameraMasks{outside,outside};
-            shadow=shadow && item.casts && nearShadowCaster(bounds,squared,item.hasStructure);
-            reflection=reflection && item.reflects && (inMirror(bounds,squared) ||
-                probes.intersectsNode(bounds,limit,item.hasBuildings));
+            if (!classified) {
+                const float nodeRange=std::max(item.hasBuildings?buildingLimit:limit,item.hasRidge?ridgeLimit:limit);
+                masks=squared<nodeRange*nodeRange?clipCamera(bounds,masks):CameraMasks{outside,outside};
+                shadow=shadow && item.casts && nearShadowCaster(bounds,squared,item.hasStructure);
+                reflection=reflection && item.reflects && (inMirror(bounds,squared) ||
+                    probes.intersectsNode(bounds,limit,item.hasBuildings));
+            }
             // Only nearby off-screen meshes use the guard for prefetch.
             // Keep shadow and reflection traversal independent of that limit.
             if (masks.viewport==outside && !shadow && !reflection &&
@@ -1924,19 +1953,32 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
             const bool distant=outdoor && !shadow && !reflection && (!item.left || !item.distantMask) &&
                 squared>=furnitureRange*furnitureRange &&
                 buildingStreetDistanceSquared(eye,bounds)>=furnitureRange*furnitureRange;
-            if (distant && !item.distantMask) return;
+            unsigned mask=distant?item.distantMask:0xffu;
+            if (adaptive && !shadow && !reflection)
+                mask&=compactCameraMask(item,masks.viewport==outside,squared,bounds,eye);
+            else if (outdoor && !adaptive)
+                mask&=fullDetailMask(item,masks.viewport==outside,squared,bounds,eye,nearLimit,
+                    maximum,shadow,reflection);
+            if (!mask) return;
+            // Cull the task root before allocating work for outdoor views.
+            // Workers inherit its classification, including the upload-only
+            // corridor behind a wall after a quick turn. No history is reused.
+            if (schedule) {
+                prep.work.push_back({index,masks,shadow,reflection});
+                return;
+            }
             if (item.left) {
                 node(node,item.left,masks,shadow,reflection,output);
                 node(node,item.right,masks,shadow,reflection,output);
-            } else if (distant) {
-                for (unsigned bits=item.distantMask;bits;bits&=bits-1u)
-                    selectBatch(*output,item.begin+unsigned(std::countr_zero(bits)),masks,false,false);
+            } else if (mask!=0xffu) {
+                for (unsigned bits=mask;bits;bits&=bits-1u)
+                    selectBatch(*output,item.begin+unsigned(std::countr_zero(bits)),masks,shadow,reflection);
             } else for (unsigned i=item.begin;i<item.end;++i) selectBatch(*output,i,masks,shadow,reflection);
         };
         for (const auto root:world.visibilityRoots)
             visit(visit,root,{allPlanes,allPlanes},sunShadows || shadowCount>0,mirror || active.front(),nullptr);
         const auto workers=prep.dispatch(pool,[&](const CityPreparation::Subtree& task,auto& output) {
-            visit(visit,task.index,task.masks,task.shadow,task.reflection,&output);
+            visit(visit,task.index,task.masks,task.shadow,task.reflection,&output,outdoor!=nullptr);
         },emit);
         // Different branches can read the same prop's previous LOD. Do
         // not update it until all workers finish reading the snapshot.
@@ -2120,10 +2162,10 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         demand.prepareEdge=0;
     }
     pendingWorldTextures_.clear();
-    const unsigned localFixtureBudget=outdoor?std::array{1u,3u,7u,11u}[options_.localLights]:
+    const unsigned localFixtureBudget=outdoor?pools.exterior:
         std::array{0u,4u,8u,12u}[options_.localLights];
     const bool airportForeground=outdoor && airport::contains(eye,90.f);
-    const unsigned fixtureBudget=airportForeground?std::max(3u,localFixtureBudget):localFixtureBudget;
+    const unsigned fixtureBudget=airportForeground && !runtimeBudget_.active()?std::max(3u,localFixtureBudget):localFixtureBudget;
     if (outdoor) {
         // Subpixel mast lamps use the depth-tested emitter batch. Maintain
         // one small filtered footprint as the physical lens recedes.
@@ -2160,7 +2202,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
         struct SignalSpill { V3 origin,face; unsigned aspect; float distance; };
         std::array<SignalSpill,9> spills{};
         unsigned spillCount=0;
-        const unsigned slots=options_.localLights>=3u?8u:options_.localLights==2u?4u:0u;
+        const unsigned slots=pools.signals;
         // The beam illuminates dry surfaces too. Keep daylight contribution
         // only on a wet film and ramp it with the same solar altitude as the lens.
         const float spillPower=litScene && slots?rf::mix(.105f*roadFilm,.23f+.77f*roadFilm,signPower):0.f;
@@ -2278,7 +2320,7 @@ void Scene::drawWorld(WorldArt& world,const gfx::Camera& camera,const ViewBounds
     unsigned fixtureCount=0;
     if (fixtureBudget==0) return;
     const V3 anchor=outdoor || fixtureGain!=1.f?reflectionAnchor:eye;
-    const auto fixtureRange=entranceRange(options_.localLights);
+    const auto fixtureRange=outdoor?pools.reach:entranceRange(options_.localLights);
     const auto considerFixture=[&](const gfx::Light& light,bool pump) {
         const V3 delta=light.position-anchor;
         const float squared=rf::dot(delta,delta);

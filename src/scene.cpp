@@ -133,7 +133,9 @@ bool Scene::serviceVehicle(CarClass requested,VehicleUse use) {
     const bool ready=vehicleJob_->service(deadline,[&](Upload::Task task) {
         if (task.kind==Upload::Kind::Stage) {
             auto slot=renderer_.tryBackgroundMeshStaging();
-            if (!slot) return false;
+            // Only a required drive load may use the synchronous archive path.
+            // Predictive, interleaved and live streaming must stay nonblocking.
+            if (!slot && use!=VehicleUse::Drive) return false;
             task();
         } else task();
         return true;
@@ -514,6 +516,7 @@ void Scene::resetCameraTracking() {
     cut_=true;
     nitrousView_=nitrousLag_=0.f;
     steamBudget_.reset();
+    runtimeBudget_.reset();
     focusDistance_=0.f;
     cameraClearance_=1.f;
     roadReadAhead_={};

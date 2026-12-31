@@ -14,7 +14,7 @@ struct PassLane {
 struct PassRoad {
     const void* road{};
     // A six-lane avenue can offer two other through lanes and all
-    // three opposing lanes. The host of a two-lane exit also fits.
+    // three opposing lanes. A three-lane collector and its host also fit.
     std::array<PassLane,2*Highway::lanesPerDirection> choices{};
     unsigned count{};
     bool parallelConnector{},divided{};
@@ -39,7 +39,8 @@ inline PassRoad passRoad(const Pose& p) {
     // through lane to disambiguate, then project back to the original point.
     if (deck && !highway.sections()[deck->section].mainline()) {
         const auto inward=rf::normalized(rf::cross(V3{0,1,0},p.heading));
-        const auto inner=highway.contact(p.position+inward*(2.f*Highway::laneWidth),.4f);
+        const float reach=float(std::max(2u,highway.sections()[deck->section].lanes()))*Highway::laneWidth;
+        const auto inner=highway.contact(p.position+inward*reach,.4f);
         if (inner && highway.sections()[inner->section].mainline()) {
             const auto& host=highway.sections()[inner->section];
             // The inward probe also moves along the road while the guide
@@ -66,14 +67,18 @@ inline PassRoad passRoad(const Pose& p) {
         const auto& road=city.highway().sections()[deck->section];
         const float side=std::copysign(1.f,deck->offset);
         const float sign=Highway::travelSign(side);
-        // The two lanes of a directional connector share a deck. Its
-        // centreline is a lane divider, not a second carriageway.
-        if (road.connector() && road.lanes()==2u) {
-            if (rf::dot(p.heading,deck->direction)<.97f ||
-                std::abs(std::abs(deck->offset)-Highway::rampLaneWidth*.5f)>.5f) return {};
+        // A directional connector has one carriageway. On the M45 the
+        // centreline runs down the middle lane, with no central barrier.
+        if (road.connector()) {
+            const float base=road.nearestLinkLane(deck->offset);
+            if (rf::dot(p.heading,deck->direction)<.97f || std::abs(deck->offset-base)>.5f) return {};
             r.road=&road;
             r.parallelConnector=true;
-            r.add(-side*Highway::rampLaneWidth,PassKind::Regular);
+            for (int delta:{1,-1,2,-2}) {
+                const float shift=float(delta)*Highway::rampLaneWidth;
+                if (std::abs(base+shift)>road.outerLinkLane()+.01f) continue;
+                r.add(shift,std::abs(delta)>1?PassKind::Multiple:PassKind::Regular);
+            }
             return r;
         }
         if (!road.mainline() || rf::dot(p.heading,deck->direction)*sign<.97f) return {};
@@ -87,29 +92,30 @@ inline PassRoad passRoad(const Pose& p) {
             const float edge=inner+width;
             if (width<=0.f || d>edge+.30f) return {};
             r.toThrough=d-outer;
-            // A pair of collector lanes merges into the two outer through
-            // lanes. Follow the left parallel path along the entire taper.
-            // Never offer a right move toward an exit island or shoulder.
-            const float shift=Highway::laneWidth;
-            constexpr float paired=Highway::auxiliaryLaneCenter+Highway::auxiliaryLaneWidth;
-            const bool pair=width>=2.f*Highway::auxiliaryLaneWidth-.1f && std::abs(d-paired)<1.02f;
-            const bool taper=width<2.f*Highway::auxiliaryLaneWidth &&
-                std::abs(d-rf::mix(outer,paired,width/(2.f*Highway::auxiliaryLaneWidth)))<1.16f;
-            if ((pair || taper) && d-shift>Highway::innerLaneEdge+1.4f && d-shift<edge-1.4f) {
+            // The outer collector runs parallel to its inward neighbours
+            // along the taper. Never offer a right move toward an island.
+            constexpr float w=Highway::auxiliaryLaneWidth;
+            bool parallel=false;
+            unsigned centred=0;
+            for (unsigned n=1;n<=Highway::lanesPerDirection;++n) {
+                const float centre=Highway::auxiliaryLaneCenter+float(n-1u)*w;
+                const float full=float(n)*w;
+                if (width>=full-.01f && std::abs(d-centre)<.04f) centred=n;
+                if (n==1u) continue;
+                if (width>=full-.1f && std::abs(d-centre)<1.02f) parallel=true;
+                if (width<full && std::abs(d-rf::mix(outer,centre,width/full))<1.16f) parallel=true;
+            }
+            if (parallel && d-w>Highway::innerLaneEdge+1.4f && d-w<edge-1.4f) {
                 r.road=&road;
-                r.add(shift,PassKind::Regular);
-            } else if (width>=Highway::auxiliaryLaneWidth-.01f &&
-                       std::abs(d-Highway::auxiliaryLaneCenter)<.42f) {
+                r.add(w,PassKind::Regular);
+            } else if (width>=w-.01f && std::abs(d-Highway::auxiliaryLaneCenter)<.42f) {
                 r.road=&road;
                 r.add(Highway::auxiliaryLaneCenter-outer,PassKind::Regular);
             }
-            // Where a full collector runs parallel to the mainline, the
-            // other through lanes can also be reached. A changing offset
-            // in the taper invalidates these extra choices in supports().
             // A second pass on top of a changing guide would stop between
             // lanes. Additional candidates require a full, centred collector.
-            const bool centred=std::abs(d-paired)<.04f || std::abs(d-Highway::auxiliaryLaneCenter)<.04f;
-            if (r.count && centred && width>=Highway::auxiliaryLaneWidth-.01f) {
+            if (r.count && centred) {
+                for (unsigned i=2u;i<centred;++i) r.add(float(i)*w,PassKind::Multiple);
                 for (unsigned i=Highway::lanesPerDirection;i>0;--i) {
                     const float x=d-Highway::laneCenter(i-1);
                     if (x>r.choices[0].shift+2.8f) r.add(x,PassKind::Multiple);
@@ -138,9 +144,10 @@ inline PassRoad passRoad(const Pose& p) {
                 if (road.ring()) remaining=road.station(remaining);
                 if (remaining>30.f && remaining<Highway::accelerationLength(deck->section)) {
                     const float first=Highway::laneCenter(unsigned(base))-Highway::auxiliaryLaneCenter;
-                    r.add(first,PassKind::Turn);
-                    if (branch.connector() && auxiliary>=2.f*Highway::auxiliaryLaneWidth-.01f)
-                        r.add(first-Highway::auxiliaryLaneWidth,PassKind::Turn);
+                    for (unsigned i=0;i<branch.lanes();++i) {
+                        if (auxiliary<float(i+1u)*Highway::auxiliaryLaneWidth-.01f) break;
+                        r.add(first-float(i)*Highway::auxiliaryLaneWidth,PassKind::Turn);
+                    }
                     break;
                 }
             }

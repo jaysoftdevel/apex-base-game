@@ -146,7 +146,8 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     }
     const auto camera=course?scene_.race(*race_,effects_,view_,step_.alpha(),dt,
             canOrbit()?input.orbit:OrbitInput{},nullptr,frontView,
-            race_->freeDrive()?&navigation_:nullptr,menu_.careerMode?std::optional(career_.character()):std::nullopt):
+            race_->freeDrive()?&navigation_:nullptr,menu_.careerMode?std::optional(career_.character()):std::nullopt,
+            false,screen_==Screen::Race && !input.lostFocus):
         scene_.garage(time_,hub,garage && !inventory,garage || hub?input.orbit:OrbitInput{},dt,style,showTune.rideOffset,model,
             dealer?std::optional(showroom_):std::nullopt,workshopRoom,garage && lightsOn_,workshopWear,
             repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr,livePreview);
@@ -213,10 +214,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         ui_.previewPending(time_,screen_==Screen::Title);
     const bool driving=drivingView();
     if (driving || workshopRadio()) {
-        const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
-            audio_.radioNowPlaying():RadioInfo{};
-        const auto weather=driving?race_->weather():weather_.sample();
-        ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,driving,weather);
+        drawRadio(driving,driving?race_->weather():weather_.sample());
         if (radioToastTime_>0.f)
             ui_.radioToast(radioToast_.station,radioToast_.track,rf::clamp(radioToastTime_/.38f),driving);
     }
@@ -265,9 +263,27 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     act(action);
     return camera;
 }
-void Game::updateMusic(const Input& input) {
+void Game::drawRadio(bool driving,const WeatherFrame& weather) {
+    // The station stays in its own HUD slot even before a track decodes or
+    // when the audio device or playlist is missing. Only power-off uses the date.
+    RadioInfo playing;
+    if (menu_.radioOn) {
+        if (!menu_.audio.radio) playing={"Radio","Volume at zero"};
+        else if (!menu_.audioAvailable) playing={"Radio","No audio device"};
+        else {
+            playing=audio_.radioNowPlaying();
+            if (playing.station.empty()) playing=audio_.radioInfo();
+            if (playing.station.empty()) playing={"Radio","No stations available"};
+        }
+    }
+    const bool muted=menu_.radioMuted && menu_.radioAvailable && menu_.audio.radio>0u && menu_.radioOn;
+    ui_.radioDisplay(playing.station,playing.track,muted,driving,weather);
+}
+
+void Game::updateMusic(const Input& input,MusicMode mode) {
+    const bool benchmark=mode!=MusicMode::Game;
     const bool radioAvailable=menu_.audio.radio>0u;
-    const bool radioCommand=radioAvailable && (drivingView() || workshopRadio()) && !input.lostFocus &&
+    const bool radioCommand=radioAvailable && (benchmark || drivingView() || workshopRadio()) && !input.lostFocus &&
         (input.radioToggle || input.radioNext || input.radioStation || input.radioMute);
     if (radioCommand) {
         auto selected=input.radioStation?audio_.nextRadioStation():
@@ -277,13 +293,13 @@ void Game::updateMusic(const Input& input) {
         } else {
             if (input.radioToggle) menu_.radioOn=!menu_.radioOn;
             if (input.radioMute) menu_.radioMuted=!menu_.radioMuted;
-            if (input.radioToggle || input.radioMute) savePrefs();
+            if (!benchmark && (input.radioToggle || input.radioMute)) savePrefs();
             if (!menu_.radioOn) {
                 if (input.radioToggle) selected={"Radio off",{}};
                 else selected.station+=" (off)";
             }
         }
-        if (input.radioToggle || input.radioNext || input.radioStation) {
+        if (!benchmark && (input.radioToggle || input.radioNext || input.radioStation)) {
             radioToast_=std::move(selected);
             radioToastTime_=2.8f;
         }
@@ -292,10 +308,11 @@ void Game::updateMusic(const Input& input) {
         screen_==Screen::Difficulty || screen_==Screen::Tournament ||
         (!race_ && (screen_==Screen::Settings || screen_==Screen::Credits || screen_==Screen::Graphics ||
                     screen_==Screen::Audio || screen_==Screen::Controls));
-    const auto program=
-        (screen_==Screen::Race || workshopRadio()) && menu_.radioOn && menu_.radioAvailable && radioAvailable?
-            MusicProgram::Radio:
-        frontEnd?MusicProgram::Menu:MusicProgram::Off;
+    // The benchmark runs its own loop while screen_ may still be Title.
+    const bool listen=mode==MusicMode::Benchmark ||
+        (!benchmark && (screen_==Screen::Race || workshopRadio()));
+    const auto program=listen && menu_.radioOn && menu_.radioAvailable && radioAvailable?MusicProgram::Radio:
+        !benchmark && frontEnd?MusicProgram::Menu:MusicProgram::Off;
     const float musicGain=audioGain(program==MusicProgram::Radio?menu_.audio.radio:menu_.audio.game);
     audio_.setMusic(program,musicGain,program==MusicProgram::Radio && menu_.radioMuted);
 }

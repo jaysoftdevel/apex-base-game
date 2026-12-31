@@ -286,18 +286,18 @@ class DriveReportTest(unittest.TestCase):
         self.assertTrue(all(path.is_dir() for path in folders))
 
     def test_route_compatibility(self):
-        for i in range(1, 12):
+        for i in range(1, 13):
             self.metadata["recipe"] = f"glassport-{i}"
             self.write()
             self.assertEqual(bench.load_run(self.directory)[0]["recipe"], self.metadata["recipe"])
-        self.metadata["recipe"] = "glassport-12"
+        self.metadata["recipe"] = "glassport-13"
         self.write()
         with self.assertRaises(ValueError):
             bench.load_run(self.directory)
 
     def test_m45_tunnel_report(self):
         target = self.directory / history.DEFAULT_NAME
-        self.metadata.update(recipe="glassport-11", mode="live", steps=10, expected_frames=10,
+        self.metadata.update(recipe="glassport-12", mode="live", steps=10, expected_frames=10,
                              timed_ms=260, tunnel_entry_m=19036, tunnel_exit_m=20877,
                              tunnel_m=19732, tunnel_sim_s=785, stadium_m=24945, stadium_sim_s=989)
         # Motorway links occurs twice. Each landmark must have one row.

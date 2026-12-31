@@ -72,7 +72,7 @@ drive::Itinerary Game::beginBenchmark(const DriveConfig& config,Scene::OpeningCa
     drive::Itinerary route(layout_,config.scenario.time);
     // Use the very first lane pose. A waypoint may be on a different side
     // of a streaming-cell boundary. The rest of the route stays navigation data.
-    if (liveWindow && !scene_.cityReady()) startCityPreload(route.frames.front().position);
+    if (liveWindow && !scene_.cityReady()) startCityPreload(route.frames.front().position,false);
     return route;
 }
 
@@ -95,7 +95,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         std::clog<<"The driver declined the VSync setting. Display refresh may limit this run.\n";
     const auto options=graphics(preset,menu_.graphicsTier);
     // Keep the original game preset identity, including Minimal's dedicated rain path.
-    scene_.setGraphics(options);
+    scene_.setGraphics(options,preset);
+    audio_.setTrafficBudget(preset);
     auto settings=options.renderer;
     settings.renderScale=config.initialScale(preset,settings.renderScale,platform_.height);
     settings.gpuProfiling=true;
@@ -105,11 +106,11 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     scene_.setViewport(platform_.width,platform_.height);
     if (loading) {
         loading->select(scene_,ui_,renderer_,LoadingCar::selected(model,{},{}));
-        loading->update("Preparing benchmark",.94f,true);
+        loading->update("Preparing benchmark",BenchmarkLoading::engineReady,true);
     }
     const auto progress=[&](std::string_view phase,float amount) {
         if (!loading) return;
-        loading->update(phase,.94f+.055f*amount);
+        loading->update(phase,BenchmarkLoading::preparation(amount));
         if (loading->skipRequested()) throw jsd::shell::StartupCancelled{};
     };
     drive::Inspection inspector;
@@ -120,7 +121,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     // Keep recorded/default runs in Chase. A viewer can change cameras without
     // changing their saved driving view, the route or the inspection clock.
     CameraView perspective=CameraView::Chase;
-    bool cameraChanged=false;
+    bool cameraChanged=false,radioChanged=false;
+    const auto radioMode=[&] { return inspector.paused?MusicMode::BenchmarkPaused:MusicMode::Benchmark; };
     bool requestShot=false;
     std::optional<float> hover,seekRequest;
     unsigned seeks=0;
@@ -130,6 +132,10 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         // scripted, and never time hidden or resized frames as full-screen work.
         const auto input=controls->poll(false,true,false);
         if (input.lostFocus) actions.clear();
+        if (!input.lostFocus && (input.radioToggle || input.radioNext || input.radioStation || input.radioMute)) {
+            updateMusic(input,radioMode());
+            radioChanged=true;
+        }
         if (input.camera && !input.lostFocus) {
             perspective=nextCameraView(perspective);
             cameraChanged=true;
@@ -184,7 +190,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     if (driver.isSoftware())
         std::clog<<"Software renderer active. This run cannot measure hardware GPU performance.\n";
     auto metadata=reportFile(trace.directory()/"run.txt");
-    metadata<<"recipe=glassport-11\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
+    metadata<<"recipe=glassport-12\ngame=" APEX_RELAY_VERSION "\nengine="<<jsd_game_engine_version()
         <<"\nbackend="<<rf::graphicsPathName(driver.path)<<"\nadapter="<<driver.renderer<<"\ndriver="<<driver.version
         <<"\nsoftware="<<driver.isSoftware()<<"\nwindowed="<<(platform_.window!=nullptr)
         <<"\npresentation="<<(!platform_.window?"offscreen":menu_.fullscreen?"fullscreen":"windowed")
@@ -221,7 +227,24 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     Race actor(layout_,model,{},start.position,start.heading);
     actor.setTrafficEnabled(true);
     const auto beforeDistrict=Clock::now();
-    const auto prepareDistrict=[&](std::string_view phase,float amount) { progress(phase,.82f*amount); };
+    // These are elapsed waits on the loading thread, excluding any work
+    // already completed in parallel with shader startup.
+    auto phaseSince=beforeDistrict;
+    unsigned cityStage=0;
+    std::string cityPhase;
+    const auto changePhase=[&](std::string_view phase,Clock::time_point now) {
+        if (!cityPhase.empty()) {
+            metadata<<"startup_city_stage_"<<cityStage<<"="<<cityPhase<<'\n'
+                    <<"startup_city_stage_"<<cityStage<<"_ms="<<ms(now-phaseSince)<<'\n';
+            ++cityStage;
+        }
+        cityPhase=phase;
+        phaseSince=now;
+    };
+    const auto prepareDistrict=[&](std::string_view phase,float amount) {
+        if (phase!=cityPhase) changePhase(phase,Clock::now());
+        progress(phase,.82f*amount);
+    };
     std::size_t overlapped=0;
     if (cityPreload_) {
         auto preloaded=joinCityPreload(&actor,prepareDistrict,overlapped);
@@ -229,6 +252,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     } else if (!scene_.cityReady()) scene_.prepare(prepareDistrict,start.position);
     else scene_.warmCity(start.position,CityBuild::entryRadius,prepareDistrict);
     const auto districtReady=Clock::now();
+    changePhase({},districtReady);
     actor.addCityScenery(scene_.cityArt());
     drive::History<drive::Checkpoint> history;
     std::vector<RoadsideSign> originalSigns;
@@ -268,6 +292,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
     effects_.clear();
     effects_.configure(options.particles,options.decals,preset==GraphicsPreset::Minimal);
     audio_.beginRace(audioGain(menu_.audio.game));
+    if (controls) updateMusic({},radioMode());
     ui_.setCompactDrivingHud(controls?false:menu_.compactDrivingHud);
     ui_.setUnits(menu_.units);
     Navigation nav;
@@ -409,7 +434,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         }
         OrbitInput view{};
         if (perspective==CameraView::Chase) view.chaseYaw=route.stadiumYaw(samples.back().pose);
-        const auto camera=scene_.race(actor,effects_,perspective,1.f,dt,view,nullptr,false,&nav);
+        const auto camera=scene_.race(actor,effects_,perspective,1.f,dt,view,nullptr,false,&nav,
+            std::nullopt,false,!inspector.paused);
         const auto beforeHud=Clock::now();
         const auto& car=actor.racers.front().vehicle;
         if (!inspector.paused) audio_.setListener(camera.position,rf::cross(camera.direction,{0,1,0}),car.state.velocity,perspective==CameraView::Cockpit,false,dt);
@@ -421,9 +447,8 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
         ui_.driving(actor,layout_,scene_.vehicleArt(model).fitment(),perspective,false,false,1u,
             careerCarRating(model,{},car.bodyStyle),{},&nav,scene_.cityArt().mapBuildings,nullptr,dt,nullptr,1.f,(live || controls)?&readout:nullptr);
         if (live || controls) {
-            const auto playing=menu_.radioAvailable && menu_.radioOn && menu_.audio.radio>0?
-                audio_.radioNowPlaying():RadioInfo{};
-            ui_.radioDisplay(playing.station,playing.track,menu_.radioMuted,true,actor.weather());
+            drawRadio(true,actor.weather());
+            radioChanged=false;
             if (displayFps>0.) ui_.fps(displayFps,true);
             toast=std::max(0.f,toast-dt);
             if (shots.saved()) savedShot();
@@ -564,6 +589,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
                 if (auto t=inspector.press(action,elapsed,history.origin())) {
                     if (*t<elapsed || (*t>elapsed && !pilot->done())) reposition(current,*t,false);
                 }
+                if (action==drive::Action::Pause) updateMusic({},radioMode());
                 if (action==drive::Action::Pause && inspector.paused) {
                     audio_.silence(0.f);
                     if (seekRequest) reposition(current,elapsed,true);
@@ -596,7 +622,7 @@ void Game::driveBenchmark(const std::filesystem::path& out,GraphicsPreset preset
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             const auto oldHover=hover;
             pump();
-            dirty=cameraChanged || !actions.empty() || hover!=oldHover || seekRequest.has_value();
+            dirty=cameraChanged || radioChanged || !actions.empty() || hover!=oldHover || seekRequest.has_value();
         } while (true);
         if (before!=inspector.pauses) {
             current.inspected=true;

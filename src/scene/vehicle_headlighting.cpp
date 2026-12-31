@@ -82,7 +82,8 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
     const float left=art.lampOutput(damage,0u,true,lod);
     const float right=art.lampOutput(damage,1u,true,lod);
     const float strength=left+right;
-    const float fade=1.f-smooth(trafficHeadlampActivation*.75f,trafficHeadlampActivation,distance);
+    const auto budget=trafficLightBudget(runtimeBudget_,options_.geometry);
+    const float fade=budget.fade(distance);
     const float candela=662.f*strength*headlight*fade*(1.f-damage.engine*.61f);
     if (candela<=1.f) return;
 
@@ -94,12 +95,15 @@ void Scene::drawNpcBeam(const VehicleArt& art,unsigned lod,const Mat4& pose,floa
         const auto source=art.deformedPoint(damage,lens.position)+lens.normal*.012f;
         auto spill=gfx::lowBeamLightCandela(rf::transformPoint(pose,source),
             lowBeamDirection(pose,{0.f,-.012f,1.f}),power,
-            trafficLowBeamReach,art.headlightTint(),gfx::SpotPattern::TrafficLowBeam);
+            budget.beamReach,art.headlightTint(),gfx::SpotPattern::TrafficLowBeam);
         spill.shadowId=vehicleLightBase+std::uint64_t(carIndex)*12u+side;
         spill.sourceSpan=rf::transformVector(pose,lens.span);
         spill.sourceCrossSpan=rf::transformVector(pose,lens.crossSpan);
         spill.sourceRadiusMetres=lens.radius();
-        if (options_.geometry>=3u && options_.localLights>=3u)
+        if (runtimeBudget_.active()) {
+            spill.castShadow=false;
+            spill.contactShadowReach=spill.fogScattering=0.f;
+        } else if (options_.geometry>=3u && options_.localLights>=3u)
             spill.fogScattering=.085f*(1.f-smooth(24.f,84.f,distance));
         renderer_.light(spill);
     }
@@ -148,7 +152,10 @@ void Scene::drawHeadlightOptics(const VehicleArt& art,unsigned lod,const Mat4& p
         const float separation=std::clamp(radius*.25f,.010f,.029f)+.014f*resolved;
         const float softness=rf::mix(.17f,.032f,resolved);
         const auto& profile=art.brakes(lod).front[side];
-        const float contour=profile.count?resolved*(1.f-smooth(27.f,56.f,distance)):0.f;
+        // A single glow per lamp replaces individual contour sprites. The
+        // actual lit mesh and its normal long-range handoff stay visible.
+        const float contour=profile.count && (player || !runtimeBudget_.active())?
+            resolved*(1.f-smooth(27.f,56.f,distance)):0.f;
         if (contour>0.f) {
             for (unsigned i=0;i<profile.count;++i) {
                 const auto& section=profile.sections[i];

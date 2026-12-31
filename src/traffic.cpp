@@ -490,8 +490,13 @@ struct TrafficNetwork {
     void addHighways(const Highway& highway,const std::vector<StreetLanes>& streets) {
         const auto& sections=highway.sections();
         constexpr unsigned curb=Highway::lanesPerDirection-1u;
+        static_assert(Highway::stadiumLanes<=Highway::lanesPerDirection);
         struct RampLinks {
-            std::array<unsigned,2> departure{noLane,noLane},arrival{noLane,noLane};
+            std::array<unsigned,Highway::lanesPerDirection> departure,arrival;
+            RampLinks() {
+                departure.fill(noLane);
+                arrival.fill(noLane);
+            }
         };
         struct Access { unsigned ramp; float cut; bool arrival, terminal; };
         struct Boundary {
@@ -605,7 +610,7 @@ struct TrafficNetwork {
             lanes[change].spawnable=lanes[auxiliary].spawnable=false;
             lanes[change].turnSignal=entering?-1:1;
             const float taperStart=entering?auxiliaryLength:-(auxiliaryLength+taperLength);
-            const float carriageway=road.regionalLink()?Highway::rampLaneWidth*.5f:Highway::laneCenter(track);
+            const float carriageway=road.regionalLink()?road.outerLinkLane():Highway::laneCenter(track);
             const float collector=Highway::auxiliaryCenterAt(offset,auxiliaryLength);
             sample(change,0.f,taperLength,2.f,[&](float distance) {
                 const float f=blend(distance/taperLength);
@@ -1099,7 +1104,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
                     const auto travel=path.travel;
                     const bool sameTunnel=tunnel.matches(path);
                     if (std::abs(relative.y)>12.f && !sameTunnel) continue;
-                    // The M45 is a two-lane expressway encoded as a connector.
+                    // The M45 is an expressway encoded as a connector.
                     // Exclude other ramps, but let the forecast see its through lanes.
                     if (horizon && !sameTunnel && travel!=(onHighway?Travel::Highway:Travel::Street)) continue;
                     if (tunnel.extra() && !sameTunnel && cars_.size()>=baseline && !horizon) continue;

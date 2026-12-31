@@ -29,11 +29,22 @@ void exercise(jsd::PhysicsWorld& world,CarClass model) {
         const auto& dent=d.scars[0];
         const float depth=rf::length(dent.offset);
         require(depth>previous && depth<=dent.radius*.48f,"Non-progressive crush");
+        require(dent.radius<=1.3f && d.engine>=0.f && d.engine<=1.f,"Damage exceeds save bounds");
+        if (speed==5.f)
+            require(depth<.035f && d.body<.04f && !d.missingParts(),"Low-speed bump tore off panels");
+        if (speed==14.5f)
+            require(depth>.11f && d.body>.24f && d.body<.4f,"Medium-speed work produced a shallow dent");
+        if (speed==24.f)
+            require(depth>.23f && d.body>.65f && d.hoodLost,"Severe frontal crash lacked structural damage");
         require(dent.offset.z<0.f && std::abs(dent.offset.x)<1.e-5f,"Dent left the impact axis");
         for (unsigned j=1;j<d.scarCount;++j)
             require(d.scars[j].abrasion==0.f,"A buckle created a second paint mark");
         previous=depth;
     }
+    car.damage={};
+    hit(80.f);
+    require(car.damage.scars[0].radius<=1.3f && rf::length(car.damage.scars[0].offset)<=.525f &&
+            car.damage.body==1.f,"Extreme impact exceeded crush room or save bounds");
     car.damage={};
     hit(14.5f);
     const auto first=rf::length(car.damage.scars[0].offset);
@@ -48,6 +59,29 @@ void exercise(jsd::PhysicsWorld& world,CarClass model) {
     };
     slide(0.f,0.f);
     require(!car.damage.scarCount,"Static pressure scratched the paint");
+    // A flat wall may keep touching the same bumper corner for a long time.
+    // Slide distance should wear through the paint without stretching the path.
+    const auto grind=[&](int hz) {
+        car.endScrape();
+        car.damage={};
+        const auto rub=[&] {
+            car.traceScrape({},vector({-1,0,0}),vector({0,0,12}),.5f,
+                V3{x,0,spec.length*.46f},18u,1.f/float(hz));
+        };
+        rub();
+        const float initial=car.damage.scars[0].abrasion;
+        for (int k=1;k<hz/2;++k) rub();
+        const auto& spot=car.damage.scars[0];
+        require(car.damage.scarCount==1 && spot.stroke() && spot.abrasion>initial+.2f &&
+            spot.abrasion>.95f && spot.radius==PanelScar::tip &&
+            spot.travel.z<-.999f && !car.damage.missingParts() && car.damage.body==0.f,
+            "Sustained rubbing failed to remove the finish locally");
+        return spot.abrasion;
+    };
+    const float slow=grind(60);
+    require(std::abs(slow-grind(240))<.0001f,"Paint loss changed with tick frequency");
+    car.endScrape();
+    car.damage={};
     for (int j=0;j<=10;++j) slide(.2f-.04f*float(j),6.f);
     const auto& stroke=car.damage.scars[0];
     require(car.damage.scarCount==1 && stroke.stroke() && stroke.travel.z<-.999f &&
@@ -65,7 +99,12 @@ void exercise(jsd::PhysicsWorld& world,CarClass model) {
             "Joined across a gap, object switch, reversal or contact jump");
     car.endScrape();
     car.damage={};
+    hit(23.f);
+    const float direct=rf::length(car.damage.scars[0].offset);
+    car.damage={};
     hit(23.f,{16,0,0});
+    require(std::abs(direct-rf::length(car.damage.scars[0].offset))<.00001f,
+        "Tangential speed counted as crush energy");
     require(car.damage.scarCount==2 && car.damage.scars[0].travel.x<-.999f &&
             car.damage.scars[1].abrasion==0.f,"Glancing crease lost direction");
     for (unsigned i=0;i<32;++i) slide(.12f,12.f,i);

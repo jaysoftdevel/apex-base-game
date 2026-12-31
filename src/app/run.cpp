@@ -282,6 +282,12 @@ int runApexRelay(int argc,char** argv) {
             const auto profilePrefs=loadPreferences(directory);
             prefs.menu.screenshotFormat=profilePrefs.menu.screenshotFormat;
             prefs.menu.units=profilePrefs.menu.units;
+            if (driveScreen) {
+                prefs.menu.audio.master=profilePrefs.menu.audio.master;
+                prefs.menu.audio.radio=profilePrefs.menu.audio.radio;
+                prefs.menu.radioOn=profilePrefs.menu.radioOn;
+                prefs.menu.radioMuted=profilePrefs.menu.radioMuted;
+            }
             if (!haveCar)
                 driveConfig.scenario.model=benchmarkCar(directory,profilePrefs.savedModel,driveConfig.scenario.model);
             prefs.menu.model=driveConfig.scenario.model;
@@ -361,12 +367,15 @@ int runApexRelay(int argc,char** argv) {
                 firstCar.asset=std::async(std::launch::async|std::launch::deferred,
                                           &VehicleArt::prepareAsset,firstCar.model);
         }
+        const auto startupProgress=[&](std::string_view phase,float amount) {
+            if (loadingScreen) loadingScreen->update(phase,driveScreen?BenchmarkLoading::startup(amount):amount);
+        };
         const auto shaderProgress=[&](const rf::gfx::ShaderBuildProgress& step,float start,float progressSpan) {
             if (!loadingScreen) return;
             const float fraction=step.planned?float(step.completed)/float(step.planned):0.f;
-            loadingScreen->update(step.phase,start+progressSpan*std::clamp(fraction,0.f,1.f));
+            startupProgress(step.phase,start+progressSpan*std::clamp(fraction,0.f,1.f));
         };
-        if (loadingScreen) loadingScreen->update("Starting audio",.05f);
+        startupProgress("Starting audio",.05f);
         relay::RacingAudio audio;
         audio.setMaster(relay::audioGain(prefs.menu.audio.master));
         rf::gfx::RendererStartup startup;
@@ -394,7 +403,7 @@ int runApexRelay(int argc,char** argv) {
             prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,prefs.menu.graphicsTier);
             renderer.setSettings(prefs.menu.graphics.renderer);
         }
-        if (loadingScreen) loadingScreen->update("Loading interface",.74f);
+        startupProgress("Loading interface",.74f);
         Interface ui(renderer,install/"assets");
         ui.setUnits(prefs.menu.units);
         std::optional<PerformanceTrace> trace;
@@ -434,7 +443,7 @@ int runApexRelay(int argc,char** argv) {
                     <<cache.compiled<<" compiled, "<<cache.stored<<" stored, "
                     <<cache.rejected<<" rejected ("<<cache.loadMilliseconds<<" ms restore, "
                     <<cache.compileMilliseconds<<" ms compile)\n";
-            if (loadingScreen) loadingScreen->update("Loading game data",.94f);
+            startupProgress("Loading game data",.94f);
         }
         if (drive) {
             try {

@@ -24,9 +24,9 @@ void lowerPreloadPriority() {
 }
 }
 
-CityPreload::CityPreload(gfx::Renderer& renderer,const OpenWorld& world,V3 origin)
-    : renderer_(renderer),worker_([this,&renderer,&world,origin](std::stop_token stop) {
-        lowerPreloadPriority();
+CityPreload::CityPreload(gfx::Renderer& renderer,const OpenWorld& world,V3 origin,bool background)
+    : renderer_(renderer),worker_([this,&renderer,&world,origin,background](std::stop_token stop) {
+        if (background) lowerPreloadPriority();
         std::unique_ptr<CityBuild> city;
         std::exception_ptr failure;
         try {
@@ -72,7 +72,7 @@ void CityPreload::dispatch(std::stop_token stop,std::function<void()> upload) {
     if (uploadError_) std::rethrow_exception(uploadError_);
 }
 
-bool CityPreload::serviceUpload() {
+bool CityPreload::serviceUpload(bool required) {
     std::function<void()> upload;
     {
         const std::lock_guard lock(mutex_);
@@ -81,14 +81,20 @@ bool CityPreload::serviceUpload() {
     if (!upload) return false;
     std::exception_ptr failure;
     try {
-        // Building the city alongside the showroom must not compress and
-        // write geometry on the owner thread. Keep this one command pending
-        // if the archive is busy. The worker owns its captures until ack.
+        // The menu must never do synchronous archive I/O. During an explicit
+        // load, allow transient pressure to clear, then use normal foreground
+        // staging. A full archive must not hold up even resident uploads.
         auto staging=renderer_.tryBackgroundMeshStaging();
-        if (!staging) {
-            const std::lock_guard lock(mutex_);
-            upload_=std::move(upload);
-            return false;
+        if (staging) blockedSince_={};
+        else {
+            using Clock=std::chrono::steady_clock;
+            const auto now=Clock::now();
+            if (required && blockedSince_==Clock::time_point{}) blockedSince_=now;
+            if (!required || now-blockedSince_<std::chrono::milliseconds(8)) {
+                const std::lock_guard lock(mutex_);
+                upload_=std::move(upload);
+                return false;
+            }
         }
         upload();
     }
@@ -105,7 +111,7 @@ bool CityPreload::serviceUpload() {
 void CityPreload::serviceMenuFrame() {
     using Clock=std::chrono::steady_clock;
     const auto deadline=Clock::now()+std::chrono::microseconds(1250);
-    while (serviceUpload()) {
+    while (serviceUpload(false)) {
         const auto now=Clock::now();
         if (now>=deadline) break;
         // The worker needs a scheduling turn to enqueue the next upload. A
@@ -122,6 +128,7 @@ std::unique_ptr<CityBuild> CityPreload::finish(const LoadingProgress& progress) 
     for (;;) {
         std::string phase;
         float completion{};
+        bool pending{};
         const auto now=Clock::now();
         const bool report=progress && now>=nextProgress;
         {
@@ -130,26 +137,32 @@ std::unique_ptr<CityBuild> CityPreload::finish(const LoadingProgress& progress) 
                 if (error_) std::rethrow_exception(error_);
                 return std::move(city_);
             }
+            pending=bool(upload_);
             if (report) {
                 phase=phase_;
                 completion=completion_;
             }
         }
+        // Give a waiting worker its turn before an expensive presentation
+        // or an optional fleet upload. Poll cancellation first on entry.
+        const bool beforeFrame=pending && report && nextProgress!=Clock::time_point::min();
+        bool submitted=beforeFrame && serviceUpload(true);
         if (report) {
             progress(phase,completion);
             // Poll the presentation clock frequently, but allow a burst
             // of pending transfers even if Present consumed a whole refresh.
             nextProgress=Clock::now()+std::chrono::milliseconds(1);
         }
-        if (!serviceUpload()) {
-            std::unique_lock lock(mutex_);
-            if (upload_) {
-                // Storage backpressure. Do not spin on an already queued command.
-                ready_.wait_for(lock,std::chrono::microseconds(400));
-            } else {
-                ready_.wait_until(lock,progress?nextProgress:Clock::now()+std::chrono::milliseconds(8),
-                                  [&]{return finished_ || bool(upload_);});
-            }
+        if (!beforeFrame && pending) submitted=serviceUpload(true);
+        if (submitted) continue;
+        std::unique_lock lock(mutex_);
+        if (pending) {
+            // Only sleep on an actual staging refusal. A new command that
+            // arrived during presentation should run immediately.
+            ready_.wait_for(lock,std::chrono::microseconds(400));
+        } else {
+            ready_.wait_until(lock,progress?nextProgress:Clock::now()+std::chrono::milliseconds(8),
+                              [&]{return finished_ || bool(upload_);});
         }
     }
 }

@@ -191,7 +191,7 @@ void Game::captureNightReference(const std::filesystem::path& out,bool daylight,
         options.renderer.reservoirLighting=false;
         options.renderer.autoExposure=false;
     }
-    scene_.setGraphics(options);
+    scene_.setGraphics(options,preset);
     renderer_.setSettings(options.renderer);
     scene_.setViewport(platform_.width,platform_.height);
     scene_.prepare({},route.at(0.f));
@@ -662,7 +662,7 @@ void Game::captureRouteProfile(const std::filesystem::path& out,RouteProfile mod
     else if (!minimal) options.renderer.gpuTargetHz=0;
     options.renderer.frameInterpolation=false;
     options.renderer.gpuProfiling=true;
-    scene_.setGraphics(options);
+    scene_.setGraphics(options,preset);
     renderer_.setSettings(options.renderer);
     scene_.setViewport(platform_.width,platform_.height);
     const auto& city=cityLayout();

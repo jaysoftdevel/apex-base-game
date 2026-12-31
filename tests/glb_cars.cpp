@@ -5,6 +5,7 @@
 #include "career.hpp"
 #include <sstream>
 #include "vehicle_fitment.hpp"
+#include "vehicle/contact_skin.hpp"
 #include "vehicle_lamps.hpp"
 #include "scene/vehicle_rear_optics.hpp"
 #include <frontier/punctual.hpp>
@@ -22,6 +23,36 @@
 #include <string>
 
 namespace {
+void checkCornerContact() {
+    using namespace relay;
+    using vehicle_detail::contactSkin;
+    constexpr auto model=CarClass::Chiron300Plus;
+    const auto& car=carSpec(model);
+    const V3 edge{car.width*.474f,0.f,car.length*.46f+car.massCenter()};
+    // Only the bevel has paint. Both orthogonal rays from the square
+    // collision-box edge miss this panel.
+    jsd::SceneAsset asset;
+    asset.nodes.emplace_back().name="LOD0/body";
+    asset.nodes.back().meshes.push_back(0);
+    asset.materials.emplace_back().name="Paint";
+    auto& mesh=asset.meshes.emplace_back();
+    mesh.material=0;
+    for (float y:{-.15f,.15f}) {
+        mesh.vertices.emplace_back().p=edge+V3{-.22f,y,-.08f};
+        mesh.vertices.emplace_back().p=edge+V3{-.08f,y,-.22f};
+    }
+    mesh.indices={0,1,2,2,1,3};
+    const VehicleFitment fit(model,asset);
+    for (auto inward:{V3{-1,0,0},V3{0,0,-1}}) {
+        const auto mark=contactSkin(fit,car,edge,inward);
+        if (!mark || mark->y!=edge.y || rf::distance(*mark,edge+V3{-.15f,0,-.15f})>.02f)
+            throw std::runtime_error("Corner scrape failed to land on the bumper bevel");
+        if (contactSkin(fit,car,edge+V3{0,.23f,0},inward) ||
+            contactSkin(fit,car,{0,0,edge.z},inward) || contactSkin(fit,car,{edge.x,0,0},inward))
+            throw std::runtime_error("A missing panel acquired corner damage");
+    }
+}
+
 void checkTrafficStreaming() {
     using namespace relay;
     using scene_detail::TrafficStream;
@@ -462,6 +493,7 @@ void checkBoundaries() {
 
 int main(int argc,char** argv) try {
     using namespace relay;
+    checkCornerContact();
     checkTrafficStreaming();
     checkLightRig();
     checkBoundaries();

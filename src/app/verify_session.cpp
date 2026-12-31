@@ -335,6 +335,16 @@ void Game::verifySession() {
             "A muted workshop radio accepted the skip shortcut");
         menu_.audio.radio=volume;
         syncAudioSettings();
+        // An on-screen benchmark can switch the radio without modifying
+        // the driving profile, including when inspecting a paused frame.
+        Input toggle;
+        toggle.radioToggle=true;
+        updateMusic(toggle,MusicMode::BenchmarkPaused);
+        require(!menu_.radioOn && loadPreferences(persistence_).menu.radioOn,
+            "Benchmark radio power change escaped into saved preferences");
+        updateMusic(toggle,MusicMode::Benchmark);
+        require(menu_.radioOn && !menu_.radioMuted && !audio_.radioNowPlaying().station.empty(),
+            "Benchmark radio did not restore the selected station");
     }
     const auto garageProfile=loadPreferences(persistence_);
     require(menu_.model==selected && garageProfile.menu.model==selected &&

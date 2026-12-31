@@ -85,7 +85,10 @@ inline float npcRearIntensity(float metres,float night,float fog,float reach,flo
 
 // A literal KHR emitter for every LED is useful up close. At traffic
 // distances combine each bank while keeping its total light output.
-inline float npcRearBankBlend(float metres,unsigned quality) {
+inline float npcRearBankBlend(float metres,unsigned quality,bool compact=false) {
+    // Use each fitted housing once on compact presets. This does not
+    // affect the visible LED geometry, high stop or wet reflection fade.
+    if (compact) return 1.f;
     const float near=11.f+3.f*float(quality);
     return rearRamp(near,near*2.f,metres);
 }

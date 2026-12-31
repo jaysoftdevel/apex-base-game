@@ -112,7 +112,7 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float fade,
     const auto& damage=*rear.damage;
     const auto& spec=carSpec(art.model());
     const auto [ground,normal]=rearPlane(rear.wheels,rear.pose,spec.ride);
-    const float blend=npcRearBankBlend(rear.distance,options_.localLights);
+    const float blend=npcRearBankBlend(rear.distance,options_.localLights,!player && runtimeBudget_.active());
     if (!player && art.hasAuthoredLights()) {
         // Complement the near-field weight used in drawAuthoredLights.
         // Match the source through a real surface BRDF even when the mesh
@@ -125,7 +125,15 @@ void Scene::drawRearLightSpill(const RearLights& rear,float roadFilm,float fade,
             if (bank.intensity<=0.f) continue;
             auto lamp=gfx::transformPunctual(bank,chassis);
             const auto mirror=rearMirror(lamp.position,rear.eye,ground,normal);
-            if (lamp.radius>0.f) lamp.radius=std::max(lamp.radius,npcMirrorReach(roadFilm,mirror.range));
+            const float reflected=npcMirrorReach(roadFilm,mirror.range);
+            if (runtimeBudget_.active()) {
+                // Bound broad or unlimited KHR sources while retaining
+                // the specular receiver on the sloped road in wet weather.
+                const float cap=runtimeBudget_.minimal()?5.f:8.f;
+                lamp.radius=std::max(reflected,lamp.radius>0.f?std::min(lamp.radius,cap):cap);
+                lamp.castShadow=false;
+                lamp.fogScattering=0.f;
+            } else if (lamp.radius>0.f) lamp.radius=std::max(lamp.radius,reflected);
             lamp.intensity*=blend*fade*rear.visibility;
             lamp.shadowId=(1ull<<60)|(std::uint64_t(rear.index)<<24)|std::uint64_t(side+1u);
             lamp.contactShadowReach=0.f;

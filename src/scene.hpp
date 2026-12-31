@@ -5,6 +5,7 @@
 #include "scene/city_preparation.hpp"
 #include "scene/stream_window.hpp"
 #include "scene/steam_budget.hpp"
+#include "scene/runtime_budget.hpp"
 #include "scene/traffic_stream.hpp"
 
 #include "race.hpp"
@@ -77,7 +78,8 @@ public:
                        const GarageSite* site=nullptr,bool livePreview=false);
     gfx::Camera race(const Race&,RaceEffects&,CameraView view,float alpha,float dt,const OrbitInput& orbit={},
                      const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr,
-                     std::optional<CareerCharacter> character=std::nullopt,bool preloadView=false);
+                     std::optional<CareerCharacter> character=std::nullopt,bool preloadView=false,
+                     bool adaptDetail=true);
     VehicleArt& vehicleArt(CarClass);
     bool streamGarage(CarClass,std::span<const CarClass> order,int direction);
     struct OpeningCar {
@@ -94,8 +96,23 @@ public:
     float cityCameraSurface(V3 position) const;
     static constexpr float garageCameraMinimum=.22f;
     void setGraphics(const GraphicsOptions& options) {
+        setGraphics(options,options==graphics(GraphicsPreset::Minimal)?GraphicsPreset::Minimal:
+            isPerformancePreset(options)?GraphicsPreset::Performance:GraphicsPreset::Custom);
+    }
+    void setGraphics(const GraphicsOptions& options,GraphicsPreset preset) {
         options_=options;
         minimalPreset_=options==graphics(GraphicsPreset::Minimal);
+        const bool previouslyAdaptive=runtimeBudget_.active();
+        runtimeBudget_.configure(preset);
+        if (previouslyAdaptive && !runtimeBudget_.active()) {
+            // A stationary camera in the LOD deadband must not retain an
+            // earlier low-preset card or proxy after a quality upgrade.
+            cityPreparation_.distantGroves.clear();
+            if (city_) for (auto& prop:city_->roadsideSigns) {
+                prop.proxySelected=false;
+                prop.lodFrame=0;
+            }
+        }
     }
     void setViewport(int width,int height) {
         viewportHeight_=std::max(1,height);
@@ -214,6 +231,7 @@ private:
     unsigned navigationArrowCount_{};
     std::vector<gfx::ParticleSprite> sceneSprites_;
     scene_detail::SteamBudget steamBudget_;
+    scene_detail::RuntimeBudget runtimeBudget_;
     struct WorldTextureDemand {
         int edge{};
         float distance{};

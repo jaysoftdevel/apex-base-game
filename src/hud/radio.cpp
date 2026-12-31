@@ -36,8 +36,8 @@ void mutedSpeaker(gfx::Renderer& renderer,float x,float y,Color color) {
 
 void Interface::radioDisplay(std::string_view station,std::string_view track,bool muted,bool driving,
                              const WeatherFrame& weather) {
-    const float width=driving?174.f:259.f,height=driving?hud_detail::drivingRadioHeight:38.f;
-    const Color lcd{.095f,.067f,.037f,driving?.52f:.88f},rim{.033f,.029f,.022f,driving?.30f:.76f};
+    const float width=driving?244.f:259.f,height=driving?hud_detail::drivingRadioHeight:38.f;
+    constexpr Color lcd{.061f,.043f,.025f,.88f},rim{.033f,.029f,.022f,.76f};
     constexpr Color amber{.95f,.68f,.33f,1.f},amberLight{.91f,.76f,.51f,1.f};
     const float x=hud_detail::drivingHudRight-width,y=driving?hud_detail::drivingRadioTop:26.f;
     const float divide=driving?72.f:98.f;
@@ -45,6 +45,7 @@ void Interface::radioDisplay(std::string_view station,std::string_view track,boo
     renderer_.roundedRect(x+3.f,y+3.f,width-6.f,height-6.f,3.f,lcd);
     renderer_.rect(x+divide,y+5.f,1.f,height-10.f,{.38f,.25f,.095f,.62f});
 
+    char calendar[24];
     if (station.empty()) {
         using namespace std::chrono;
         // The simulation's first date is fixed and its day index advances at local midnight.
@@ -52,12 +53,10 @@ void Interface::radioDisplay(std::string_view station,std::string_view track,boo
         const auto day=firstDate+days{weather.elapsedDays};
         const year_month_day date{day};
         constexpr std::array<std::string_view,7> weekdays{"SUN","MON","TUE","WED","THU","FRI","SAT"};
-        char formatted[20];
-        std::snprintf(formatted,sizeof(formatted),"%02u.%02u.%04d",
+        std::snprintf(calendar,sizeof(calendar),"%s %02u.%02u.%04d",weekdays[weekday{day}.c_encoding()].data(),
             unsigned(date.day()),unsigned(date.month()),int(date.year()));
-        mono(weekdays[weekday{day}.c_encoding()],x+9.f,y+(driving?5.f:9.f),driving?10.5f:13.f,amber);
-        mono(formatted,x+divide+7.f,y+(driving?5.f:9.f),driving?10.5f:13.f,amberLight);
-        return;
+        station="Radio off";
+        track=calendar;
     }
 
     const auto minutes=weather.minuteOfDay();
@@ -86,8 +85,8 @@ void Interface::radioDisplay(std::string_view station,std::string_view track,boo
             mono(text,start,top,size,color);
         }
     };
-    line(station,y+(driving?2.5f:4.f),driving?9.f:11.5f,amber);
-    line(track,y+(driving?13.f:18.f),driving?8.5f:10.5f,amberLight);
+    line(station,y+(driving?1.f:4.f),driving?10.f:11.5f,amber);
+    line(track,y+(driving?12.5f:18.f),driving?9.5f:10.5f,amberLight);
 }
 
 } // namespace relay

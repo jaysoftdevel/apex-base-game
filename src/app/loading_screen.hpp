@@ -10,6 +10,14 @@
 namespace relay { class Scene; class Interface; }
 namespace relay::app {
 
+// The menu can open once the interface is ready. A live benchmark still
+// has to build the city, bind the start district and prepare its fleet.
+struct BenchmarkLoading {
+    static constexpr float engineReady=.30f;
+    static constexpr float startup(float amount) { return engineReady*(amount/.94f); }
+    static constexpr float preparation(float amount) { return engineReady+(.99f-engineReady)*amount; }
+};
+
 class LoadingScreen {
 public:
     explicit LoadingScreen(rf::Platform&,const std::filesystem::path& profile={});

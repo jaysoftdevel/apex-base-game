@@ -20,7 +20,7 @@ from build_versions import read_version
 ROOT = Path(__file__).resolve().parents[1]
 PRESETS = ("minimal", "performance", "high", "max")
 INTERVAL = "frame_interval_ms"
-RECIPES = frozenset(f"glassport-{i}" for i in range(1, 12))
+RECIPES = frozenset(f"glassport-{i}" for i in range(1, 13))
 
 
 def read_rows(path):

@@ -52,8 +52,14 @@ public:
     // If rendering or Present consumed almost the entire refresh, give
     // asset uploads a window before starting another expensive frame.
     // Still pump input on every update. Forced captures bypass this gate.
-    void presented(Clock::time_point now) {
-        resume_=now+std::chrono::milliseconds(6);
+    void presented(Clock::time_point now,bool benchmark=false) {
+        using namespace std::chrono;
+        // A slow benchmark preview can otherwise occupy almost every
+        // available millisecond. Leave up to one refresh for asset work.
+        auto budget=milliseconds(6);
+        if (benchmark)
+            budget=std::clamp(duration_cast<milliseconds>((now-previous_)/2),budget,milliseconds(16));
+        resume_=now+budget;
     }
     bool sample(Clock::time_point now,bool force=false) {
         // Phase lock to 60 Hz. Small variations in polling/VSYNC must not

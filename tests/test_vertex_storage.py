@@ -44,6 +44,50 @@ class VertexStorage(unittest.TestCase):
         for coord in ([[1.25, 0]], [[0, -.125]]):
             np.testing.assert_array_equal(coord, self.roundtrip(coord, 'VEC2', 5126))
 
+    def test_exact_byte_colours_and_reused_channels(self):
+        tint = np.array([[14, 57, 178, 240], [0, 100, 0, 255]], dtype=np.float32) / 255.
+        np.testing.assert_allclose(tint, self.roundtrip(tint, 'VEC4', 5121), atol=1e-7)
+        size = len(self.writer.data)
+        self.assertEqual(self.writer.accessor(tint.copy(), 'VEC4'), 0)
+        self.assertEqual(size, 8)
+        self.assertEqual(len(self.writer.data), size)
+        tint[0, 2] += 1. / 65535.
+        np.testing.assert_allclose(tint, self.roundtrip(tint, 'VEC4', 5123), atol=8e-6)
+        self.assertEqual(len(self.writer.data), size + 16)
+        # Index bytes cannot alias a vertex channel.
+        self.assertNotEqual(self.writer.accessor([0, 1, 2, 3], 'SCALAR'),
+                            self.writer.accessor([[0, 1/65535.], [2/65535., 3/65535.]], 'VEC2'))
+
+    def test_texture_graph(self):
+        from copy import deepcopy
+        source = {'materials': [{'extensions': {'KHR_materials_clearcoat': {'clearcoatTexture': {'index': 2}}},
+                                 'normalTexture': {'index': 1}, 'extras': {'myTexture': {'index': 72}}},
+                                {'emissiveTexture': {'index': 0}}],
+                  'textures': [{'source': 1}, {'source': 2, 'sampler': 1}, {'source': 2}],
+                  'samplers': [{'wrapS': 10497}, {'wrapS': 33071}],
+                  'images': [dict(mimeType='image/png', bufferView=i) for i in range(3)]}
+        for extra in ([], ['VENDOR_image_sets']):
+            source['extensionsUsed'] = ['KHR_materials_clearcoat'] + extra
+            before = deepcopy(source)
+            visited = []
+            def image(i):
+                visited.append(i)
+                return b'\x89PNG' + bytes([i]), None
+            writer = Writer(SimpleNamespace(g=source, view=image))
+            writer.material(0, 'Body')
+            writer.finish_images()
+            writer.finish_images()
+            self.assertEqual(source, before)
+            self.assertEqual(visited, [0, 1, 2] if extra else [2])
+            mat = writer.g['materials'][0]
+            self.assertEqual(mat['extras']['myTexture']['index'], 72)
+            self.assertEqual(mat['normalTexture']['index'], 1 if extra else 0)
+            ext = mat['extensions']['KHR_materials_clearcoat']
+            self.assertEqual(ext['clearcoatTexture']['index'], 2 if extra else 1)
+            self.assertEqual(writer.g['textures'][-2]['sampler'], 1 if extra else 0)
+            self.assertEqual(writer.g['textures'][-1]['source'], 2 if extra else 0)
+            self.assertEqual(writer.g['samplers'][-1]['wrapS'], 33071)
+
     def test_indices(self):
         for largest, kind in ((65534, 5123), (65535, 5125), (1240000, 5125)):
             ix = [0, largest, 3]

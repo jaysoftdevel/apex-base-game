@@ -130,7 +130,8 @@ void Game::setGraphics() {
     }
     if (performanceTrace_) settings.gpuProfiling=true;
     renderer_.setSettings(settings);
-    scene_.setGraphics(menu_.graphics);
+    scene_.setGraphics(menu_.graphics,menu_.preset);
+    audio_.setTrafficBudget(menu_.preset);
     effects_.configure(menu_.graphics.particles,menu_.graphics.decals,menu_.preset==GraphicsPreset::Minimal);
 }
 

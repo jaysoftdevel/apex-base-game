@@ -707,14 +707,63 @@ class Writer:
         for key in ('textures', 'samplers', 'extensionsUsed', 'extensionsRequired', 'extensions'):
             if key in source.g:
                 self.g[key] = copy.deepcopy(source.g[key])
-        for image in source.g.get('images', []):
+        self.images_ready = False
+        self.channels = {}
+
+    def finish_images(self):
+        # Wait until every LOD and lamp primitive has selected its materials.
+        # Only the cooked graph is rewritten. Preserve the full numbering if
+        # an unfamiliar extension could be referring to resources by index.
+        if self.images_ready:
+            return
+        images = self.source.g.get('images', [])
+        textures = self.g.get('textures', [])
+        samplers = self.g.get('samplers', [])
+        known = {'KHR_lights_punctual', 'KHR_mesh_quantization', 'KHR_materials_clearcoat',
+                 'KHR_materials_emissive_strength', 'KHR_materials_unlit', 'KHR_materials_transmission',
+                 'KHR_materials_ior', 'KHR_materials_specular', 'KHR_materials_sheen',
+                 'KHR_materials_volume', 'KHR_materials_iridescence', 'KHR_materials_anisotropy'}
+        declared = set(self.g.get('extensionsUsed', ())) | set(self.g.get('extensionsRequired', ()))
+        refs = []
+        safe = declared <= known and set(self.g.get('extensions', {})) <= known
+        for mat in self.g['materials']:
+            exts = mat.get('extensions', {})
+            safe &= set(exts) <= known
+            for group in (mat, mat.get('pbrMetallicRoughness', {}), *exts.values()):
+                if not isinstance(group, dict):
+                    safe = False
+                    continue
+                for field, info in group.items():
+                    if field.endswith('Texture') and isinstance(info, dict):
+                        safe &= not info.get('extensions')
+                        refs.append(info)
+        if safe and not any(entry.get('extensions') for entry in (*textures, *images, *samplers)):
+            def compact(items, owners, field):
+                used = sorted({owner[field] for owner in owners if field in owner})
+                retained = [element(items, idx) for idx in used]
+                lookup = {old: new for new, old in enumerate(used)}
+                for owner in owners:
+                    if field in owner:
+                        owner[field] = lookup[owner[field]]
+                return retained
+
+            textures = compact(textures, refs, 'index')
+            images = compact(images, textures, 'source')
+            samplers = compact(samplers, textures, 'sampler')
+            for key, items in [('textures', textures), ('samplers', samplers)]:
+                if items:
+                    self.g[key] = items
+                else:
+                    self.g.pop(key, None)
+        for image in images:
             require('bufferView' in image and image['mimeType'] in ('image/jpeg', 'image/png'),
                     'Embed textures as PNG or JPEG')
-            content, _ = source.view(image['bufferView'])
+            content, _ = self.source.view(image['bufferView'])
             require(bytes(content[:2]) in (b'\xff\xd8', b'\x89P'), 'Invalid embedded image')
             self.g.setdefault('images', []).append(dict(image, bufferView=self.view(content)))
-        for texture in self.g.get('textures', []):
+        for texture in textures:
             element(self.g.get('images', []), texture.get('source'))
+        self.images_ready = True
 
     def view(self, data):
         views = self.g['bufferViews']
@@ -747,7 +796,22 @@ class Writer:
         elif kind in ('VEC2', 'VEC4') and arr.size and arr.min() >= 0. and arr.max() <= 1.:
             arr = np.rint(arr * 65535.).astype('<u2')
             component, normalized = 5123, True
-        view = self.view(arr.tobytes())
+            # A byte-authored RGBA stream is exactly recoverable when every
+            # UNORM16 code is a multiple of 257. Keep gradients at 16 bits.
+            if kind == 'VEC4' and np.all(arr % 257 == 0):
+                arr, component = (arr // 257).astype('u1'), 5121
+        # Identical LOD, wheel and trim channels can share an accessor.
+        # Compare actual encoded bytes before reuse, including on hash collisions.
+        data = arr.tobytes()
+        key = (kind, component, position, stride, len(data), hash(data))
+        previous = self.channels.get(key)
+        if previous is not None:
+            old = self.g['accessors'][previous]
+            start = self.g['bufferViews'][old['bufferView']]['byteOffset']
+            if memoryview(self.data)[start:start+len(data)] == data:
+                return previous
+        self.channels[key] = len(self.g['accessors'])
+        view = self.view(data)
         if stride:
             self.g['bufferViews'][view]['byteStride'] = stride
         item = dict(bufferView=view, type=kind, componentType=component, count=len(arr))
@@ -812,6 +876,7 @@ class Writer:
         return len(prims)
 
     def save(self, path):
+        self.finish_images()
         self.data.extend(b'\0'*(-len(self.data) % 4))
         self.g['buffers'] = [dict(byteLength=len(self.data))]
         doc = json.dumps(self.g, separators=(',', ':'), allow_nan=False).encode()

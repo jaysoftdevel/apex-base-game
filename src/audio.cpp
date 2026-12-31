@@ -108,7 +108,8 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     return target;
 }
 
-void selectTrafficSources(std::span<const TrafficCar> traffic,V3 listener,std::span<std::uint64_t> previous,
+void selectTrafficSources(std::span<const TrafficCar> traffic,V3 listener,TrafficVoiceBudget budget,
+                          std::span<std::uint64_t> previous,
                           std::span<VehicleAudioPhysics> sources,std::span<jsd::Body> bodies) {
     if (sources.empty()) return;
     struct Candidate { const TrafficCar* car; float score; };
@@ -118,7 +119,7 @@ void selectTrafficSources(std::span<const TrafficCar> traffic,V3 listener,std::s
     for (const auto& car:traffic) {
         const auto relative=car.vehicle.state.position-listener;
         const float distanceSquared=rf::dot(relative,relative);
-        if (distanceSquared>=150.f*150.f || count==ranked.size()) continue;
+        if (distanceSquared>=budget.range*budget.range || count==ranked.size()) continue;
         const bool retained=std::ranges::find(previous,identity(car))!=previous.end();
         ranked[count++]={&car,distanceSquared*(retained?.73f:1.f)};
     }
@@ -130,6 +131,8 @@ void selectTrafficSources(std::span<const TrafficCar> traffic,V3 listener,std::s
         const auto& car=*entry.car;
         previous[slot]=identity(car);
         sources[slot]=vehicleSource(car.vehicle,listener,false,previous[slot]);
+        if (budget.range<TrafficVoiceBudget::fullRange)
+            sources[slot].engineGain*=budget.engineGain(rf::length(car.vehicle.state.position-listener));
         bodies[slot]=car.vehicle.body;
         entry.car=nullptr;
     };
@@ -272,8 +275,7 @@ void RacingAudio::sampleAcoustics(const jsd::PhysicsWorld& world,V3 listener,std
     };
     const float roof=reflection({0,11.f,0});
     const float left=reflection(side*(-10.f)),right=reflection(side*10.f);
-    enclosure_=std::max(tunnels::enclosure(cityLayout(),listener),
-        rf::clamp(.64f*roof+.15f*(left+right)+.20f*std::min(left,right)));
+    enclosure_=rf::clamp(.64f*roof+.15f*(left+right)+.20f*std::min(left,right));
 }
 
 void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool honk,
@@ -331,9 +333,14 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
     const auto racerCount=physics.racers.size();
     auto activeSources=std::span(sources).first(racerCount);
     if (!traffic.empty()) {
-        selectTrafficSources(traffic,listener,std::span(trafficSources_).subspan(racerCount),
-            std::span(sources).subspan(racerCount),std::span(bodies).subspan(racerCount));
-        activeSources=std::span(sources);
+        // Reuse stable voice slots, reclaiming distant traffic before doing
+        // tyre, engine, or occlusion work. Unpublished voices ramp to silence
+        // on the mixer thread. Drop their ids so expanding cannot play one twice.
+        const auto count=trafficBudget_.slots(racerCount);
+        activeSources=std::span(sources).first(racerCount+count);
+        std::ranges::fill(std::span(trafficSources_).subspan(activeSources.size()),0u);
+        selectTrafficSources(traffic,listener,trafficBudget_,std::span(trafficSources_).subspan(racerCount,count),
+            activeSources.subspan(racerCount),std::span(bodies).subspan(racerCount,count));
     }
     sampleAcoustics(physics.world(),listener,std::span(bodies).first(activeSources.size()),activeSources,interval);
     const auto indexFor=[&](jsd::Body body) {
@@ -394,10 +401,14 @@ void RacingAudio::updateVehicleAudio(float dt,Race& physics,float volume,bool ho
         horn=rf::transformPoint(player.pose(1.f),{0,.23f,spec.length*.44f-spec.massCenter()});
     }
     const auto& wall=physics.wallContact();
+    // Follow the surveyed portal fade every vehicle update, independently of
+    // the slower ray casts. A bridge deck alone must not trigger the long tail.
+    const float tunnel=tunnels::enclosure(cityLayout(),listener);
     mixer_->updateVehicleAudio(interval,{listener,right_,activeSources,
         std::span(impacts).first(impactCount),weather.rain,wind,volume,generation_,listenerValid_ && cabin_,
         listenerValid_?listenerVelocity_:player.state.velocity,std::span(pendingHorns_).first(pendingHornCount_),
-        horn,activePropSounds,enclosure_,{wall.point,wall.speed,wall.load,wall.metal,weather.wetness}});
+        horn,activePropSounds,std::max(enclosure_,tunnel),
+        {wall.point,wall.speed,wall.load,wall.metal,weather.wetness},tunnel});
     pendingCount_=0;
     pendingHornCount_=pendingRoadsideCount_=0;
 }
