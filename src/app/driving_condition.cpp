@@ -1,4 +1,5 @@
 #include "driving_condition.hpp"
+#include "legacy_vehicle_limits.hpp"
 #include "race.hpp"
 
 #include <istream>
@@ -24,11 +25,14 @@ void DrivingCondition::write(std::ostream& out) const {
 }
 DrivingCondition DrivingCondition::read(std::istream& in,const CarSpec& spec,const Tune& tune) {
     DrivingCondition value;
+    const auto nitrousCapacity=setupFor(spec,tune).nitrousCapacity;
     const auto valid=[](float v,float maximum) { return std::isfinite(v) && v>=0.f && v<=maximum; };
     if (!(in>>value.fuel>>value.nitrous>>value.dirt>>value.wetness) ||
-        !valid(value.fuel,spec.tank) || !valid(value.nitrous,setupFor(spec,tune).nitrousCapacity) ||
+        !valid(value.fuel,savedTankLimit(spec)) || !valid(value.nitrous,savedNitrousLimit(spec,nitrousCapacity)) ||
         !valid(value.dirt,1.f) || !valid(value.wetness,1.f))
         throw std::runtime_error("Invalid open-world car condition");
+    value.fuel=std::min(value.fuel,spec.tank);
+    value.nitrous=std::min(value.nitrous,nitrousCapacity);
     readWear(in,value.wear);
     return value;
 }

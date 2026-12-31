@@ -176,7 +176,9 @@ def world_payload(cooker, work, compiled_facades=None):
 def vehicle_payload(glb_cars):
     # Both staging modes consume exactly the active generated inventory.
     import hashlib
-    files = {name: path for name, path in assets_in(VEHICLE_ASSETS) if audio_asset(name, path)}
+    # The runtime synthesizes every engine. Keep only the other vehicle effects.
+    files = {name: path for name, path in assets_in(VEHICLE_ASSETS)
+             if not name.startswith("audio/engines/") and audio_asset(name, path)}
     manifest = json.loads((glb_cars/"manifest.json").read_text(encoding="utf-8"))
     if not manifest:
         raise ValueError("The compiled vehicle manifest is empty. Rebuild the game.")

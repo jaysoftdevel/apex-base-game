@@ -214,23 +214,67 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         }
         list={56,194,307,35}; step=42;
         const bool rearWing=spec.aero.surfaces[AeroRearWing].area>0.f;
-        panel({949,124,288,rearWing?211.f:182.f},ink,lime);
-        label("POWERTRAIN",968,140,12,lime,Mono);
-        right(spec.drivetrain,1217,141,11,muted,Mono);
+        const auto* stats=spec.stats;
+        const bool imperial=units::imperial(units_);
+        const bool boosted=stats && (stats->turboBoostBar>0.f || setup.superchargerBoostBar>0.f);
+        const float aeroY=stats?(boosted?357.f:336.f):283.f;
+        panel({949,124,288,aeroY-124.f+(rearWing?58.f:35.f)},ink,lime);
+        label("PEAK POWER",967,140,12,lime,Mono);
+        right(number(spec.powerRpm)+" RPM",1218,140,12,muted,Mono);
         const auto horsepower=number(units::power(kw,units_));
         label(horsepower,966,158,36,white,Display);
         label(units::powerSuffix(units_),970+measure(horsepower,36,Display),177,12,muted,Mono);
-        right(number(spec.powerRpm)+" RPM",1218,177,14,white,Mono);
+        right(number(kw)+" kW",1218,174,16,white,Mono);
         renderer_.rect(967,209,252,1,rule);
         label(number(units::torque(tunedPeakTorque(spec,setup),units_))+units::torqueSuffix(units_),967,220,15,white,Mono);
         right(number(units::mass(spec.mass,units_))+units::massSuffix(units_),1218,220,15,muted,Mono);
+        const auto line=[&](std::string_view text,float y,float fontSize,Color color) {
+            const float fitted=std::min(fontSize,fontSize*251.f/std::max(1.f,measure(text,fontSize,Mono)));
+            label(text,967,y,fitted,color,Mono);
+        };
+        line(spec.drivetrain,247,12,lime);
+        if (stats) {
+            // The font atlas is ASCII-only. CC and CU IN denote swept volume.
+            const auto volume=[&](float cc) {
+                return imperial?decimal(cc/16.387064f,1)+" CU IN":number(cc)+" CC";
+            };
+            const auto pressure=[&](float bar) {
+                return imperial?decimal(bar*14.503774f,1)+" PSI":decimal(bar,2)+" BAR";
+            };
+            const auto row=[&](float y,std::string_view key,std::string_view value) {
+                const float width=measure(key,11,Mono)+measure(value,11,Mono);
+                const float fontSize=11.f*std::min(1.f,240.f/std::max(1.f,width));
+                label(key,967,y,fontSize,muted,Mono);
+                right(value,1218,y,fontSize,white,Mono);
+            };
+            if (spec.electric) {
+                row(269,"BATTERY",decimal(spec.tank,1)+" kWh");
+            } else {
+                const auto type=stats->rotors?std::to_string(stats->rotors)+" ROTORS":
+                    std::to_string(stats->valves)+" VALVES";
+                const auto kind=stats->layout=="boxer"?" BOXER":stats->rotors?" WANKEL":" ENGINE";
+                row(269,upper(stats->position)+kind,volume(float(stats->displacementCc))+" / "+type);
+                if (stats->superchargerLevel>0)
+                    row(290,"SC LEVEL "+std::to_string(stats->superchargerLevel),
+                        volume(stats->superchargerCc)+"/REV / "+pressure(setup.superchargerBoostBar));
+                else if (stats->turboBoostBar>0.f && setup.superchargerBoostBar>0.f)
+                    row(290,"TURBO / SC",pressure(stats->turboBoostBar)+" / "+pressure(setup.superchargerBoostBar));
+                else if (boosted)
+                    row(290,stats->induction=="twin-turbo"?"TWIN TURBO":spec.turbo?"TURBO BOOST":"SUPERCHARGER",
+                        pressure(stats->turboBoostBar+setup.superchargerBoostBar));
+            }
+            const float drop=std::max(0.f,-1000.f*setup.rideOffset);
+            row(aeroY-46.f,"LIMIT "+number(spec.redline)+" RPM",
+                "DROP "+(imperial?decimal(drop/25.4f,2)+" IN":decimal(drop,1)+" MM"));
+        }
+        renderer_.rect(967,aeroY-13.f,252,1,rule);
         const auto loads=aerodynamicLoads(spec,setup,{},{.speed=200.f/3.6f,.frontRideDelta=setup.rideOffset,
             .rearRideDelta=setup.rideOffset,.spoilerDeployment=1.f});
         const auto front=std::to_string(std::lround(100.f*loads.front/std::max(1.f,loads.downforce())));
-        label(decimal(units::force(loads.downforce(),units_),units::imperial(units_)?0:1)+units::forceSuffix(units_)+
-            " DOWN  /  "+front+"% FRONT AT "+(units::imperial(units_)?"124 MPH":"200 KM/H"),967,256,11,muted,Mono);
+        line(decimal(units::force(loads.downforce(),units_),imperial?0:1)+units::forceSuffix(units_)+
+            " DOWN  /  "+front+"% FRONT AT "+(imperial?"124 MPH":"200 KM/H"),aeroY,11,muted);
         if (rearWing)
-            label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,282,11,muted,Mono);
+            label("REAR FOIL  "+decimal(aeroIncidence(spec,setup,AeroRearWing,1.f)*180.f/rf::pi)+" DEG",967,aeroY+23.f,11,muted,Mono);
         footer(modelSelector && focus==0?
             "LEFT / RIGHT  CHANGE CAR    DOWN  SETUP    SCROLL  ZOOM    MIDDLE DRAG  ORBIT    ESC  BACK":
             "LEFT / RIGHT  ADJUST    SCROLL  ZOOM    RIGHT DRAG  PAN    MIDDLE DRAG  ORBIT    ESC  BACK");

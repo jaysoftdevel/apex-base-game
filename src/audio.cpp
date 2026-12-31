@@ -29,15 +29,13 @@ VehicleAudioAssets loadVehicleAudio() {
     };
     static_assert(effects.size()==unsigned(VehicleEffect::Rolling));
     VehicleAudioAssets audio;
-    audio.engines.resize(carCount);
-    std::array<bool,carCount> loaded{};
+    // Keep distinct entries for every installed body, even if they started
+    // from the same chassis/gearbox calibration during import.
+    audio.engines.resize(carModelCount);
     for (unsigned i=0;i<carModelCount;++i) {
         const auto model=CarClass(i);
-        if (!playableCar(model) && !installedTraffic(model)) continue;
-        const auto family=engineCalibration(model);
-        if (loaded.at(unsigned(family))) continue;
-        audio.engines[unsigned(family)]=loadCarEngineAudioProfile(folder/"engines",family);
-        loaded[unsigned(family)]=true;
+        if (playableCar(model) || installedTraffic(model))
+            audio.engines[i]=loadCarEngineAudioProfile({},model);
     }
     for (unsigned i=0;i<effects.size();++i) {
         auto pcm=load(effects[i]);
@@ -72,7 +70,9 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     const auto& spec=car.spec();
     const auto pose=car.pose(1.f);
     target.position=rf::transformPoint(pose,{0,-.16f,-spec.length*(spec.electric?.26f:.45f)-spec.massCenter()});
-    const bool engineBehindDriver=car.model==CarClass::Chiron300Plus || car.model==CarClass::AcuraNsx ||
+    const bool engineBehindDriver=spec.stats?
+        (spec.stats->position=="mid" || spec.stats->position=="rear"):
+        car.model==CarClass::Chiron300Plus || car.model==CarClass::AcuraNsx ||
         car.model==CarClass::PorscheCarrera2 || car.model==CarClass::PorscheCaymanGt4 ||
         (importedCar(car.model) && spec.frontWeight<.49f);
     const float engineStation=spec.length*(engineBehindDriver?-.23f:.26f)-spec.massCenter();
@@ -85,7 +85,7 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     target.load=car.engineLoad();
     target.shift=rf::clamp(car.shiftTimer/std::max(.05f,car.setup.shiftSeconds));
     target.engineGain=car.disabled()?0.f:(1.f-.48f*car.damage.engine)*(identity?.80f:1.f);
-    target.profile=unsigned(engineCalibration(car.model));
+    target.profile=unsigned(car.model);
     target.gear=car.gear;
     const float spool=rf::clamp((car.rpm-spec.idle)/std::max(350.f,spec.torqueRpm-spec.idle));
     const float exhaustEnergy=std::sqrt(rf::clamp(target.load))*rf::clamp(car.throttle);

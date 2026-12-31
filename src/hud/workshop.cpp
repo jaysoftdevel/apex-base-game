@@ -61,7 +61,10 @@ std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const S
         return {{{"SPRING RATE"," KN/M",selected.spring*.001f,installed.spring*.001f,spec.spring*.0008f,spec.spring*.00136f,1},
                  {"FLOOR CLEARANCE"," MM",1000.f*(spec.aero.floorClearance+selected.rideOffset),
                   1000.f*(spec.aero.floorClearance+installed.rideOffset),spec.aero.floorClearance*650.f,
-                  spec.aero.floorClearance*1050.f},{}}};
+                  spec.aero.floorClearance*1050.f},
+                 {"ACTUAL DROP"," MM",std::max(0.f,-1000.f*selected.rideOffset),
+                  std::max(0.f,-1000.f*installed.rideOffset),0.f,
+                  spec.stats?std::max(1.f,spec.stats->loweringMm.back()):33.f,1}}};
     case UpgradePart::Aero: {
         const auto loads=[&](const Setup& s) {
             return aerodynamicLoads(spec,s,{}, {.speed=200.f/3.6f,.frontRideDelta=s.rideOffset,
@@ -80,13 +83,17 @@ std::array<Metric,3> upgradeMetrics(const CarSpec& spec,UpgradePart part,const S
                   installed.nitrousCapacity/nitrousFlowKgPerSecond,0.f,18.f,1},
                  {"MAX EXTRA TORQUE","%",selected.nitrousCapacity>0.f?100.f*nitrousTorqueBonus:0.f,
                   installed.nitrousCapacity>0.f?100.f*nitrousTorqueBonus:0.f,0.f,35.f}}};
-    case UpgradePart::Supercharger:
-        return {{{"ADDED BOOST"," BAR",selected.superchargerBoostBar,installed.superchargerBoostBar,0.f,.65f,2},
+    case UpgradePart::Supercharger: {
+        const auto increase=[&](const Setup& setup) {
+            return 100.f*(tunedPeakTorque(spec,setup)/setup.torque-1.f);
+        };
+        return {{{"CHARGER BOOST"," BAR",selected.superchargerBoostBar,installed.superchargerBoostBar,0.f,
+                  std::max(.65f,spec.upgrades.superchargerBoostBar),2},
                  {"PEAK POWER",units::powerSuffix(system),units::power(tunedPowerKw(spec,selected),system),
                   units::power(tunedPowerKw(spec,installed),system),
                   units::power(spec.powerKw,system)*.70f,units::power(spec.powerKw,system)*1.72f},
-                 {"PEAK ADDED TORQUE","%",selected.superchargerBoostBar*superchargerTorquePerBar*100.f,
-                  installed.superchargerBoostBar*superchargerTorquePerBar*100.f,0.f,38.f}}};
+                 {"PEAK ADDED TORQUE","%",increase(selected),increase(installed),0.f,38.f}}};
+    }
     case UpgradePart::Count: return {};
     }
     return {};
@@ -215,7 +222,11 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
         const auto stage=upper(upgradeTiers[unsigned(tier)]);
         const std::string status=stage+(fitted?" / FITTED":!stock?" / ELSEWHERE":owned?" / OWNED":
             level<required?" / LV "+std::to_string(required):ready?"":" / LOCKED");
-        const auto name=part==UpgradePart::Nitrous && tier==UpgradeTier::Factory?"No bottle fitted":kitLabel(menu.model,part,tier).name;
+        std::string name(part==UpgradePart::Nitrous && tier==UpgradeTier::Factory?"No bottle fitted":kitLabel(menu.model,part,tier).name);
+        if (part==UpgradePart::Suspension && spec.stats && tier!=UpgradeTier::Factory) {
+            const float mm=spec.stats->loweringMm[unsigned(tier)];
+            name+=units::imperial(units_)?"  /  "+decimal(mm/25.4f,2)+" IN":"  /  "+decimal(mm,1)+" MM";
+        }
         partCard({cardX(unsigned(i)),cardY(unsigned(i)),kitWidth,kitHeight},name,status,
             owned?"":dollars(workshopPrice(menu.model,part,tier)),lime,selected,fitted,ready);
 
@@ -249,6 +260,7 @@ void Interface::tuning(const MenuState& menu,const WorkshopProgress& progress,co
             if (m.unit==" KN") { factor=1000.f*units::poundsPerNewton; m.unit=" LBF"; m.decimals=0; }
             if (m.unit==" KN/M") { factor=25.4f*units::poundsPerNewton; m.unit=" LBF/IN"; }
             if (m.unit==" MM") { factor=1.f/25.4f; m.unit=" IN"; m.decimals=2; }
+            if (m.unit==" BAR") { factor=14.503774f; m.unit=" PSI"; m.decimals=1; }
             if (m.label=="DOWNFORCE AT 200 KM/H") m.label="DOWNFORCE AT 124 MPH";
             if (m.label=="DRAG AT 200 KM/H") m.label="DRAG AT 124 MPH";
             m.candidate*=factor;

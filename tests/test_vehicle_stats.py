@@ -1,0 +1,160 @@
+"""Regression tests for the player stats -> importer -> compiled calibration path."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from test_glb_prebuild import fixture
+import prebuild_cars as cars
+import vehicle_stats as stats
+import zip_vehicles as pack
+from vehicle_extract import clean_extracted
+
+PLAYER = Path(__file__).resolve().parents[1]/'car-assets/assets/vehicles/player'
+
+
+class CarStats(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.src = self.root/'car-assets/assets/vehicles'
+        self.out = self.root/'glb-cars'
+        self.ids = self.root/'ids.json'
+        self.header = self.out/'include/apex_glb_catalog.hpp'
+        self.glb = self.src/'player/Road.glb'
+        self.glb.parent.mkdir(parents=True)
+        self.side = self.glb.with_suffix('.stats.json')
+        self.pico = json.loads((PLAYER/'11-Pico.stats.json').read_text())
+        fixture(self.glb, 'road')
+
+    def build(self):
+        return cars.build(self.src, self.out, self.ids)
+
+    def test_calibrations(self):
+        supplied = sorted(PLAYER.glob('*.stats.json'))
+        self.assertTrue(supplied)
+        for doc in supplied:
+            with self.subTest(model=doc.stem):
+                s = stats.parse(doc.read_bytes(), doc.name)
+                e = s['engine']
+                self.assertAlmostEqual(e['powerPs']*stats.KW_PER_PS, e['powerKw'], delta=.01)
+                fixture(self.glb.with_name(doc.name.removesuffix('.stats.json')+'.glb'), doc.name[:-11])
+                self.glb.with_name(doc.name).write_bytes(doc.read_bytes())
+        self.glb.unlink()
+        fleet = self.build()
+        self.assertEqual(len(fleet), len(supplied))
+        for row in fleet.values():
+            self.assertEqual(row['ratings'], [row['stats']['massKg'],row['stats']['engine']['powerKw'],
+                                               row['stats']['engine']['torqueNm']])
+
+    def test_edited_stats_only_and_rollback(self):
+        self.glb.with_suffix('.json').write_text('{"massKg":1300,"name":"Custom"}')
+        self.ids.write_text('["glb-retired","glb-road"]')
+        self.side.write_text(json.dumps(self.pico))
+        before = self.build()['glb-road']
+        self.assertEqual(before['name'], 'Custom')
+        self.assertEqual(before['ratings'][0], self.pico['massKg'])
+        self.assertIn('{57u, {', self.header.read_text())
+        h = self.header.read_bytes()
+        new = self.pico['engine']
+        new.pop('powerPs', None)
+        new['powerKw'] *= .98
+        with patch.object(cars, 'convert', side_effect=AssertionError('unexpected geometry cook')):
+            self.side.write_text(json.dumps(self.pico))
+            after = self.build()['glb-road']
+            self.assertEqual(after['sha256'], before['sha256'])
+            self.assertNotEqual(h, self.header.read_bytes())
+            self.assertAlmostEqual(after['stats']['engine']['powerPs'], new['powerKw']/stats.KW_PER_PS, delta=.01)
+            outputs = [self.header, self.ids, self.out/'manifest.json', self.out/'vehicles/glb-road.glb']
+            good = [f.read_bytes() for f in outputs]
+            self.pico['drivetrain']['gears'] = [1,2]
+            self.side.write_text(json.dumps(self.pico))
+            with self.assertRaisesRegex(ValueError, 'Road.stats.json'):
+                self.build()
+            self.assertEqual(good, [f.read_bytes() for f in outputs])
+            self.side.unlink()
+            restored = self.build()['glb-road']
+            self.assertNotIn('stats', restored)
+            self.assertEqual(restored['ratings'], [1300,0,0])
+
+    def test_same_name_in_traffic_never_inherits_player_stats(self):
+        (self.src/'NPC').mkdir()
+        fixture(self.src/'NPC/Road.glb', 'road')
+        self.side.write_text(json.dumps(self.pico))
+        rows = self.build()
+        self.assertNotIn('stats', rows['npc-glb-road'])
+        self.assertIn('stats', rows['glb-road'])
+
+    def test_tracked_json_for_in_tree_split_archive(self):
+        archives = self.src/'vehicle-zips/player'
+        archives.mkdir(parents=True)
+        with zipfile.ZipFile(archives/'Road.zip','w') as archive:
+            archive.write(self.glb, 'player/Road.glb')
+        pack.split(archives/'Road.zip', 500)
+        self.glb.unlink()
+        self.side.write_text(json.dumps(self.pico))
+        row = self.build()['glb-road']
+        self.assertEqual(row['stats']['engine'], self.pico['engine'])
+        self.assertIn('.zip.001!/', row['source'])
+        self.assertFalse(self.glb.exists())
+
+    def test_archive_round_trip_and_local_override(self):
+        self.side.write_text(json.dumps(self.pico))
+        pack.make_zips(self.src.parents[1])
+        self.side.unlink()
+        self.glb.unlink()
+        self.assertEqual(self.build()['glb-road']['stats'], self.pico)
+        self.assertEqual(json.loads(self.side.read_bytes()), self.pico)
+        clean_extracted(self.root)
+        self.assertFalse(self.side.exists())
+        self.side.parent.mkdir(exist_ok=True, parents=True)
+        self.pico['suspension']['loweringMm'] = [0,5,10,15]
+        self.side.write_text(json.dumps(self.pico))
+        self.assertEqual(self.build()['glb-road']['stats'], self.pico)
+        clean_extracted(self.root)
+        self.assertTrue(self.side.is_file())
+
+    def test_invalid_fields(self):
+        for key, bad in [('engine.displacementCc', True), ('engine.cylinders', 2.5),
+                         ('engine.valves', 5), ('engine.layout','"\\'), ('engine.torqueNm', 1),
+                         ('engine.redlineRpm', 500), ('engine.supercharger.level',3),
+                         ('engine.turboBoostBar',.9), ('engine.powerPs', 900), ('massKg', float('nan')),
+                         ('drivetrain.frontTorqueFraction',.6), ('drivetrain.gears',[1]*10),
+                         ('suspension.loweringMm',[1,2,3,4]), ('suspension.loweringMm',[0,33,12,80])]:
+            with self.subTest(key=key):
+                s = copy.deepcopy(self.pico)
+                obj = s
+                for part in key.split('.')[:-1]:
+                    obj = obj[part]
+                obj[key.split('.')[-1]]=bad
+                with self.assertRaises(ValueError):
+                    stats.validate(s)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            stats.parse(b'{"engine": {}, "engine": {}}', 'test')
+        with self.assertRaisesRegex(ValueError, '64 KiB'):
+            stats.parse(b' '*65537, 'test')
+
+    def test_native_slot_and_electric(self):
+        s = self.pico
+        s['batteryKwh'] = s.pop('fuelTankLitres')
+        s['engine'].update(layout='electric', position='dual', cylinders=0, valves=0, displacementCc=0,
+                           induction='electric', idleRpm=0, torqueRpm=0)
+        s['drivetrain'].update(drive='AWD', frontTorqueFraction=.45, transmission='EV', gears=[1.0])
+        self.side.write_text(json.dumps(s))
+        with patch.object(cars, 'CALIBRATION', {'gritline-16':9}), patch.object(
+                cars, 'convert', side_effect=self.native):
+            row=self.build()['gritline-16']
+        self.assertIn('{9u, {"electric"', self.header.read_text())
+        self.assertEqual(row['stats']['batteryKwh'], s['batteryKwh'])
+
+    def native(self, path, tmp, relative, role):
+        tmp.write_bytes(path.read_bytes())
+        return 'gritline-16', dict(name='Native'), True
+
+
+if __name__ == '__main__':
+    unittest.main()

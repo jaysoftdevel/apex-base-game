@@ -346,11 +346,6 @@ def check_engine_bank(directory):
 def check_vehicles(assets, *, runtime=False, defer_models=False):
     if runtime or not defer_models:
         check_vehicle_fleet(assets / "vehicles", runtime=runtime)
-    # Audio profiles can be shared. Validate the installed banks without requiring
-    # a bank for a deleted model. The mixer handles missing recordings.
-    for profile in (assets / "audio/engines").glob("*/profile.txt"):
-        if profile.parent.name in IMPORTED_VEHICLES:
-            check_engine_bank(profile.parent)
 
 
 def check_game(assets):

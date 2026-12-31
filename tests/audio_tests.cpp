@@ -564,6 +564,58 @@ void continuousCombustion() {
             "An active engine left an acoustic gap at idle or during a load handoff");
 }
 
+void modelEngineSynthesis() {
+    // All models share a mixer, so this also tests voice changes between
+    // adjacent slots that may share their geometry calibration family.
+    VehicleAudioAssets assets;
+    assets.engines.resize(carModelCount);
+    for (const auto model:playableCars) {
+        auto& profile=assets.engines[unsigned(model)];
+        profile=loadCarEngineAudioProfile({},model);
+        const auto& spec=carSpec(model);
+        require(profile.synth.active && profile.layers.empty() && profile.lift.pcm.samples.empty() &&
+            profile.neutral.pcm.samples.empty(),"A generated voice depends on an engine recording");
+        require(profile.synth.electric==spec.electric,"Motor type did not reach the mixer");
+        if (spec.stats) {
+            require(profile.synth.rotary==(spec.stats->layout=="Wankel"),"Rotary firing model mismatch");
+            require(std::abs(profile.voicing.displacementLitres*1000.f-float(spec.stats->displacementCc))<.01f,
+                "The voice uses another model's displacement");
+            require(profile.synth.turboBar==spec.stats->turboBoostBar,"Turbo pressure did not reach the mixer");
+        }
+    }
+    VehicleAudio mixer(std::move(assets),VehicleAudioMode::Preview);
+    VehicleAudioPhysics car;
+    car.engineGain=1.f;
+    VehicleAudioFrame frame{.vehicles=std::span(&car,1),.generation=1};
+    for (const auto model:playableCars) {
+        const auto& spec=carSpec(model);
+        car.profile=unsigned(model);
+        car.idleRpm=spec.idle;
+        car.electric=spec.electric;
+        car.throttle=car.load=.84f;
+        const int pulses=spec.electric?8:spec.stats && spec.stats->layout=="Wankel"?
+            2*spec.stats->rotors:spec.cylinders;
+        require(pulses>0,"An engine has no firing events or electrical orders");
+        for (auto revs:{1800.f,3000.f}) {
+            car.rpm=revs;
+            mixer.updateVehicleAudio(1.f/60.f,frame);
+            hear(mixer,rate/3u);
+            const auto steady=hear(mixer,rate/5u);
+            const float hz=revs*float(pulses)/120.f;
+            require(amplitudeAt(steady,hz)>.033 && rms(steady)>.026f,
+                "Generated engine frequency did not follow RPM and firing count");
+            require(std::ranges::all_of(steady,[](float x){ return std::isfinite(x) && std::abs(x)<=1.f; }),
+                "Generated engine output is non-finite or clipped");
+        }
+        car.throttle=car.load=0.f;
+        car.rpm=spec.idle;
+        mixer.updateVehicleAudio(1.f/60.f,frame);
+        hear(mixer,rate/3u);
+        const auto idle=hear(mixer,rate/8u);
+        require(spec.electric?rms(idle)<.001f:rms(idle)>.01f,"Wrong stationary engine behavior");
+    }
+}
+
 void virtualEngineAndRoad() {
     VehicleAudioAssets sound;
     sound.engines.resize(1);
@@ -1001,6 +1053,7 @@ int main() {
         neutralExhaustVoicing();
         singleRecordedNeutral();
         continuousCombustion();
+        modelEngineSynthesis();
         virtualEngineAndRoad();
         trafficRoadAudio();
         tiresScrapesAndHits();

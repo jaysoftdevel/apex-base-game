@@ -14,6 +14,7 @@ from zip_vehicles import vehicle_roots
 from check_assets import (vehicle_document, calibrated_vehicle, check_cooked_size, check_compiled_vehicle,
                           IMPORTED_VEHICLES, TRAFFIC_VARIANTS)
 import tempfile
+import vehicle_stats
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT/'car-assets'
@@ -105,7 +106,12 @@ def catalog(slots, cars):
         fields = [cpp(stem), cpp(row['name']), cpp(row['name'].upper()), floats, lamps, ratings,
                   str(row.get('trafficSize', 0))+'u', 'true' if row.get('publicTransport') else 'false']
         lines.append('    {'+','.join(fields)+'},')
-    return '\n'.join(lines+['}};', '}', ''])
+    records = {}
+    for stem, row in cars.items():
+        if row.get('role') == 'player' and 'stats' in row:
+            slot = CALIBRATION[stem] if row['native'] else 56 + slots.index(stem)
+            records[slot] = row['stats']
+    return '\n'.join(lines+['}};']+vehicle_stats.cpp_catalog(records)+['}', ''])
 
 
 def convert(path, tmp, relative, *, role='player'):
@@ -146,6 +152,8 @@ def fix_for(stage, message):
         return ('Repair Pillow and its JPEG and PNG codecs with the base Python using '
                 'tools/build_python.py --repair. Then rerun build.bat or ./build.sh. '
                 'No model re-export is required.')
+    if stage == 'stats':
+        return 'Correct the matching .stats.json. See VEHICLES.md for units, power conversion and allowed values.'
     if stage in ('archive', 'extract') or 'split zip' in text or 'cluster set' in text:
         if 'unsafe' in text or 'portable' in text:
             return 'Repack regular files with relative paths, no links and no encryption. Use Stored or Deflate.'
@@ -208,7 +216,7 @@ class BatchReport:
 
     def success(self, source, status, row, size):
         self.models.append(dict(source=source, status=status, name=row['name'],
-                                role=row['role'], dimensionsMetres=row.get('spec', [])[:3],
+                                role=row['role'], stats=row.get('stats'), dimensionsMetres=row.get('spec', [])[:3],
                                 cookedBytes=size, triangles=row.get('triangles'),
                                 lightSources=row.get('lights'), lampSurfaces=row.get('lampSurfaces', []),
                                 fittedWheels=row.get('fittedWheels', [])))
@@ -230,6 +238,10 @@ class BatchReport:
         for m in self.models:
             lod = ' / '.join(map(str, m['triangles'])) if m['triangles'] else 'prebuilt'
             lines.append(f"{m['status']:8}  [{m['role']}]  {m['source']}  {m['cookedBytes']/2**20:.2f} MiB  {lod}")
+            if m['stats']:
+                e, d = m['stats']['engine'], m['stats']['drivetrain']
+                lines.append(f"          {e['layout']}  {e['powerPs']:.1f} PS / {e['powerKw']} kW  "
+                             f"{e['torqueNm']} Nm  {d['drive']}  {len(d['gears'])} gears")
             if m['lightSources'] is not None:
                 surfaces = ', '.join(m['lampSurfaces']) or 'no dedicated lamp surfaces'
                 lines.append(f"          {m['lightSources']} KHR sources  |  {surfaces}")
@@ -343,6 +355,20 @@ def process_batch(source, output, registry, report):
                     row.update(role=role, npc=item.role != 'player', publicTransport=role == 'pt',
                                input=fingerprint, sha256=digest(compiled), native=native, source=relative)
                     status = 'prepared'
+                # Re-read the stats even on a geometry cache hit. Tuning an
+                # engine changes the compiled table, never the wheel/mesh job.
+                step = 'stats'
+                row = dict(row)
+                row.pop('stats', None)
+                if 'geometryRatings' in row:
+                    row['ratings'] = row.pop('geometryRatings')
+                if row['role'] == 'player':
+                    data = vehicle_stats.load(item, source, path)
+                    if data is not None:
+                        row['stats'] = data
+                        if not row['native']:
+                            row['geometryRatings'] = row['ratings']
+                            row['ratings'] = [data['massKg'], data['engine']['powerKw'], data['engine']['torqueNm']]
                 step = 'catalog'
                 if stem in cars:
                     raise ValueError(f'Duplicate vehicle ID {stem} in {cars[stem]["source"]} and {relative}.')

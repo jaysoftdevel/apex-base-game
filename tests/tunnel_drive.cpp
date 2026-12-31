@@ -4,7 +4,6 @@
 #include "road_rules.hpp"
 #include "vehicle.hpp"
 #include "vehicle_audio.hpp"
-#include <jsd/filesystem.hpp>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -32,7 +31,7 @@ void checkTrafficAudio() {
 }
 }
 
-int main(int argc,char** argv) try {
+int main() try {
     using namespace relay;
     checkTrafficAudio();
     const auto& city=cityLayout();
@@ -197,23 +196,22 @@ int main(int argc,char** argv) try {
     }
     require(timed>=36 && route.tunnelPass<route.stadiumPass && route.hourAt(route.stadiumPass)==21.f,
             "Missing tunnel sample windows or stadium flyby");
-    if (argc!=2) throw std::invalid_argument("Provide engine bank directory");
-    const auto folder=jsd::utf8_path(argv[1]);
-    for (const char* name:{"relay-i4","relay-i6","relay-v8","relay-v10"}) {
-        const auto profile=loadEngineAudioProfile(folder/name);
-        require(profile.layers.size()==8 && !profile.lift.pcm.samples.empty(),"Incomplete sample bank");
-        for (const auto& layer:profile.layers)
-            require(layer.rms>.01f && layer.rms<.50f,"Invalid engine level");
-    }
     for (unsigned i=0;i<carModelCount;++i) {
         const auto model=CarClass(i);
         if (!playableCar(model) && !installedTraffic(model)) continue;
         const auto family=engineCalibration(model);
         require(unsigned(family)<carCount && factoryCarIndex(family)<factoryCarCount,"Invalid audio profile");
         if (playableCar(model))
-            require(carSpec(family).cylinders==carSpec(model).cylinders,"Mismatched powertrain");
+            require(family==model,"A player car lost its own engine profile");
+        const auto generated=loadCarEngineAudioProfile({},model);
+        require(generated.synth.active && generated.layers.empty() && generated.neutral.pcm.samples.empty() &&
+            generated.lift.pcm.samples.empty(),"Game audio still requires engine recordings");
+        const auto& spec=carSpec(model);
+        const auto pulses=spec.stats && spec.stats->rotors?spec.stats->rotors*2:spec.cylinders;
+        require(generated.synth.electric==spec.electric &&
+            (spec.electric || generated.voicing.firingOrder==unsigned(pulses)),"Mismatched powertrain");
     }
-    std::cout<<junctions<<" yield approaches, three street tunnels, two motorway bores and four sound banks verified\n";
+    std::cout<<junctions<<" yield approaches, three street tunnels, two motorway bores and synthesized engine profiles verified\n";
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';
     return 1;

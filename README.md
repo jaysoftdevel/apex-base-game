@@ -20,6 +20,12 @@ This workspace contains Apex Relay, organized into separately versioned source c
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
+## Player car stats and engine sound in 0.2.8
+
+Each of the nine player cars has a [stats file](car-assets/assets/vehicles/player/) for its engine, transmission, drive layout, chassis and suspension upgrades. Edit the matching `.stats.json` and rebuild. The [vehicle guide](VEHICLES.md#player-car-stats) explains units, validation and how to render a five-second engine sample per car.
+
+The game synthesizes the engine and induction sound from the compiled vehicle configuration, RPM, throttle, load, boost and gear changes. The same model data drives the garage, workshop and vehicle simulation.
+
 ## Lighting performance in 0.2.7
 
 Minimal and Performance spend less time lighting the road behind distant traffic. You can still see the bulbs on distant cars, streetlights and tunnel fixtures. Their light on the pavement fades sooner, with a tighter range when frame times stay high. Player headlights retain their beam settings.
@@ -216,7 +222,7 @@ The original two-way Stadium Tunnel was replaced in 0.1.84 by the M45 Stadium Ex
 
 At junctions without active signals, side roads yield to main streets. Broad two-way collectors take precedence over local access roads even when both have a single marked lane per direction. Painted yield lines and NPC gap selection share this ranking. Roundabouts, active signals, committed turns and blocked exits retain their safety checks.
 
-The car catalog selects an engine bank by powertrain calibration. Four original AI-generated sound effect banks cover idle, five loaded speeds, two coast speeds and a lift transient. No runtime generator or network access is required. Electric vehicles retain their own audio path. Legacy profiles remain the fallback for unavailable banks.
+This release used prerecorded engine banks. Version 0.2.8 replaces them with engine synthesis.
 
 Player bodywork has a separate clearcoat response, with reduced polish on dirty or matte finishes. Playable cars have more detailed shell and tire casters. Two additional contact patches follow the player car's grounded axles. Speed blur and speed-related texture filtering fade between 12 and 40 metres of camera depth, including on the road. Optical depth of field remains a separate setting.
 

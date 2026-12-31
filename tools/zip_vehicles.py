@@ -236,7 +236,10 @@ def inspect_existing(target):
 
 
 def pack_one(folder, output, glb, sidecar, cap):
-    files = (glb, sidecar)
+    stats = glb.with_suffix('.stats.json')
+    if stats.is_symlink() or (stats.exists() and not stats.is_file()):
+        raise ValueError(f'Invalid player stats file {stats}')
+    files = (glb, sidecar, stats) if stats.is_file() else (glb, sidecar)
     # Keep a group supplied on its own in the member path. Namespace its
     # archive too for shared exports, preserving old in-place ZIP locations.
     root = folder.parent if folder_role(folder.name) else folder

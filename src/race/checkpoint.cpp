@@ -120,11 +120,23 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         const auto& spec=v.spec();
         const auto source=changedModel?(trafficModel?carSpec(CarClass(model)):checkpointVehicleSpec(CarClass(model))):spec;
         const bool legacyRival=rival && migrateFleet;
+        const bool recalibrated=migrateFleet && source.stats && !previousRoster;
+        const float maxFuel=previousRoster?150.f:recalibrated?savedTankLimit(source):source.tank;
+        const int maxGear=(previousRoster || recalibrated)?9:source.gearCount;
+        const float maxRpm=previousRoster?19500.f:recalibrated?33000.f:source.redline*2.f;
+        const float maxNitrous=previousRoster || changedModel || legacyRival?20.f:
+            (recalibrated?savedNitrousLimit(spec,v.setup.nitrousCapacity):v.setup.nitrousCapacity)+.001f;
         if (!(in>>v.fuel>>v.gear>>v.rpm>>v.steering>>v.tireHeat>>v.nitrousKg>>v.bodyDirt>>v.bodyWetness) ||
-            !within(v.fuel,0.f,(previousRoster?150.f:source.tank)) || v.gear < -1 || v.gear>(previousRoster?9:source.gearCount) ||
-            !within(v.rpm,0.f,previousRoster?19500.f:source.redline*2.f) || !within(v.steering,-2.f,2.f) || !within(v.tireHeat,0.f,5.f) ||
-            !within(v.nitrousKg,0.f,previousRoster || changedModel || legacyRival?20.f:v.setup.nitrousCapacity+.001f) || !within(v.bodyDirt,0.f,1.f) ||
+            !within(v.fuel,0.f,maxFuel) || v.gear < -1 || v.gear>maxGear ||
+            !within(v.rpm,0.f,maxRpm) || !within(v.steering,-2.f,2.f) || !within(v.tireHeat,0.f,5.f) ||
+            !within(v.nitrousKg,0.f,maxNitrous) || !within(v.bodyDirt,0.f,1.f) ||
             !within(v.bodyWetness,0.f,1.f)) invalid();
+        if (recalibrated) {
+            v.fuel=std::min(v.fuel,source.tank);
+            v.gear=std::min(v.gear,source.gearCount);
+            v.rpm=rf::clamp(v.rpm,source.idle,source.redline*1.10f);
+            v.nitrousKg=std::min(v.nitrousKg,v.setup.nitrousCapacity);
+        }
         for (auto& option:v.bodyStyle.options) {
             unsigned index{};
             if (!(in>>index) || index>=bodyOptionCount) invalid();

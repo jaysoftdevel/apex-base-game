@@ -65,7 +65,13 @@ def restore(folder, archives, items, report):
                 seen.add(key)
                 with item.stage(staging) as src:
                     group = {}
-                    for path in ([src, src.with_suffix('.json')] if item.sidecar else [src]):
+                    sources = [src]
+                    if item.sidecar:
+                        sources.append(src.with_suffix('.json'))
+                    # Tracked player stats always supersede a copy in an export.
+                    if item.stats_member and not checked_path(folder, rel.with_suffix('.stats.json').as_posix()).exists():
+                        sources.append(src.with_suffix('.stats.json'))
+                    for path in sources:
                         name = rel.with_name(path.name).as_posix()
                         dst = checked_path(folder, name)
                         if dst.exists():
@@ -115,7 +121,8 @@ def clean_extracted(root):
         glb = checked_path(folder, model)
         side = glb.with_suffix('.json')
         if (glb.suffix.lower() != '.glb' or not isinstance(group, dict)
-                or model not in group or set(group) - {model, side.relative_to(folder).as_posix()}
+                or model not in group or set(group) - {
+                    model, side.relative_to(folder).as_posix(), glb.with_suffix('.stats.json').relative_to(folder).as_posix()}
                 or not all(isinstance(s, str) and re.fullmatch('[a-f0-9]{64}', s) for s in group.values())):
             raise ValueError(f'Invalid extracted vehicle record for {model}')
         files = {checked_path(folder, name): value for name, value in group.items()}

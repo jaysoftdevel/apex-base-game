@@ -38,6 +38,7 @@ class VehicleInput:
     member: str = ''
     sidecar: str = ''
     role: str = 'player'
+    stats_member: str = ''
 
     def label(self, folder):
         name = source_name(self.path, folder)
@@ -70,7 +71,8 @@ class VehicleInput:
                 return
             model = Path(tmp) / PurePosixPath(self.member).name
             with archive(self.path) as z:
-                for key, dst in ((self.member, model), (self.sidecar, model.with_suffix('.json'))):
+                for key, dst in ((self.member, model), (self.sidecar, model.with_suffix('.json')),
+                                 (self.stats_member, model.with_suffix('.stats.json'))):
                     if not key:
                         continue
                     with z.open(key) as src, dst.open('xb') as out:
@@ -124,7 +126,8 @@ def archived_models(path, folders=()):
             member = PurePosixPath(name)
             groups = folders if use_outer_role else (*folders, *member.parts[:-1])
             role = vehicle_role(groups, member.name, bundle)
-            models.append(VehicleInput(path, name, members.get(key[:-4]+'.json', ''), role))
+            models.append(VehicleInput(path, name, members.get(key[:-4]+'.json', ''), role,
+                                       members.get(key[:-4]+'.stats.json', '') if role == 'player' else ''))
     if not models:
         raise ValueError(f'No GLB models in vehicle ZIP {path}')
     return models

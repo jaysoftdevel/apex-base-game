@@ -59,11 +59,23 @@ inline CarSpec checkpointVehicleSpec(CarClass model) {
     if (!retiredConcept(index)) return carSpec(model);
     const auto removed=retiredVehicle(index);
     auto spec=carSpec(productionCar);
+    spec.stats=nullptr;
     spec.ride=removed.ride;
     spec.tank=removed.tank;
     spec.idle=removed.idle;
     spec.redline=removed.redline;
     spec.gearCount=removed.gears;
     return spec;
+}
+
+// Saves record the model slot and remaining supplies, but no calibration
+// revision. Validate a reconfigured player's old values against the supported
+// ranges first. Each reader then clamps them to the currently fitted hardware.
+inline constexpr float savedTankLimit(const CarSpec& spec) {
+    return spec.stats?500.f:spec.tank;
+}
+inline constexpr float savedNitrousLimit(const CarSpec& spec,float capacity) {
+    // The same slot may previously have used a combustion engine.
+    return spec.stats && spec.electric?3.8f:capacity;
 }
 }

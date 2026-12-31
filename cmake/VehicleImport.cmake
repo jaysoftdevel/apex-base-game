@@ -41,6 +41,7 @@ file(GLOB_RECURSE glb_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/tools/vehicle_extract.py" "${CMAKE_SOURCE_DIR}/tools/vehicle_pillow.py"
     "${CMAKE_SOURCE_DIR}/tools/spar_body.py" "${CMAKE_SOURCE_DIR}/tools/registration_plate.py"
+    "${CMAKE_SOURCE_DIR}/tools/vehicle_stats.py"
     "${glb_driver}" "${glb_converter}" "${glb_checklist}" "${CMAKE_SOURCE_DIR}/tools/check_assets.py"
     "${CMAKE_SOURCE_DIR}/tools/vehicle_inputs.py" "${CMAKE_SOURCE_DIR}/tools/zip_vehicles.py" ${glb_sources})
 if(EXISTS "${glb_registry}")

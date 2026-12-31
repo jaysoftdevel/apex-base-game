@@ -262,9 +262,46 @@ When body paint shares a texture with other parts, specify a representative sRGB
 
 The sample enables color matching on the listed materials. It can also be supplied alone for automatically selected panels. Merge the keys with any existing vehicle settings and rebuild. The import report lists invalid overrides. A decal, window or trim piece that shares exactly the same baked pigment as the body may need its own material for precise separation.
 
+## Player car stats
+
+Place `Name.stats.json` beside `Name.glb`. For example, [11-Pico.stats.json](car-assets/assets/vehicles/player/11-Pico.stats.json) goes in `car-assets/assets/vehicles/player/`. Keep its name when the GLB is stored in `vehicle-zips/player/11-Pico.zip` or split ZIP parts. This lets you edit the car without repacking the archive. One loose stats file overrides a copy inside a ZIP. Remove duplicate loose copies before building.
+
+These are fictional starting values for game balance. A visual mesh alone cannot reveal an engine's output.
+
+| Model | Engine | cm³ | kW / PS | Nm | Drive | Lowering in mm |
+|---|---|---:|---:|---:|---|---|
+| 07-Silt | V8, supercharged | 4999 | 432 / 587 | 720 | RWD 8AT | 0 / 9 / 17 / 26 |
+| 08-Quarry | V10, natural | 5204 | 449 / 610 | 565 | AWD 7DCT | 0 / 7 / 14 / 20 |
+| 11-Pico | I3, natural | 998 | 52 / 71 | 93 | FWD 5MT | 0 / 14 / 28 / 40 |
+| 13-Mica | I4, turbo | 1598 | 151 / 205 | 275 | FWD 6MT | 0 / 12 / 24 / 34 |
+| 14-Fallow | I4, natural | 1834 | 103 / 140 | 162 | FWD 5MT | 0 / 12 / 23 / 36 |
+| 17-Spar | Wankel 2 rotors, turbo | 1308 | 227 / 309 | 315 | RWD 6MT | 0 / 10 / 18 / 29 |
+| 21-Kestrel | I6, turbo | 2998 | 322 / 438 | 546 | RWD 6MT | 0 / 10 / 21 / 30 |
+| 23-Flare | Boxer 6, twin-turbo | 3745 | 456 / 620 | 735 | RWD 7MT | 0 / 6 / 13 / 19 |
+| 29-Ionwake | V12, twin-turbo | 5980 | 674 / 916 | 965 | AWD 8DCT | 0 / 5 / 10 / 16 |
+
+### Authoring a car
+
+Copy the nearest example, rename it to match the model and keep `schemaVersion` at 1. The build rejects unknown keys, duplicate keys, inconsistent units and unsupported combinations. Use a separate `Name.json` for geometry, axes and paint. The stats file supplies the final mass, power and torque. A custom GLB without stats keeps its existing fallback calibration and still uses synthesized audio.
+
+- **Engine** — Choose `inline`, `V`, `W`, `boxer`, `Wankel` or `electric`. Set `position` to `front`, `mid` or `rear`. Electric drive also permits `dual`. Use total displacement in cm³ for `displacementCc` and total valve count for `valves`. Wankel engines use `rotors` with zero cylinders and valves.
+- **Output** — Enter `powerKw`, `powerRpm`, `torqueNm`, `torqueRpm`, `idleRpm` and `redlineRpm`. Power and torque include factory boost. Omit `powerPs` for automatic conversion, or keep it within 0.55 PS of kW divided by 0.73549875. Imperial display uses mechanical horsepower.
+- **Induction** — Use `natural`, `turbo`, `twin-turbo`, `supercharged` or `electric`. Turbo engines require `turboBoostBar`. A belt-driven supercharger requires a level from 1 through 3, swept volume per revolution in `sizeCcPerRev` and pressure in `boostBar`. Set unused boost and compressor values to zero. See [07-Silt](car-assets/assets/vehicles/player/07-Silt.stats.json).
+- **Drivetrain** — FWD and RWD are two-wheel drive with front torque fractions of 1 and 0 respectively. AWD and 4WD distribute torque to both axles. List two to nine descending forward ratios for MT, AT or DCT. Set reverse ratio, final drive and shift duration in seconds.
+- **Mass and energy** — Set total `massKg`, front axle load fraction and `fuelTankLitres`. Electric models use `batteryKwh`, one EV gear, zero idle RPM, zero displacement and zero cylinders, rotors and valves.
+- **Suspension** — Set `springRateNPerM` and four nondecreasing `loweringMm` values between 0 and 50 for Factory, Street, Performance and Racing. Factory is always 0. The game caps the drop to preserve floor clearance and suspension travel.
+
+Run `./build.sh` or `build.bat`. The importer checks stats even for cached meshes. The build directory contains `glb-cars/manifest.json`, `glb-cars/vehicle-report.txt` and the generated `glb-cars/include/apex_glb_catalog.hpp`. The game reads the compiled values. Changes take effect after rebuilding and restarting. In the garage, check the selected car’s powertrain and try each lowering stage in the workshop.
+
+### Listen to the engine
+
+The mixer follows the firing pulses, resonance, intake, boost and shift transients of each model. Traffic and rivals also run through the synthesizer. A separate electric path follows motor speed. Engine loop WAVs are no longer required.
+
+For a repeatable comparison, build the optional `relay-engine-preview` target with `cmake --build <build-directory> --config Release --target relay-engine-preview`. Run the resulting program in a writable folder. It writes or replaces `engine-preview.wav` there and prints each model’s start time. With no arguments it plays through the installed fleet. To render just one car, pass its compiled asset stem, for example `glb-11-pico`. Each five-second slot follows a scripted run through idle, acceleration and lift-off.
+
 ## Vehicle performance and benchmark selection
 
-Apex Relay reads optional factory ratings for new GLB imports from the vehicle node's `extras.vehicle` or the matching JSON sidecar. Sidecar fields override embedded ones. Supply numbers in kilograms, kilowatts and newton metres. For example, a sidecar can contain
+For GLBs without a stats file, Apex Relay reads optional factory ratings from the vehicle node's `extras.vehicle` or the matching JSON sidecar. Sidecar fields override embedded ones. Supply numbers in kilograms, kilowatts and newton metres. For example, a sidecar can contain
 
 ```json
 {"massKg": 1270, "powerKw": 193.5, "torqueNm": 321}

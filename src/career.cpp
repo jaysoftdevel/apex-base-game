@@ -413,8 +413,9 @@ Career Career::read(std::istream& in) {
         OwnedCar car;
         const auto model=format>=5?CarClass(id):CarClass::Boss302;
         const bool removed=retiredConcept(unsigned(model));
-        const float capacity=checkpointVehicleSpec(model).tank;
-        const float priorCapacity=format<4?150.f:capacity;
+        const auto source=checkpointVehicleSpec(model);
+        const float capacity=source.tank;
+        const float priorCapacity=format<4?150.f:savedTankLimit(source);
         if (!(in>>car.kilometres>>car.fuel>>car.nitrous) || !checkRange(car.fuel,0.f,std::max(capacity,priorCapacity)) ||
             !checkRange(car.nitrous,0.f,20.f) || car.kilometres>9999999u)
             throw std::runtime_error("Invalid saved vehicle mileage or fuel");
@@ -422,6 +423,7 @@ Career Career::read(std::istream& in) {
         readWear(in,car.wear,format);
         const auto tuneFormat=format>=6?TuneFormat::Supercharger:TuneFormat::Nitrous;
         if (!readTune(in,car.tune,tuneFormat)) throw std::runtime_error("Invalid saved vehicle tune");
+        if (source.stats) car.nitrous=std::min(car.nitrous,setupFor(source,car.tune).nitrousCapacity);
         for (auto& levels:std::span(car.workshop.owned).first(tunePartCount(tuneFormat)))
             if (!(in>>levels) || levels>15u || !(levels&1u)) throw std::runtime_error("Invalid saved performance parts");
         if (!removed && playableCar(model)) car.workshop.includeInstalled(model,car.tune);
