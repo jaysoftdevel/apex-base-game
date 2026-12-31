@@ -1337,7 +1337,7 @@ void AmbientTraffic::apply(jsd::PhysicsWorld& world,const TerrainSurface& terrai
         }
         const float yawDamping=(turning?.40f:1.f)*rf::mix(.13f,.052f,rf::clamp(speed/17.f))*
             (vehicle.state.angularVelocity.y-targetYaw);
-        const float steer=rf::clamp((turn+correction-yawDamping-vehicle.damage.alignment*.064f)/vehicle.steerRange(),-1.f,1.f);
+        const float steer=rf::clamp((turn+correction-yawDamping-vehicle.steeringBias())/vehicle.steerRange(),-1.f,1.f);
         const bool obstructed=vehicle.disabled() || upVector.y<.56f || alignment<-.26f ||
             car.laneError>(car.recovering>0.f?8.f:10.f);
         float desired=car.targetSpeed;

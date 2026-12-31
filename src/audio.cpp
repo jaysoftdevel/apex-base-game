@@ -84,7 +84,7 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
     target.throttle=car.throttle;
     target.load=car.engineLoad();
     target.shift=rf::clamp(car.shiftTimer/std::max(.05f,car.setup.shiftSeconds));
-    target.engineGain=car.disabled()?0.f:(1.f-.48f*car.damage.engine)*(identity?.80f:1.f);
+    target.engineGain=car.disabled()?0.f:(identity?.80f:1.f);
     target.profile=unsigned(car.model);
     target.gear=car.gear;
     const float spool=rf::clamp((car.rpm-spec.idle)/std::max(350.f,spec.torqueRpm-spec.idle));
@@ -95,7 +95,7 @@ VehicleAudioPhysics vehicleSource(const Vehicle& car,V3 listener,bool player,std
         target.injection=rf::clamp(car.nitrousFlow);
         target.boost=std::max(target.boost,.51f*target.injection);
     }
-    target.damage=car.damage.engine;
+    target.damage=car.engineDistress();
     target.superchargerPressureBar=car.superchargerPressureBar;
     target.superchargerCapacityBar=car.setup.superchargerBoostBar;
     target.identity=identity;

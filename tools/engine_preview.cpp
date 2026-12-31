@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -21,7 +22,7 @@ float ease(float x) {
     return x*x*(3.f-2.f*x);
 }
 
-void render(VehicleAudio& mixer,CarClass model,unsigned id,std::vector<float>& audio) {
+void render(VehicleAudio& mixer,CarClass model,unsigned id,float damage,std::vector<float>& audio) {
     const auto& spec=carSpec(model);
     VehicleAudioPhysics car;
     car.profile=unsigned(model);
@@ -29,6 +30,7 @@ void render(VehicleAudio& mixer,CarClass model,unsigned id,std::vector<float>& a
     car.idleRpm=spec.idle;
     car.electric=spec.electric;
     car.engineGain=1.f;
+    car.damage=damage;
     car.inductionOffset={.25f,0.f,2.4f};
     car.position={-.11f,0.f,1.3f};
     car.superchargerCapacityBar=spec.upgrades.superchargerBoostBar;
@@ -76,8 +78,8 @@ void render(VehicleAudio& mixer,CarClass model,unsigned id,std::vector<float>& a
     }
 }
 
-void writeWav(const std::vector<float>& audio) {
-    std::ofstream out("engine-preview.wav",std::ios::binary);
+void writeWav(const std::vector<float>& audio,const char* path) {
+    std::ofstream out(path,std::ios::binary);
     out.exceptions(std::ios::failbit|std::ios::badbit);
     const auto little=[&](std::uint32_t x,unsigned bytes=4) {
         for (unsigned i=0;i<bytes;++i) out.put(char((x>>(8*i))&255u));
@@ -96,7 +98,8 @@ void writeWav(const std::vector<float>& audio) {
 int main(int argc,char** argv) try {
     using namespace relay;
     std::vector<CarClass> order;
-    for (int i=1;i<argc;++i) {
+    const bool compare=argc>1 && std::string_view(argv[1])=="--damage-comparison";
+    for (int i=compare?2:1;i<argc;++i) {
         const auto it=std::ranges::find_if(playableCars,[&](CarClass model) {
             return vehicleAssetStem(model)==argv[i];
         });
@@ -111,11 +114,18 @@ int main(int argc,char** argv) try {
     mixer.setSampleRate(rate);
     std::vector<float> audio;
     unsigned id=0;
+    // Identical scripted RPM and throttle make only the mixer changes audible.
+    constexpr std::array levels{0,45,85};
     for (auto model:order) {
-        std::cout<<id*seconds<<"s  "<<vehicleAssetStem(model)<<"  "<<carSpec(model).drivetrain<<'\n';
-        render(mixer,model,++id,audio);
+        for (const int percent:levels) {
+            std::cout<<id*seconds<<"s  "<<vehicleAssetStem(model)<<"  "<<carSpec(model).drivetrain;
+            if (compare) std::cout<<"  engine distress "<<percent<<"%";
+            std::cout<<'\n';
+            render(mixer,model,++id,float(percent)*.01f,audio);
+            if (!compare) break;
+        }
     }
-    writeWav(audio);
+    writeWav(audio,compare?"damage-preview.wav":"engine-preview.wav");
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';
     return 1;

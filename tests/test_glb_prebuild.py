@@ -16,6 +16,11 @@ import vehicle_pillow as vp
 import package_runtime as packages
 
 
+def with_stats(glb):
+    stats = Path(__file__).resolve().parents[1]/'car-assets/assets/vehicles/player/11-Pico.stats.json'
+    glb.with_suffix('.stats.json').write_bytes(stats.read_bytes())
+
+
 def fixture(path, vehicle_id, tyre_height=.66, body_length=4.6):
     parts = [(0, .86, 0, 1.8, 1.18, body_length)] + [
         (x, tyre_height/2, z, .21, tyre_height, .66)
@@ -696,6 +701,7 @@ class Cars(unittest.TestCase):
             (self.src/role/'Class A').mkdir(parents=True)
             fixture(self.src/role/'Class A/City.glb', 'city')
         (self.src/'NPC/Class A/City.json').write_text('{"name":"NPC"}')
+        with_stats(self.src/'player/Class A/City.glb')
         pack.make_zips(assets)
         clean_extracted(self.root)
         self.assertEqual(len(list(self.src.rglob('*.glb'))), 3)
@@ -761,6 +767,8 @@ class Cars(unittest.TestCase):
         fixture(self.a, 'city')
         with zipfile.ZipFile(archives/'City.zip', 'w') as z:
             z.write(self.a, 'assets/vehicles/player/City.glb')
+            with_stats(self.a)
+            z.write(self.a.with_suffix('.stats.json'), 'assets/vehicles/player/City.stats.json')
         for option in ([], [], [str(archives.parent)]):
             args = ['zip_vehicles.py', *option, '--cook', str(self.out)]
             with patch.object(pack, 'DEFAULT_FOLDER', self.src), patch.object(sys, 'argv', args):
@@ -859,6 +867,8 @@ class Cars(unittest.TestCase):
         other = self.src/'Class B'/'original.GLB'
         other.parent.mkdir()
         fixture(other, 'Second')
+        with_stats(self.a)
+        with_stats(other)
         other.with_suffix('.json').write_text('{"name":"Street trim"}')
         raw = {p:p.read_bytes() for p in self.src.rglob('*') if p.is_file()}
         pack.make_zips(self.src)
@@ -866,7 +876,7 @@ class Cars(unittest.TestCase):
         a, b = base/'original.zip', base/'Class B/original.zip'
         self.assertEqual(len(list(base.rglob('*.zip'))), 2)
         with zipfile.ZipFile(b) as z:
-            self.assertEqual(z.namelist(), ['Class B/original.GLB','Class B/original.json'])
+            self.assertEqual(z.namelist(), ['Class B/original.GLB','Class B/original.json','Class B/original.stats.json'])
         for p, contents in raw.items():
             self.assertEqual(p.read_bytes(), contents)
         self.assertEqual(len(self.build()), 2)  # originals and archives coexist
@@ -890,6 +900,7 @@ class Cars(unittest.TestCase):
         import zip_vehicles as pack
         fixture(self.a, 'Model')
         dest = self.root/'archives'
+        with_stats(self.a)
         pack.make_zips(self.src, dest)
         archive = dest/'original.zip'
         complete = archive.read_bytes()

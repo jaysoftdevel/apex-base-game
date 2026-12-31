@@ -616,6 +616,62 @@ void modelEngineSynthesis() {
     }
 }
 
+void engineDamage() {
+    // Use fixed profiles so that replacing the playable fleet cannot remove
+    // EV, rotary or combustion coverage from this regression check.
+    for (unsigned kind=0;kind<3;++kind) {
+        const bool electric=kind==2;
+        VehicleAudioAssets assets;
+        auto& engine=assets.engines.emplace_back();
+        engine.synth.active=true;
+        engine.synth.electric=electric;
+        engine.synth.rotary=kind==1;
+        engine.synth.redline=7500.f;
+        engine.synth.idle=electric?0.f:800.f;
+        engine.voicing.firingOrder=electric?0u:kind?4u:8u;
+        engine.voicing.displacementLitres=electric?0.f:kind?1.3f:5.f;
+        engine.voicing.layout=kind?ExhaustLayout::Inline:ExhaustLayout::CrossPlane;
+        VehicleAudio reference(assets,VehicleAudioMode::Preview);
+        VehicleAudio affected(std::move(assets),VehicleAudioMode::Preview);
+        VehicleAudioPhysics car;
+        car.electric=electric;
+        car.rpm=3000.f;
+        car.idleRpm=electric?0.f:800.f;
+        car.throttle=car.load=.85f;
+        car.engineGain=1.f;
+        VehicleAudioFrame frame{.vehicles=std::span(&car,1),.generation=1};
+        reference.updateVehicleAudio(1.f/60.f,frame);
+        float prior=1.f;
+        for (const float damage:{0.f,.45f,.85f,0.f}) {
+            car.damage=damage;
+            affected.updateVehicleAudio(1.f/60.f,frame);
+            hear(reference,rate/2);
+            hear(affected,rate/2);
+            const auto normal=hear(reference,rate/3);
+            auto actual=hear(affected,rate/3);
+            require(std::ranges::all_of(actual,[](float x) {
+                return std::isfinite(x) && std::abs(x)<.9551f;
+            }),"Engine damage exceeded output headroom");
+            const float ratio=rms(actual)/rms(normal);
+            // Remove the loudness difference to test the change in timbre.
+            for (std::size_t i=0;i<actual.size();++i) actual[i]-=normal[i]*ratio;
+            if (damage>0.f) {
+                require(ratio<prior-.04f && ratio>.12f,"Engine loss did not track damage");
+                require(rms(actual)>.003f,"Damaged engine only changed volume");
+            } else {
+                require(std::abs(1.f-ratio)<.001f && rms(actual)<.0001f,
+                    "An undamaged or repaired engine retained an audible fault");
+            }
+            prior=ratio;
+        }
+        car.damage=1.f;
+        car.engineGain=0.f;
+        affected.updateVehicleAudio(1.f/60.f,frame);
+        hear(affected,rate/2);
+        require(rms(hear(affected))<.0001f,"A disabled engine kept making mechanical noise");
+    }
+}
+
 void virtualEngineAndRoad() {
     VehicleAudioAssets sound;
     sound.engines.resize(1);
@@ -1054,6 +1110,7 @@ int main() {
         singleRecordedNeutral();
         continuousCombustion();
         modelEngineSynthesis();
+        engineDamage();
         virtualEngineAndRoad();
         trafficRoadAudio();
         tiresScrapesAndHits();

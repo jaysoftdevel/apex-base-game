@@ -127,7 +127,7 @@ def archived_models(path, folders=()):
             groups = folders if use_outer_role else (*folders, *member.parts[:-1])
             role = vehicle_role(groups, member.name, bundle)
             models.append(VehicleInput(path, name, members.get(key[:-4]+'.json', ''), role,
-                                       members.get(key[:-4]+'.stats.json', '') if role == 'player' else ''))
+                                       members.get(key[:-4]+'.stats.json', '')))
     if not models:
         raise ValueError(f'No GLB models in vehicle ZIP {path}')
     return models

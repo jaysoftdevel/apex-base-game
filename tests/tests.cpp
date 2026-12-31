@@ -3077,7 +3077,9 @@ void tuningAndImpact() {
             } else require(spec.gears[unsigned(gear-1)]==0,"unused gear slot contains a ratio");
         }
         const auto before=v.state;
-        const auto impact=v.collide(before,before.position+V3{.5f,0,spec.length*.44f},{0,0,-1},24);
+        // Strike the outer front corner on wide and narrow cars alike.
+        // A fixed 0.5 m offset misses the tyre damage zone on wide bodies.
+        const auto impact=v.collide(before,before.position+V3{spec.width*.29f,0,spec.length*.44f},{0,0,-1},24);
         const float maximumPower=.55f;
         require(impact.shedHood && v.healthPower()<maximumPower && v.damage.tires[1]>0 &&
             v.condition()<1.f-v.damage.engine*.5f,"impact damage did not reach the condition display");

@@ -273,8 +273,9 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
     if (!freeDrive_ && trackInfo(track.venue()).type==EventType::Drag) {
         const float look=std::max(10.f,speed*.62f);
         const V3 aim=track.lane(p.s+look,racer.gridLane)-v.state.position;
-        const float steer=rf::clamp(std::atan2(2.f*v.spec().wheelbase*rf::dot(aim,side),
-            std::max(10.f,rf::dot(aim,aim)))/v.steerRange()-v.state.angularVelocity.y*.10f,-1.f,1.f);
+        const float desiredAngle=std::atan2(2.f*v.spec().wheelbase*rf::dot(aim,side),
+            std::max(10.f,rf::dot(aim,aim)))-v.steeringBias();
+        const float steer=rf::clamp(desiredAngle/v.steerRange()-v.state.angularVelocity.y*.10f,-1.f,1.f);
         const float target=cooling?std::max(0.f,22.f-(p.s-track.length())*.27f):105.f;
         const float brake=rf::clamp((speed-target)/8.f);
         const float launchDelay=std::max(.039f,.44f-d.reaction*.036f);
@@ -345,7 +346,7 @@ Control Race::ai(unsigned i,float dt,bool cooling) {
     const float aimOffset=rf::clamp(racer.aiOffset-escape*.82f,-width,width);
     const V3 aim=track.lane(p.s+look,aimOffset)-v.state.position;
     const float lateral=rf::dot(aim,side);
-    const float desiredAngle=std::atan2(2.f*v.spec().wheelbase*lateral,std::max(4.f,rf::dot(aim,aim))) - v.damage.alignment*.064f;
+    const float desiredAngle=std::atan2(2.f*v.spec().wheelbase*lateral,std::max(4.f,rf::dot(aim,aim))) - v.steeringBias();
     const float yawDamping=v.state.angularVelocity.y*rf::mix(.16f,.052f,rf::clamp(speed/24.f));
     float steer=rf::clamp((desiredAngle-yawDamping)/v.steerRange(),-1.f,1.f);
     if (direction<.31f && speed<4.f)

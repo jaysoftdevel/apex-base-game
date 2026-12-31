@@ -46,7 +46,7 @@ For a flat collection use prefixes such as `NPC-van.glb` and `PT_city.glb`. Expl
 
 Keep one or more player vehicles. Only player imports use persistent garage slots. A model ID can appear once in each group. The compiler stores ordinary traffic and buses under separate `npc-glb-` and `pt-glb-` names. Existing calibrated traffic slots keep their dedicated traffic assignment. Every successful batch publishes all three groups to the same runtime manifest. The build reports each source, role, size and triangle counts under `<build>/glb-cars/vehicle-report.txt` and `vehicle-report.json`.
 
-Run `python3 -B tools/zip_vehicles.py` from the checkout root to package the editable models. An archive-only checkout is verified in place. Run the normal game build for automatic validation, conversion and installation. To run the conversion before compiling, pass `--cook build/release` on Linux or `--cook build/win` on Windows. Use the same build folder when compiling for cache reuse. A custom input folder uses a separate trial registry in that build folder. Do not mix trial and production build folders.
+Run `python3 -B tools/zip_vehicles.py` from the checkout root to package the editable models. With just the ZIPs and loose JSON files, the packer can refresh the embedded metadata in place. Run the normal game build for automatic validation, conversion and installation. To run the conversion before compiling, pass `--cook build/release` on Linux or `--cook build/win` on Windows. Use the same build folder when compiling for cache reuse. A custom input folder uses a separate trial registry in that build folder. Do not mix trial and production build folders.
 
 ### Buses
 
@@ -66,8 +66,9 @@ python3 -B tools/zip_vehicles.py car-assets/assets/vehicles
 
 On Windows use `py -3 tools\zip_vehicles.py car-assets\assets\vehicles`. Packing loose files uses only the Python standard library. Archive verification and conversion use the other game tools. The normal game build still requires its usual dependencies.
 
-- The script scans subdirectories for loose GLBs and writes individual ZIPs under `vehicle-zips/` in the input directory. It preserves relative folders and includes the matching JSON sidecar if present. It leaves the original files untouched.
-- Each GLB is independent. A fingerprint in that model's ZIP comment covers its path, GLB and sidecar. Unchanged archives within the selected limit keep their existing files when the part size matches. Rerun the packer with the original GLBs and the same output directory to replace oversized ZIPs from older releases. A ZIP-only checkout stays read-only. There is no shared fleet archive or shared index.
+- For every player model, the packer validates `Name.stats.json` before publishing any car. A player ZIP contains `Name.glb`, `Name.stats.json` and, when present, the separate `Name.json` for geometry or paint. NPC and public transport assets may omit stats. Any supplied stats must validate.
+- The script scans subdirectories and keeps the original files. New ZIPs go under `vehicle-zips/` with relative folders preserved. A fingerprint covers the paths and contents of the model and both JSON files. For an existing generated ZIP or split ZIP, you can edit the matching loose stats by itself. Rerun the packer to copy your changes into the archive. Other cars stay untouched.
+- Loose files take precedence over their archived counterparts. Keep each edited file in a single location. A ZIP-only checkout also works with just embedded metadata. A missing or malformed player stats file stops packing. If an archive was created by hand, use `--output` with a separate empty directory to export updated per-car ZIPs while keeping the original archive intact.
 - Each output file is at most 50,000,000 bytes. The cap applies after compression, including ZIP headers. A ZIP at the limit remains one file. Only an oversized model is split into sequential byte ranges such as `Urban.zip.001`, `Urban.zip.002`. Keep the parts together. A single part cannot be opened independently.
 - If a car grows or shrinks, its previous generated ZIP or parts are replaced only after verification. The tool refuses to overwrite a manually created ZIP. Removing or renaming an original does not automatically delete a previously exported car. Remove its old ZIP or all its old volumes when retiring it.
 - Use `--max-mb 40` for a smaller cap, or `--output PATH` for a different output directory. For an external source folder, an example is `python3 tools/zip_vehicles.py /data/my-cars --output car-assets/assets/vehicles/vehicle-zips`.
@@ -264,7 +265,7 @@ The sample enables color matching on the listed materials. It can also be suppli
 
 ## Player car stats
 
-Place `Name.stats.json` beside `Name.glb`. For example, [11-Pico.stats.json](car-assets/assets/vehicles/player/11-Pico.stats.json) goes in `car-assets/assets/vehicles/player/`. Keep its name when the GLB is stored in `vehicle-zips/player/11-Pico.zip` or split ZIP parts. This lets you edit the car without repacking the archive. One loose stats file overrides a copy inside a ZIP. Remove duplicate loose copies before building.
+Place `Name.stats.json` beside `Name.glb`. For example, [11-Pico.stats.json](car-assets/assets/vehicles/player/11-Pico.stats.json) goes in `car-assets/assets/vehicles/player/`. Keep its name when the GLB is stored in `vehicle-zips/player/11-Pico.zip` or split ZIP parts. Rebuild after tuning for local play. Rerun the packer before sharing the ZIP. One loose stats file overrides a copy inside a ZIP. Remove duplicate loose copies before building.
 
 These are fictional starting values for game balance. A visual mesh alone cannot reveal an engine's output.
 
@@ -282,7 +283,7 @@ These are fictional starting values for game balance. A visual mesh alone cannot
 
 ### Authoring a car
 
-Copy the nearest example, rename it to match the model and keep `schemaVersion` at 1. The build rejects unknown keys, duplicate keys, inconsistent units and unsupported combinations. Use a separate `Name.json` for geometry, axes and paint. The stats file supplies the final mass, power and torque. A custom GLB without stats keeps its existing fallback calibration and still uses synthesized audio.
+Copy the nearest example, rename it to match the model and keep `schemaVersion` at 1. The build rejects unknown keys, duplicate keys, inconsistent units and unsupported combinations. Use a separate `Name.json` for geometry, axes and paint. The stats file supplies the final mass, power and torque. Legacy GLBs without stats still import with fallback calibration for local play. Add a stats document before packing a player car.
 
 - **Engine** — Choose `inline`, `V`, `W`, `boxer`, `Wankel` or `electric`. Set `position` to `front`, `mid` or `rear`. Electric drive also permits `dual`. Use total displacement in cm³ for `displacementCc` and total valve count for `valves`. Wankel engines use `rotors` with zero cylinders and valves.
 - **Output** — Enter `powerKw`, `powerRpm`, `torqueNm`, `torqueRpm`, `idleRpm` and `redlineRpm`. Power and torque include factory boost. Omit `powerPs` for automatic conversion, or keep it within 0.55 PS of kW divided by 0.73549875. Imperial display uses mechanical horsepower.
@@ -298,6 +299,22 @@ Run `./build.sh` or `build.bat`. The importer checks stats even for cached meshe
 The mixer follows the firing pulses, resonance, intake, boost and shift transients of each model. Traffic and rivals also run through the synthesizer. A separate electric path follows motor speed. Engine loop WAVs are no longer required.
 
 For a repeatable comparison, build the optional `relay-engine-preview` target with `cmake --build <build-directory> --config Release --target relay-engine-preview`. Run the resulting program in a writable folder. It writes or replaces `engine-preview.wav` there and prints each model’s start time. With no arguments it plays through the installed fleet. To render just one car, pass its compiled asset stem, for example `glb-11-pico`. Each five-second slot follows a scripted run through idle, acceleration and lift-off.
+
+### Vehicle condition
+
+A collision near the engine mount causes more engine damage. Each car uses its configured engine position. As engine and structural damage accumulate, throttle pickup slows, shaft torque falls, and less compressor pressure and nitrous assistance are available. At 98% engine damage or 99.5% structural damage the car loses propulsion. Service brakes stay responsive.
+
+Body, alignment, tyre, engine, aerodynamic and wheel damage reduce steering travel and response. Front tyre damage counts more than rear tyre damage. Misalignment pulls the car towards one side. The pull is limited so you can countersteer at speed. Rivals and moving traffic use the same limits. Tyre wear alone does not cause engine misfires. Restoring the damaged components restores their performance.
+
+Combustion engines develop uneven firing, mechanical knocks and weaker induction as engine distress rises. Electric motors develop a rough bearing sound. Changes blend in separately for each car. Engine distress combines direct engine damage and structural damage. It can differ from the overall integrity shown on the HUD.
+
+Run the preview tool in a writable directory to hear three cars under identical scripted RPM and throttle inputs.
+
+```sh
+./relay-engine-preview --damage-comparison glb-11-pico glb-17-spar glb-07-silt
+```
+
+The program writes or replaces `damage-preview.wav`. Each car runs for five seconds at each of three engine distress levels, starting healthy, then 45%, then 85%. Omit the car names to render the full playable fleet.
 
 ## Vehicle performance and benchmark selection
 

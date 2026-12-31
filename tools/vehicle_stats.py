@@ -182,40 +182,48 @@ def parse(raw, name):
         raise ValueError(f'{name} — {exc}') from exc
 
 
-def load(item, source, staged):
-    """Use a loose stats document even when the matching model is in a split ZIP."""
-    # The per-model archive in vehicle-zips/player is an alternate storage
-    # format for player/Foo.glb. Keep the editable JSON independent of the ZIP.
-    name = staged.with_suffix('.stats.json').name
+def find_loose(item, source, suffix='.stats.json'):
+    """Resolve the same per-model file for the importer and for ZIP refreshes."""
+    model = Path(item.member) if item.member else item.path
+    name = model.with_suffix(suffix).name
     candidates = [item.path.parent / name]
     if item.member:
-        # Keep nested paths distinct in multi-vehicle archives.
         from vehicle_extract import relative_model
-        relative = relative_model(item, source).with_suffix('.stats.json')
-        candidates.append(source / relative)
-        if 'vehicle-zips' in item.path.relative_to(source).parts:
-            root = source/'vehicle-zips'
-            if item.path.is_relative_to(root):
-                candidates.append(source / relative_model(item, root).with_suffix('.stats.json'))
-        # A few earlier exports renamed the ZIP without renaming the member.
+        from zip_vehicles import vehicle_roots
+        # A ZIP may be the only copy of the geometry. Map both archive layouts
+        # to their editable model path, retaining any nested class directories.
+        roots = [*vehicle_roots(source), source/'vehicle-zips']
+        for root in roots:
+            if not item.path.is_relative_to(root):
+                continue
+            candidates.append(source / relative_model(item, root).with_suffix(suffix))
+            candidates.append(source / item.path.parent.relative_to(root) / name)
         archive_name = re.sub(r'\.zip(?:\.\d{3})?$', '', item.path.name, flags=re.I)
-        if archive_name.casefold() != staged.stem.casefold() and len(item.path.relative_to(source).parts) > 1:
-            alternate = source/'player'/(archive_name+'.stats.json')
-            if alternate.exists() and not any(p.exists() for p in candidates):
-                candidates.append(alternate)
+        # Some older one-model exports renamed the ZIP only.
+        if (archive_name.casefold() != model.stem.casefold() and item.role == 'player'
+                and suffix == '.stats.json' and not any(p.exists() for p in candidates)):
+            candidates.append(source/'player'/(archive_name+suffix))
     present = []
     for path in dict.fromkeys(candidates):
-        if path.is_symlink() or (path.exists() and (path.resolve()!=path.absolute() or not path.is_file())):
-            raise ValueError(f'expected an ordinary stats file at {path}')
-        if path.is_file():
-            present.append(path)
+        if not path.parent.is_dir():
+            continue
+        for match in path.parent.iterdir():
+            if match.name.casefold() != path.name.casefold() or match in present:
+                continue
+            if match.is_symlink() or match.resolve()!=match.absolute() or not match.is_file():
+                raise ValueError(f'expected an ordinary sidecar at {match}')
+            present.append(match)
     if len(present) > 1:
-        raise ValueError('multiple stats files for one model: ' + ', '.join(map(str,present)))
-    if present:
-        path = present[0]
-    elif item.member and item.stats_member:
+        raise ValueError('multiple sidecars for one model: ' + ', '.join(map(str,present)))
+    return present[0] if present else None
+
+
+def load(item, source, staged):
+    """Use a loose stats document even when the matching model is in a split ZIP."""
+    path = find_loose(item, source)
+    if path is None:
+        if not (item.member and item.stats_member):
+            return None
         path = staged.with_suffix('.stats.json')
-    else:
-        return None
     with path.open('rb') as stream:
         return parse(stream.read(MAX_STATS+1), path.name)

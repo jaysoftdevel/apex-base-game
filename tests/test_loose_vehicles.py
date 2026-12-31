@@ -13,9 +13,9 @@ import package_runtime as pack
 import zip_vehicles as zips
 from vehicle_inputs import vehicle_inputs
 if __package__:
-    from .test_glb_prebuild import fixture
+    from .test_glb_prebuild import fixture, with_stats
 else:
-    from test_glb_prebuild import fixture
+    from test_glb_prebuild import fixture, with_stats
 
 
 class VehicleSources(unittest.TestCase):
@@ -29,6 +29,8 @@ class VehicleSources(unittest.TestCase):
         path = self.root/name
         path.parent.mkdir(parents=True, exist_ok=True)
         fixture(path, path.stem)
+        if zips.vehicle_role(Path(name).parts[:-1], path.name)=='player':
+            with_stats(path)
         return path
 
     def test_pack_and_cook_custom_tree(self):

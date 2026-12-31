@@ -20,6 +20,12 @@ This workspace contains Apex Relay, organized into separately versioned source c
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
+## Vehicle packaging and damage in 0.2.9
+
+Run `python3 -B tools/zip_vehicles.py` before distributing cars. Each player ZIP now requires the matching `.stats.json`. The packer also [updates existing archives](VEHICLES.md#player-car-stats) when you tune a car without unpacking its GLB.
+
+Damage affects engine sound, power delivery and steering on the player car, rivals and moving traffic. See the [vehicle guide](VEHICLES.md#vehicle-condition) for a repeatable audio comparison.
+
 ## Player car stats and engine sound in 0.2.8
 
 Each of the nine player cars has a [stats file](car-assets/assets/vehicles/player/) for its engine, transmission, drive layout, chassis and suspension upgrades. Edit the matching `.stats.json` and rebuild. The [vehicle guide](VEHICLES.md#player-car-stats) explains units, validation and how to render a five-second engine sample per car.
