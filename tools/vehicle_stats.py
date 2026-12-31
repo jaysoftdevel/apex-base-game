@@ -14,6 +14,8 @@ CPP_STATS = """struct CarStats {
     std::array<float,9> gears;
     int gearCount;
     std::array<float,4> loweringMm;
+    std::string_view defaultColor{}, exhaustLayout{};
+    float pipeLengthMm{}, pipeDiameterMm{}, headerSpreadMm{}, muffling{}, overrun{};
 };"""
 
 
@@ -49,6 +51,10 @@ def cpp_catalog(records):
                       d['frontTorqueFraction'], s['frontWeightFraction'], d['shiftSeconds'],
                       s['massKg'], s.get('fuelTankLitres', s.get('batteryKwh')), b['springRateNPerM']]))
         fields.extend([gears, len(gears), b['loweringMm']])
+        exhaust = s.get('exhaust', {})
+        fields.extend([s.get('color', {}).get('default', ''), exhaust.get('layout', '')])
+        fields.extend(float(exhaust.get(key, 0)) for key in
+                      ('pipeLengthMm', 'pipeDiameterMm', 'headerSpreadMm', 'muffling', 'overrun'))
         lines.append('    {'+str(slot)+'u, {'+', '.join(map(value, fields))+'}},')
     return lines + ['}};', 'constexpr const CarStats* statsFor(unsigned slot) {',
                     '    for (const auto& c:calibrations) if (c.slot==slot) return &c.data;',
@@ -93,7 +99,22 @@ def _enum(key, v, choices):
 def validate(s):
     """Check all authored fields before generating C++ or publishing the catalog."""
     _fields(s, 'stats', 'schemaVersion engine drivetrain suspension massKg frontWeightFraction',
-            ('fuelTankLitres', 'batteryKwh'))
+            ('fuelTankLitres', 'batteryKwh', 'color', 'exhaust'))
+    if 'color' in s:
+        paint = s['color']
+        _fields(paint, 'color', 'default', ('name',))
+        if not isinstance(paint['default'], str) or not re.fullmatch(r'#[0-9A-Fa-f]{6}', paint['default']):
+            raise ValueError('color.default must be an sRGB #RRGGBB string')
+        if 'name' in paint and not (isinstance(paint['name'], str) and paint['name'].isprintable()
+                                    and paint['name'].strip() and len(paint['name']) <= 64):
+            raise ValueError('color.name must be a readable paint name of up to 64 characters')
+    if 'exhaust' in s:
+        pipe = s['exhaust']
+        _fields(pipe, 'exhaust', 'layout pipeLengthMm pipeDiameterMm headerSpreadMm muffling overrun')
+        _enum('exhaust.layout', pipe['layout'], 'single dual h-pipe x-pipe')
+        for field, low, high in (('pipeLengthMm', 550, 4500), ('pipeDiameterMm', 28, 140),
+                                 ('headerSpreadMm', 0, 800), ('muffling', 0, 1), ('overrun', 0, 1)):
+            _number('exhaust.' + field, pipe[field], low, high)
     _number('schemaVersion', s['schemaVersion'], 1, 1, True)
     e, d, b = s['engine'], s['drivetrain'], s['suspension']
     _fields(e, 'engine', 'layout position induction cylinders rotors valves displacementCc '

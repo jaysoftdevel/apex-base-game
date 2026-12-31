@@ -283,7 +283,7 @@ These are fictional starting values for game balance. A visual mesh alone cannot
 
 ### Authoring a car
 
-Copy the nearest example, rename it to match the model and keep `schemaVersion` at 1. The build rejects unknown keys, duplicate keys, inconsistent units and unsupported combinations. Use a separate `Name.json` for geometry, axes and paint. The stats file supplies the final mass, power and torque. Legacy GLBs without stats still import with fallback calibration for local play. Add a stats document before packing a player car.
+Copy the nearest example, rename it to match the model and keep `schemaVersion` at 1. The build rejects unknown keys, duplicate keys, inconsistent units and unsupported combinations. Use a separate `Name.json` for geometry, axes and paint masks. Set the default body pigment in `Name.stats.json`. The stats file supplies the final mass, power and torque. Legacy GLBs without stats still import with fallback calibration for local play. Add a stats document before packing a player car.
 
 - **Engine** — Choose `inline`, `V`, `W`, `boxer`, `Wankel` or `electric`. Set `position` to `front`, `mid` or `rear`. Electric drive also permits `dual`. Use total displacement in cm³ for `displacementCc` and total valve count for `valves`. Wankel engines use `rotors` with zero cylinders and valves.
 - **Output** — Enter `powerKw`, `powerRpm`, `torqueNm`, `torqueRpm`, `idleRpm` and `redlineRpm`. Power and torque include factory boost. Omit `powerPs` for automatic conversion, or keep it within 0.55 PS of kW divided by 0.73549875. Imperial display uses mechanical horsepower.
@@ -294,11 +294,54 @@ Copy the nearest example, rename it to match the model and keep `schemaVersion` 
 
 Run `./build.sh` or `build.bat`. The importer checks stats even for cached meshes. The build directory contains `glb-cars/manifest.json`, `glb-cars/vehicle-report.txt` and the generated `glb-cars/include/apex_glb_catalog.hpp`. The game reads the compiled values. Changes take effect after rebuilding and restarting. In the garage, check the selected car’s powertrain and try each lowering stage in the workshop.
 
+### Engine sound and default paint
+
+The optional `color` and `exhaust` objects are siblings of `engine` in the same `*.stats.json`. To repaint one model, change its `color.default` value to an sRGB hex string such as `"#183F2B"`. The optional `color.name` describes the paint for editors. Rebuild and choose **Default** in the paint shop. The renderer applies that color to paintable body panels and retains material detail.
+
+Existing saves on slot 0 now follow the model default. **Jet black** is still free. Saved custom finishes keep their IDs. The **F** swatch with **Original** restores the GLB material even if the stats file has been edited. Older cars without a color entry keep their black fallback.
+
+The starting colors come from the GLB body pigments. Pipe dimensions and damping are game tuning values. To change the sound, try the same acceleration with the Silt’s H-pipe and then an X-pipe. The H-pipe preserves more of the V8 bank rhythm. Increasing the pipe length moves the main resonance down. Each length is an effective acoustic path in millimetres.
+
+| Model | Default color | sRGB | Exhaust | Length × bore (mm) | Header spread (mm) | Muffling | Overrun |
+|---|---|---|---|---:|---:|---:|---:|
+| 07-Silt | Highland Green | `#183F2B` | `h-pipe` | 2740 × 76 | 290 | 0.24 | 0.52 |
+| 08-Quarry | Volcanic Ember | `#FF7116` | `x-pipe` | 1430 × 70 | 62 | 0.13 | 0.62 |
+| 11-Pico | Seafoam Mint | `#91D3B6` | `single` | 2410 × 39 | 190 | 0.84 | 0.025 |
+| 13-Mica | Apricot Copper | `#D79979` | `single` | 2640 × 56 | 128 | 0.59 | 0.22 |
+| 14-Fallow | Willow Sage | `#91A497` | `single` | 2880 × 49 | 212 | 0.49 | 0.11 |
+| 17-Spar | Champagne Porcelain | `#F1EADA` | `dual` | 2300 × 67 | 140 | 0.19 | 0.78 |
+| 21-Kestrel | Petrol Teal | `#1D5662` | `dual` | 3020 × 64 | 76 | 0.32 | 0.38 |
+| 23-Flare | Tangerine Pearl | `#DF571A` | `dual` | 1270 × 72 | 525 | 0.22 | 0.59 |
+| 29-Ionwake | Ionised Lagoon | `#3EAEC1` | `x-pipe` | 1710 × 80 | 48 | 0.29 | 0.45 |
+
+If you add `exhaust`, supply all six properties.
+
+| Property | Allowed values | What changes |
+|---|---|---|
+| `layout` | `single`, `dual`, `h-pipe`, `x-pipe` | How individual firing pulses combine at the outlet |
+| `pipeLengthMm` | 550–4500 | Tailpipe and collector resonance |
+| `pipeDiameterMm` | 28–140 | Pulse width and exhaust tone |
+| `headerSpreadMm` | 0–800 | Difference in travel distance between header runners |
+| `muffling` | 0–1 | Higher values soften the attack and reduce resonance |
+| `overrun` | 0–1 | Higher values allow more afterfire on throttle lifts at high RPM. Zero disables pops. |
+
+The firing interval follows RPM and cylinder count. Each rotor fires once per eccentric shaft revolution. Port pressure, air flow and resonances respond to displacement, valve flow, boost, load and engine condition. The mixer estimates an exhaust for combustion vehicles without a profile. Electric vehicles use their motor sound and skip combustion, exhaust and nitrous.
+
+Nitrous uses the actual injection flow. The valve opens quickly, the line builds pressure, and the spray dies away after release. Active injection reinforces the low end of the current exhaust note. Engine damage affects the available dose and the sound. Cabin filtering and distance affect what the listener hears.
+
 ### Listen to the engine
 
 The mixer follows the firing pulses, resonance, intake, boost and shift transients of each model. Traffic and rivals also run through the synthesizer. A separate electric path follows motor speed. Engine loop WAVs are no longer required.
 
 For a repeatable comparison, build the optional `relay-engine-preview` target with `cmake --build <build-directory> --config Release --target relay-engine-preview`. Run the resulting program in a writable folder. It writes or replaces `engine-preview.wav` there and prints each model’s start time. With no arguments it plays through the installed fleet. To render just one car, pass its compiled asset stem, for example `glb-11-pico`. Each five-second slot follows a scripted run through idle, acceleration and lift-off.
+
+To compare the same throttle and RPM trace with and without nitrous, run the preview twice within one command.
+
+```sh
+./relay-engine-preview --nos-comparison glb-07-silt glb-23-flare
+```
+
+The program writes or replaces `nos-preview.wav`. Each car gets five seconds without injection and five seconds with two metered bursts, one on either side of the first shift. The preview forces the injection signal for combustion cars so you can audition it independently of the installed upgrades. In a race you need a fitted kit and actual flow.
 
 ### Vehicle condition
 

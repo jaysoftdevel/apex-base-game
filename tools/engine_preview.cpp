@@ -22,7 +22,7 @@ float ease(float x) {
     return x*x*(3.f-2.f*x);
 }
 
-void render(VehicleAudio& mixer,CarClass model,unsigned id,float damage,std::vector<float>& audio) {
+void render(VehicleAudio& mixer,CarClass model,unsigned id,float damage,bool nitrous,std::vector<float>& audio) {
     const auto& spec=carSpec(model);
     VehicleAudioPhysics car;
     car.profile=unsigned(model);
@@ -61,6 +61,10 @@ void render(VehicleAudio& mixer,CarClass model,unsigned id,float damage,std::vec
         }
         car.rpm*=1.f-.26f*ease((t-3.85f)/.78f);
         car.load=car.throttle*(1.f-ease(car.shift*5.f))-.12f*lift;
+        // Same engine trace on both passes. Meter two bursts across the
+        // first upshift to isolate the jet, line release and exhaust response.
+        car.injection=nitrous && !spec.electric && ((t>=.95f && t<1.78f) ||
+                      (t>=2.20f && t<3.02f))?1.f:0.f;
         const float spool=std::clamp((car.rpm-spec.idle)/std::max(350.f,spec.torqueRpm-spec.idle),0.f,1.f);
         car.boost=spec.turbo?std::sqrt(std::max(0.f,car.load))*car.throttle*spool:0.f;
         const float target=car.shift>0.f?0.f:car.superchargerCapacityBar*(.54f+.46f*spool)*car.throttle;
@@ -99,7 +103,8 @@ int main(int argc,char** argv) try {
     using namespace relay;
     std::vector<CarClass> order;
     const bool compare=argc>1 && std::string_view(argv[1])=="--damage-comparison";
-    for (int i=compare?2:1;i<argc;++i) {
+    const bool nos=argc>1 && std::string_view(argv[1])=="--nos-comparison";
+    for (int i=(compare || nos)?2:1;i<argc;++i) {
         const auto it=std::ranges::find_if(playableCars,[&](CarClass model) {
             return vehicleAssetStem(model)==argv[i];
         });
@@ -110,22 +115,26 @@ int main(int argc,char** argv) try {
     VehicleAudioAssets assets;
     assets.engines.resize(carModelCount);
     for (auto model:order) assets.engines[unsigned(model)]=loadCarEngineAudioProfile({},model);
-    VehicleAudio mixer(std::move(assets),VehicleAudioMode::Preview);
-    mixer.setSampleRate(rate);
     std::vector<float> audio;
     unsigned id=0;
     // Identical scripted RPM and throttle make only the mixer changes audible.
     constexpr std::array levels{0,45,85};
     for (auto model:order) {
-        for (const int percent:levels) {
+        const unsigned passes=compare?3u:nos?2u:1u;
+        for (unsigned pass=0;pass<passes;++pass) {
+            // Reset the limiter and outgoing voice tail between takes.
+            VehicleAudio mixer(assets,VehicleAudioMode::Preview);
+            mixer.setSampleRate(rate);
+            const int percent=compare?levels[pass]:0;
+            const bool inject=nos && pass==1;
             std::cout<<id*seconds<<"s  "<<vehicleAssetStem(model)<<"  "<<carSpec(model).drivetrain;
+            if (nos) std::cout<<(carSpec(model).electric?"  EV (no injection)":inject?"  NOS on":"  NOS off");
             if (compare) std::cout<<"  engine distress "<<percent<<"%";
             std::cout<<'\n';
-            render(mixer,model,++id,float(percent)*.01f,audio);
-            if (!compare) break;
+            render(mixer,model,++id,float(percent)*.01f,inject,audio);
         }
     }
-    writeWav(audio,compare?"damage-preview.wav":"engine-preview.wav");
+    writeWav(audio,compare?"damage-preview.wav":nos?"nos-preview.wav":"engine-preview.wav");
 } catch (const std::exception& e) {
     std::cerr<<e.what()<<'\n';
     return 1;

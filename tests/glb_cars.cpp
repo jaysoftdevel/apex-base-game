@@ -419,31 +419,57 @@ void checkPaint() {
         throw std::runtime_error("Invalid paint material classification");
     Career career;
     constexpr Color source{.68f,.12f,.09f,1.f};
+    constexpr Color modelDefault{.25f,1.f,.0625f,1.f};
     const auto initial=career.car().body.installed;
-    const auto black=paintColor(initial.paint,source);
-    if (initial.paint!=0u || paintPrice(initial.paint)!=0u || black.r>.01f || black.g>.01f || black.b>.01f ||
-        paintColor(vehiclePaint(0u,true),source).r!=source.r || partFinishColor(1u,source).r!=source.r)
+    const auto black=paintColor(blackPaintCode,source,modelDefault);
+    if (initial.paint!=0u || paintPrice(initial.paint)!=0u || paintPrice(blackPaintCode)!=0u ||
+        black.r>.01f || black.g>.01f || black.b>.01f ||
+        paintColor(initial.paint,source,modelDefault).r!=modelDefault.r ||
+        paintColor(vehiclePaint(0u,true),source,modelDefault).r!=source.r || partFinishColor(1u,source).r!=source.r)
         throw std::runtime_error("Player default, NPC livery or factory part color changed");
+    for (const auto slot:glb::players) {
+        const auto& spec=carSpec(CarClass(slot));
+        const auto color=paintColor(0u,spec.color,spec.defaultPaint);
+        if (!spec.stats || spec.stats->defaultColor.empty()) {
+            if (color.r!=jetBlack.r || color.g!=jetBlack.g || color.b!=jetBlack.b)
+                throw std::runtime_error("Lost legacy player paint fallback");
+            continue;
+        }
+        const auto srgb=[](float x) {
+            return unsigned(std::lround(255.f*(x<=.0031308f?12.92f*x:1.055f*std::pow(x,1.f/2.4f)-.055f)));
+        };
+        const auto rgb=(srgb(color.r)<<16u)|(srgb(color.g)<<8u)|srgb(color.b);
+        if (rgb!=std::stoul(std::string(spec.stats->defaultColor.substr(1)),nullptr,16) || color.a!=1.f)
+            throw std::runtime_error("Model paint does not match the compiled sRGB default");
+    }
     const auto panel=[&](unsigned code,float dirt,BodyPigment mask={}) {
         BodyStyle style;
         style.paint=static_cast<unsigned char>(code);
         rf::gfx::Material m;
-        installedPaint(m,paintColor(code,source),style,CrashPart::Count,0.f,dirt,mask);
+        m.albedo=source;
+        installedPaint(m,paintColor(code,source,modelDefault),style,CrashPart::Count,0.f,dirt,mask);
         return m;
     };
-    const auto clean=panel(0u,0.f), dusty=panel(0u,1.f);
-    const auto matte=panel(selectPaint(0u,unsigned(Coating::Matte)),0.f);
-    const auto satin=panel(selectPaint(0u,unsigned(Coating::Satin)),0.f);
+    const auto clean=panel(blackPaintCode,0.f), dusty=panel(blackPaintCode,1.f);
+    const auto matte=panel(selectPaint(blackSwatch,unsigned(Coating::Matte)),0.f);
+    const auto satin=panel(selectPaint(blackSwatch,unsigned(Coating::Satin)),0.f);
     if (clean.clearcoat<.99f || clean.indirectSpecular<.99f || clean.roughness>.20f || clean.clearcoatRoughness>.09f ||
         clean.clearcoatRoughness>=dusty.clearcoatRoughness || clean.clearcoat<=dusty.clearcoat ||
         matte.clearcoat>.05f || satin.clearcoat>.35f || matte.roughness<satin.roughness)
         throw std::runtime_error("Invalid lacquer, dirt or low-gloss response");
     for (const auto mask:{pigment,bodyPigment("Paint panel ffffff")}) {
-        const auto m=panel(0u,0.f,mask);
+        const auto m=panel(blackPaintCode,0.f,mask);
         const auto flags=unsigned(m.refinish[3])>>8u;
         if ((flags&8u) || bool(flags&4u)!=mask.mixed || m.refinish[1]!=clean.refinish[1] ||
             m.refinish[2]!=clean.refinish[2] || (unsigned(m.refinish[3])&255u)>23u)
             throw std::runtime_error("Imported panel did not receive the black pigment and polished coat");
+        for (unsigned mode=0;mode<paintModes.size();++mode) {
+            const auto body=panel(selectPaint(defaultSwatch,mode),0.f,mask);
+            if (body.refinish[0]!=float(mask.reference) || body.refinish[1]!=float(0x80ff40u) ||
+                (unsigned(body.refinish[3])>>8u&8u) || body.albedo.r!=source.r ||
+                body.albedo.g!=source.g || body.albedo.b!=source.b)
+                throw std::runtime_error("Default respray must retain the original GLB substrate");
+        }
     }
     std::set<std::array<float,4>> modes;
     for (unsigned code=0;code<paintCount;++code) {
@@ -457,9 +483,11 @@ void checkPaint() {
             throw std::runtime_error("Paint code did not round-trip");
         rf::gfx::Material m;
         m.albedoTexture={5}; m.normalTexture={8}; m.ormTexture={3};
-        installedPaint(m,paintColor(code,{1,1,1,1}),style,CrashPart::Count,0.f,0.f,pigment);
+        installedPaint(m,paintColor(code,{1,1,1,1},modelDefault),style,CrashPart::Count,0.f,0.f,pigment);
         if (code && code<63u && (paintMode(code)!=code/9u || paintBase(code)!=(code%9u?code%9u:factorySwatch)))
             throw std::runtime_error("Existing color or coating ID changed");
+        if (code>=64u && code<=69u && (paintBase(code)!=blackSwatch || paintMode(code)!=code-63u))
+            throw std::runtime_error("Saved black coating changed to the model default");
         if ((m.refinish[3]!=0.f)!=(code!=factoryPaintCode) || m.albedoTexture.value!=5 ||
             m.normalTexture.value!=8 || m.ormTexture.value!=3)
             throw std::runtime_error("Paint changed the source atlas");

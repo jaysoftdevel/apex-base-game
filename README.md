@@ -20,6 +20,10 @@ This workspace contains Apex Relay, organized into separately versioned source c
 
 See [START-HERE.md](START-HERE.md) for unpacking the four source archives, building a combined release, cleaning each component, and bringing over local edits.
 
+## Engine sound, nitrous and paint in 0.2.10
+
+Each player car has a [tunable exhaust and default body color](VEHICLES.md#engine-sound-and-default-paint) in its stats file. Listen for the valve opening when nitrous engages, the sustained rush under load and the short release when you lift. The offline preview tool can play the same acceleration twice with nitrous on the second pass.
+
 ## Vehicle packaging and damage in 0.2.9
 
 Run `python3 -B tools/zip_vehicles.py` before distributing cars. Each player ZIP now requires the matching `.stats.json`. The packer also [updates existing archives](VEHICLES.md#player-car-stats) when you tune a car without unpacking its GLB.
@@ -130,7 +134,7 @@ Apex Relay 0.2.0 is the baseline for the 0.2.x series. Game patches start at 0.2
 
 ## Vehicle finishes and visibility in 0.1.83
 
-The player car defaults to glossy Jet black. Choose **F** and **Original** together in the paint shop to restore the model's original finish. Previously selected custom colors and finishes are preserved. The brake halo follows the active lamp geometry, including separate LED stop cells.
+The Default paint slot follows each car's stats. Jet black is available separately. Choose **F** and **Original** together in the paint shop to restore the model's original finish. Previously selected custom colors and finishes are preserved. The brake halo follows the active lamp geometry, including separate LED stop cells.
 
 Rebuild once to regenerate vehicle detail levels. The converter protects thin truck panels from overlapping when viewed at a distance. Wireframe and normal views now share the current camera's opaque wall coverage. Fully hidden vehicles and scenery can skip the camera pass while still contributing to visible shadows, light spill and reflections.
 

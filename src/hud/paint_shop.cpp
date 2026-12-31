@@ -42,16 +42,17 @@ Choice Interface::paintShop(const MenuState& menu,const BodyProgress& progress,u
     if (paint) {
         // The GLB factory colour can be a multicolour atlas. Mark that
         // swatch with an F instead of promising a guessed catalogue RGB.
+        constexpr float spacing=300.f/paintColorCount;
         for (unsigned i=0;i<paintColorCount;++i) {
-            const float x=63.f+30.f*i;
-            const bool hovered=input.x>=x && input.x<x+28.f && input.y>=259.f && input.y<293.f;
-            renderer_.rect(x,259,28,34,hovered?accent:i==paintBase(preview)?white:rule);
+            const float x=63.f+spacing*i;
+            const bool hovered=input.x>=x && input.x<x+spacing-2.f && input.y>=259.f && input.y<293.f;
+            renderer_.rect(x,259,spacing-2.f,34,hovered?accent:i==paintBase(preview)?white:rule);
             if (hovered && input.click) {
                 focus=menu.careerMode?1:0;
                 swatch={PaintSelect,int(i)-int(paintBase(preview))};
             }
-            renderer_.rect(x+2,261,24,30,i==factorySwatch?slate:paintFinishes[i].color);
-            if (i==factorySwatch) label("F",x+10,268,13,white,Mono);
+            renderer_.rect(x+2,261,spacing-6.f,30,paintColor(selectPaint(i,0u),slate,spec.defaultPaint));
+            if (i==factorySwatch) label("F",x+spacing*.5f-5.f,268,13,white,Mono);
         }
     } else {
         const auto description=finish.description;

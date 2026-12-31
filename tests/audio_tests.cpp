@@ -138,6 +138,46 @@ void mailbox() {
     require(coherent,"The callback observed a torn or stale vehicle snapshot");
 }
 
+void nitrousPressure() {
+    // Silent motor loop isolates the gas jet, even on a profile with no
+    // intake layer. Keep the throttle pinned when stopping the flow.
+    const auto sample=[](float dose,bool cabin) {
+        VehicleAudioAssets assets;
+        EngineAudioProfile profile;
+        profile.layers.push_back({constant(rate/4,0),4200.f});
+        assets.engines.push_back(std::move(profile));
+        VehicleAudio mixer(std::move(assets),VehicleAudioMode::Preview);
+        VehicleAudioPhysics car;
+        car.rpm=4200.f;
+        car.idleRpm=780.f;
+        car.engineGain=car.throttle=car.load=1.f;
+        car.gear=3;
+        const auto flow=[&](float value) {
+            car.injection=value;
+            mixer.updateVehicleAudio(1.f/60.f,{.vehicles=std::span(&car,1),.generation=1,.cabin=cabin});
+        };
+        flow(0.f);
+        hear(mixer,rate/5);
+        flow(dose);
+        const float attack=rms(hear(mixer,rate/16));
+        hear(mixer,rate/3);
+        const float sustain=rms(hear(mixer,rate/8));
+        flow(0.f);
+        hear(mixer,rate/50);
+        const float vent=rms(hear(mixer,rate/16));
+        hear(mixer,rate);
+        require(rms(hear(mixer,rate/16))<.00001f,"Nitrous continued after the line emptied");
+        return std::array{attack,sustain,vent};
+    };
+    const auto [attack,sustain,vent]=sample(1.f,false);
+    require(sustain>.025f && attack>1.10f*sustain,"Nitrous needs an audible onset and a sustained rush");
+    require(vent>.10f*sustain && vent<sustain,"Nitrous line failed to vent after cutoff");
+    const float half=sample(.5f,false)[1];
+    require(half>.42f*sustain && half<.58f*sustain,"Nitrous gain ignored metered flow");
+    const float inside=sample(1.f,true)[1];
+    require(inside>.30f*sustain && inside<.85f*sustain,"Cabin did not attenuate the nitrous jet");
+}
+
 void meteredInjection() {
     // Listen to the same loop at a fixed load. Do not change throttle, RPM or
     // the turbo value when switching the nitrous valve.
@@ -581,6 +621,14 @@ void modelEngineSynthesis() {
             require(std::abs(profile.voicing.displacementLitres*1000.f-float(spec.stats->displacementCc))<.01f,
                 "The voice uses another model's displacement");
             require(profile.synth.turboBar==spec.stats->turboBoostBar,"Turbo pressure did not reach the mixer");
+            if (!spec.electric && !spec.stats->exhaustLayout.empty()) {
+                const auto& synth=profile.synth;
+                require(synth.pipeLengthMm==spec.stats->pipeLengthMm &&
+                        synth.pipeDiameterMm==spec.stats->pipeDiameterMm &&
+                        synth.headerSpreadMm==spec.stats->headerSpreadMm &&
+                        synth.muffling==spec.stats->muffling && synth.overrun==spec.stats->overrun,
+                        "The mixer ignored a model exhaust property");
+            }
         }
     }
     VehicleAudio mixer(std::move(assets),VehicleAudioMode::Preview);
@@ -614,6 +662,49 @@ void modelEngineSynthesis() {
         const auto idle=hear(mixer,rate/8u);
         require(spec.electric?rms(idle)<.001f:rms(idle)>.01f,"Wrong stationary engine behavior");
     }
+}
+
+void exhaustProfile() {
+    // Change only the exhaust while holding the crank and mixer inputs fixed.
+    const auto render=[](PipeLayout pipes,float length,float damping) {
+        VehicleAudioAssets assets;
+        auto& profile=assets.engines.emplace_back();
+        auto& synth=profile.synth;
+        synth.active=true;
+        synth.idle=780.f;
+        synth.redline=7000.f;
+        synth.pipeLengthMm=length;
+        synth.pipes=pipes;
+        synth.muffling=damping;
+        profile.voicing.firingOrder=8;
+        profile.voicing.layout=ExhaustLayout::CrossPlane;
+        profile.voicing.displacementLitres=5.f;
+        VehicleAudio mixer(std::move(assets),VehicleAudioMode::Preview);
+        VehicleAudioPhysics car;
+        car.rpm=2400.f;
+        car.idleRpm=780.f;
+        car.throttle=car.load=.8f;
+        car.engineGain=1.f;
+        mixer.updateVehicleAudio(1.f/60.f,{.vehicles=std::span(&car,1),.generation=1});
+        hear(mixer,rate/3);
+        return hear(mixer,rate/4);
+    };
+    const auto stock=render(PipeLayout::Single,2700.f,.65f);
+    const auto change=[&](std::vector<float> other) {
+        const float scale=rms(other)/rms(stock);
+        for (std::size_t i=0;i<other.size();++i) other[i]-=stock[i]*scale;
+        return rms(other);
+    };
+    require(change(render(PipeLayout::Single,1300.f,.65f))>.01f &&
+            change(render(PipeLayout::Dual,2700.f,.65f))>.01f &&
+            change(render(PipeLayout::Single,2700.f,.10f))>.01f,
+            "Exhaust length, bank routing or silencing only changed volume");
+    // Three 720-degree cycles at 2400 RPM. A table loop would be identical.
+    double variation=0.;
+    constexpr unsigned offset=2u*rate*3u/20u;
+    for (unsigned i=offset;i<stock.size();i+=2)
+        variation+=std::abs(stock[i]-stock[i-offset]);
+    require(variation>20.,"Consecutive combustion cycles repeat exactly");
 }
 
 void engineDamage() {
@@ -1037,7 +1128,7 @@ void roadsideAcoustics() {
         VehicleAudioAssets assets;
         assets.effects[unsigned(VehicleEffect::Light)]=constant(600u,16000);
         VehicleAudio mixer(std::move(assets));
-        VehicleAudioFrame frame{.generation=1,.enclosure=enclosure};
+        VehicleAudioFrame frame{.vehicles={},.generation=1,.enclosure=enclosure};
         mixer.updateVehicleAudio(1.f/60.f,frame);
         hear(mixer,rate/2u);
         const ImpactAudioPhysics pulse{{8,0,0},950.f};
@@ -1102,6 +1193,7 @@ int main() {
         pcmPlayback();
         mailbox();
         meteredInjection();
+        nitrousPressure();
         engineAndDistance();
         shiftingAndPedalRelease();
         displacementBass();
@@ -1110,6 +1202,7 @@ int main() {
         singleRecordedNeutral();
         continuousCombustion();
         modelEngineSynthesis();
+        exhaustProfile();
         engineDamage();
         virtualEngineAndRoad();
         trafficRoadAudio();

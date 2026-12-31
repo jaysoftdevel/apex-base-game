@@ -251,7 +251,8 @@ void Game::act(Choice choice) {
             if (menu_.driveInGarage && race_ && race_->racers.front().vehicle.model==menu_.model)
                 race_->racers.front().vehicle.bodyStyle=style;
             if (price) menu_.status="Fitted for "+dollars(price);
-            else if (paint && !paintSelection_) menu_.status="Jet black restored";
+            else if (paint && !paintSelection_) menu_.status="Default color restored";
+            else if (paint && paintSelection_==blackPaintCode) menu_.status="Jet black applied";
             else if (paint || !paintSelection_) menu_.status="Factory finish restored";
             else menu_.status="Fitted from inventory";
             if (menu_.careerMode) saveCareer();

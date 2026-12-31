@@ -278,8 +278,33 @@ class CarStats(unittest.TestCase):
         with zipfile.ZipFile(archives/'player/Road.zip') as z:
             self.assertEqual(z.read('player/Road.stats.json'),self.side.read_bytes())
 
+    def test_tune_exhaust_and_paint_without_recooking(self):
+        self.side.write_text(json.dumps(self.pico))
+        self.build()
+        with patch.object(cars, 'convert', side_effect=AssertionError('unexpected geometry cook')):
+            self.pico['color']['default'] = '#1312AC'
+            self.pico['exhaust'].update(layout='h-pipe', pipeLengthMm=2431, muffling=.125)
+            self.side.write_text(json.dumps(self.pico))
+            row = self.build()['glb-road']
+            self.assertEqual(row['stats']['color'], self.pico['color'])
+            self.assertEqual(row['stats']['exhaust'], self.pico['exhaust'])
+            header = self.header.read_text()
+            self.assertIn('"#1312AC", "h-pipe", 2431.0000000f', header)
+            self.assertIn('0.1250000f', header)
+            self.pico.pop('color')
+            self.pico.pop('exhaust')
+            self.side.write_text(json.dumps(self.pico))
+            self.build()
+            self.assertNotIn('#1312AC', self.header.read_text())
+            self.assertIn('"", "", 0.0000000f', self.header.read_text())
+
     def test_invalid_fields(self):
-        for key, bad in [('engine.displacementCc', True), ('engine.cylinders', 2.5),
+        for key, bad in [('color.default', 'black'), ('color.default', '#abc'), ('color.default', 0),
+                         ('color.default', '#Z0FF00'), ('color.name', '  '), ('color.default', '#ABCDEF00'),
+                         ('exhaust.layout', 'unknown'), ('exhaust.muffling', 1.01),
+                         ('exhaust.overrun', -1), ('exhaust.pipeLengthMm', 0),
+                         ('exhaust.headerSpreadMm', 801), ('exhaust.pipeDiameterMm', float('inf')),
+                         ('engine.displacementCc', True), ('engine.cylinders', 2.5),
                          ('engine.valves', 5), ('engine.layout','"\\'), ('engine.torqueNm', 1),
                          ('engine.redlineRpm', 500), ('engine.supercharger.level',3),
                          ('engine.turboBoostBar',.9), ('engine.powerPs', 900), ('massKg', float('nan')),

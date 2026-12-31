@@ -1,4 +1,4 @@
-# Apex Base Game 0.2.9
+# Apex Base Game 0.2.10
 
 The full baseline initializer creates this collector and checks out all five components. The GitHub layout is available with `git clone --recurse-submodules https://github.com/jaysoftdevel/apex-base-game.git` after the repos are published. See `SUBMODULES.md` for links and Git workflows.
 
@@ -31,7 +31,7 @@ Standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, a C++20 toolchain and d
 ./build-release.sh --jobs 8
 ```
 
-The package is written to `build/release/release/Release/apex-relay-v0.2.9-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
+The package is written to `build/release/release/Release/apex-relay-v0.2.10-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
 
 ### Windows
 
@@ -41,7 +41,7 @@ Use standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, Visual Studio 2022 
 build-release.bat --jobs 8
 ```
 
-The package is written to `build\win\release\Release\apex-relay-v0.2.9-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
+The package is written to `build\win\release\Release\apex-relay-v0.2.10-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
 
 Both scripts compile the shared CMake dependency graph, cook the three runtime packs and assemble one archive with the executable, launcher, runtime assets and notices. A new archive replaces the output only after staging and compression succeed. `RACE_BUILD_DIR` can select an out-of-source build tree. Run `build.sh` or `build.bat` for a development build with loose assets.
 
@@ -53,7 +53,7 @@ Each standalone component build uses its own build directory. The four Apex modu
 
 ## Bring over changes from Apex Relay 0.100.31
 
-The 0.2.x patch series starts from Apex Relay 0.2.0. Apex Relay 0.2.9 uses JSD 0.5.178. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
+The 0.2.x patch series starts from Apex Relay 0.2.0. Apex Relay 0.2.10 uses JSD 0.5.178. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
 
 - Project-level files, race rules, UI and orchestration are at the root. Merge your local changes into the supplied files.
 - Use `SOURCE-MAP.tsv` to locate every previous C++ file. Road marking calculations formerly inside `src/traffic.cpp` moved to `apex-world/src/city/road_markings.cpp`.
