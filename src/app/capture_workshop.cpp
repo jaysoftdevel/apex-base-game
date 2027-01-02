@@ -1,4 +1,6 @@
 #include "game.hpp"
+#include "body_pack.hpp"
+#include "body_catalog.hpp"
 #include "geometry.hpp"
 
 #include <iostream>
@@ -111,6 +113,52 @@ void Game::captureCar(const std::filesystem::path& out,CarClass model) {
     };
     showroom("showroom",{-3.93f*distance,roof*.96f+.31f,4.07f*distance});
     showroom("rear",{-4.14f*distance,roof+.35f,-4.05f*distance});
+    if (bodyPackAvailable(model)) {
+        // Exercise the same controls as the interactive workshop. Keep the
+        // player's real style and spending untouched throughout the capture.
+        const auto initial=bodyPartsForCar();
+        const auto spend=menu_.shopSpend;
+        openPaintShop(Screen::Garage);
+        act({PaintCategory});
+        if (!body_shop::complete(bodyCategory_,bodyPack_))
+            throw std::runtime_error("Body workshop did not open the kit catalogue");
+        const auto preview=[&](std::string_view name,BodyShot shot) {
+            act({PaintInspect,int(shot)-int(bodyView_)});
+            for (unsigned frame=0;frame<4;++frame) render(dt,{},false);
+            save(std::string("body-")+std::string(name));
+        };
+        bodyMaterial_=BodyMaterial::BodyColor;
+        for (unsigned kit=1;kit<=3u;++kit) {
+            act({PaintSelect,int(kit)-int(paintSelection_)});
+            preview(body_shop::kitNames[kit],BodyShot::FullFront);
+        }
+        preview("tail",BodyShot::FullRear);
+        preview("splitter",BodyShot::Front);
+        preview("diffuser",BodyShot::Rear);
+        preview("skirts",BodyShot::Sills);
+        preview("wing",BodyShot::Wing);
+        preview("arch",BodyShot::Arch);
+        preview("rear-arch",BodyShot::RearArch);
+        preview("hood-intake",BodyShot::Hood);
+        act({PaintMaterial,1});
+        if (bodyMaterial_!=BodyMaterial::Carbon) throw std::runtime_error("Body material selection failed");
+        preview("carbon",BodyShot::FullFront);
+        preview("carbon-tail",BodyShot::FullRear);
+        preview("carbon-hood",BodyShot::Hood);
+        preview("carbon-arch",BodyShot::Arch);
+        act({PaintCategory,5});
+        if (body_shop::partAt(bodyCategory_,bodyPack_)!=BodyPart::Hood)
+            throw std::runtime_error("Body workshop hood selection failed");
+        act({PaintSelect,3-int(bodyTierFor(BodyPart::Hood,paintSelection_))});
+        bodyMaterial_=BodyMaterial::BodyColor;
+        if (paintSelection_>3u) act({PaintCoating});
+        preview("hood-closed",BodyShot::Hood);
+        act({PaintCoating});
+        if (paintSelection_!=6u) throw std::runtime_error("Body workshop intake toggle failed");
+        goBack();
+        if (initial!=bodyPartsForCar() || menu_.shopSpend!=spend)
+            throw std::runtime_error("Body workshop preview mutated the active car");
+    }
     setGraphics();
     startOpenWorld(Venue::Westbank);
     if (!race_ || !race_->openWorld() || race_->racers.front().vehicle.model!=model)

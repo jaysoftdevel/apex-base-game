@@ -50,7 +50,11 @@ bool Game::saveSession(bool manual) {
     try {
         recordCareerCar();
         const auto model=live || cityReturn?activeModel_:series?championship_.model:career_.active();
-        const auto tune=live || cityReturn?activeTune_:series?championship_.tune:career_.car().tune;
+        // The performance workshop commits purchases before leaving the bay.
+        // On quit, save the installed setup instead of the incoming road tune.
+        const bool atBay=live && menu_.driveInGarage && model==menu_.model;
+        const auto tune=atBay?(menu_.careerMode?career_.car().tune:garageTuning_[unsigned(model)]):
+            live || cityReturn?activeTune_:series?championship_.tune:career_.car().tune;
         const auto venue=live || cityReturn?race_->venue():menu_.venue;
         const unsigned laps=live?race_->laps():1u;
         std::ostringstream out;
@@ -255,14 +259,16 @@ void Game::loadSession(bool manual) {
     }
 }
 
-void Game::savePrefs() const {
-    if (persistence_.empty()) return;
+bool Game::savePrefs() const {
+    if (persistence_.empty()) return true;
     try {
         auto saved=menu_;
         if (menu_.careerMode) std::tie(saved.model,saved.tune)=sandboxSetup_;
         writePreferences(persistence_/"preferences.txt",saved,garageTuning_,workshop_,view_,body_);
+        return true;
     } catch (const std::exception& error) {
         std::cerr<<"Apex Relay could not save preferences: "<<error.what()<<'\n';
+        return false;
     }
 }
 

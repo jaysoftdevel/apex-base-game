@@ -170,10 +170,11 @@ def check_vehicle_opacity(path, document):
 
 
 def vehicle_files(folder):
-    """Runtime folders contain only loose, compiled GLBs."""
+    """Return compiled vehicles. Their optional body packs have no wheels or optics."""
     if not folder.is_dir():
         raise ValueError(f"Missing car model folder {folder}")
-    paths = sorted((p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".glb"),
+    paths = sorted((p for p in folder.rglob("*") if p.relative_to(folder).parts[0].casefold() != "body" and
+                    p.is_file() and p.suffix.lower() == ".glb"),
                    key=lambda p: (p.relative_to(folder).as_posix().casefold(), p.as_posix()))
     if not paths:
         raise ValueError(f"No GLB models in {folder}. Add at least one playable car.")
@@ -272,6 +273,49 @@ def check_compiled_vehicle(path):
                     raise ValueError(f"Missing {name} in {path}")
 
 
+def body_kit_inputs(folder, manifest):
+    """Only existing player cars can supply a mount point for a body pack."""
+    files = {}
+    for stem, row in manifest.items():
+        if row.get("role", "player") != "player" or row.get("npc"):
+            continue
+        if not re.fullmatch("[a-z0-9][a-z0-9-]*", stem):
+            raise ValueError(f"Invalid body kit stem {stem!r}")
+        source = folder/(stem + ".glb")
+        if source.exists():
+            files[source.name] = source
+    return files
+
+
+BODY_NODES = {f"{part}_{i}" for part in ("front", "rear", "skirts", "wing", "hood", "arches")
+              for i in range(1, 7 if part == "hood" else 4)}
+
+
+def check_body_kit(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 128*1024*1024:
+        raise ValueError(f"Expected a regular body kit GLB of at most 128 MiB at {path}")
+    doc = vehicle_document(path)
+    meta = doc["asset"].get("extras")
+    if (not isinstance(meta, dict) or meta.get("bodyKitVersion") != 1 or
+            meta.get("vehicle") != path.stem):
+        raise ValueError(f"Body kit metadata does not match {path}")
+    nodes, meshes = doc["nodes"], doc["meshes"]
+    if (not isinstance(nodes, list) or not isinstance(meshes, list) or
+            len(nodes) != len(BODY_NODES) or len(meshes) != len(nodes)):
+        raise ValueError(f"Incomplete body kit in {path}")
+    missing, used = BODY_NODES.copy(), set()
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise ValueError(f"Invalid body kit node in {path}")
+        name, mesh = node.get("name"), node.get("mesh")
+        if (not isinstance(name, str) or name not in missing or type(mesh) is not int or
+                not 0 <= mesh < len(meshes) or mesh in used or
+                not isinstance(meshes[mesh], dict) or not meshes[mesh].get("primitives")):
+            raise ValueError(f"Invalid or duplicate body kit node {name!r} in {path}")
+        missing.remove(name)
+        used.add(mesh)
+
+
 def check_vehicle_fleet(folder, *, runtime=False):
     if not runtime:
         for source in vehicle_inputs(folder):
@@ -283,6 +327,10 @@ def check_vehicle_fleet(folder, *, runtime=False):
         return
     for path in vehicle_files(folder):
         check_compiled_vehicle(path)
+    for path in (folder/"body").glob("*.glb"):
+        if not (folder/path.name).is_file():
+            raise ValueError(f"Body kit has no installed vehicle: {path}")
+        check_body_kit(path)
 
 
 def require_files(root, paths):
@@ -369,10 +417,15 @@ def check_runtime(assets, build=None):
         manifest = build / "glb-cars/manifest.json"
         if not manifest.is_file():
             raise ValueError("Missing compiled car inventory. Rebuild the game.")
-        expected = {stem + ".glb" for stem in json.loads(manifest.read_text(encoding="utf-8"))}
+        roster = json.loads(manifest.read_text(encoding="utf-8"))
+        expected = {stem + ".glb" for stem in roster}
         actual = {p.relative_to(assets/"vehicles").as_posix() for p in vehicle_files(assets/"vehicles")}
         if actual != expected:
             raise ValueError("Loose cars differ from the current build manifest. Restage the game.")
+        expected_kits = body_kit_inputs(Path(__file__).resolve().parents[1]/"car-assets/assets/vehicles/body", roster)
+        staged = assets/"vehicles/body"
+        if set(expected_kits) != {p.name for p in staged.glob("*.glb")}:
+            raise ValueError("Loose body kits differ from the installed fleet. Restage the game.")
     check_game(assets)
 
 

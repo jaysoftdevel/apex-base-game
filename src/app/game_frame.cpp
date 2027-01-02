@@ -1,5 +1,7 @@
 #include "game.hpp"
 #include "display.hpp"
+#include "body_catalog.hpp"
+#include "body_pack.hpp"
 #include "load_progress.hpp"
 #include "performance_trace.hpp"
 
@@ -114,9 +116,14 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
     const auto tuning=tuningShop?ui_.tuningInput(menu_,progress,input.ui,tuning_,input.orbit.dragging || input.orbit.panning,
         workshopLevel,access):TuningDisplay{};
     auto style=fitment.installed;
+    BodyFocus inspection;
     if (paintWorkshop) {
-        if (bodyCategory_) style.options[unsigned(bodyKitParts[bodyCategory_-1u])]=static_cast<unsigned char>(paintSelection_);
-        else style.paint=static_cast<unsigned char>(paintSelection_);
+        if (bodyPack_!=bodyPackAvailable(menu_.model)) openPaintShop(paintReturn_);
+        const auto offer=body_shop::quote(fitment,bodyCategory_,paintSelection_,bodyPack_,bodyMaterial_);
+        if (offer.valid) {
+            inspection=bodyInspection(bodyView_,offer.proposed.installed);
+            if (!compareBody_) style=offer.proposed.installed;
+        }
     }
     const auto model=dealer?showroomCar():safehouse?safehouseCars_[safehouseSelection_]:menu_.model;
     const auto* owned=(dealer || safehouse) && menu_.careerMode?career_.owned(model):nullptr;
@@ -150,7 +157,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             false,screen_==Screen::Race && !input.lostFocus):
         scene_.garage(time_,hub,garage && !inventory,garage || hub?input.orbit:OrbitInput{},dt,style,showTune.rideOffset,model,
             dealer?std::optional(showroom_):std::nullopt,workshopRoom,garage && lightsOn_,workshopWear,
-            repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr,livePreview);
+            repair?activeRepair_:menu_.driveInGarage?activeWorkshop_:nullptr,livePreview,inspection);
     if (timing) timing->sceneMs=std::chrono::duration<double,std::milli>(Clock::now()-sceneBegan).count();
     if (screen_==Screen::Race) {
         const bool cabin=course && view_==CameraView::Cockpit && !frontView && !input.orbit.dragging;
@@ -182,7 +189,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
         ui_.tuning(menu_,progress,tuning,input.ui,workshopLevel,access,fitment.installed);
         action=tuning.action;
     } else if (paintWorkshop) {
-        action=ui_.paintShop(menu_,fitment,bodyCategory_,paintSelection_,input.ui,focus_,workshopLevel,access);
+        action=ui_.paintShop(menu_,fitment,bodyCategory_,paintSelection_,input.ui,focus_,workshopLevel,access,bodyPack_,bodyView_,compareBody_,bodyMaterial_);
     } else if (inventory) {
         action=ui_.career(career_,menu_.status,input.ui,focus_);
     } else if (dealer) {
@@ -210,7 +217,7 @@ gfx::Camera Game::render(float dt,const Input& input,bool present,FramePhases* t
             results?eventBoard:nullptr,results && recordedFinish_?&*recordedFinish_:nullptr,
             results?std::string_view(recordsNotice_):std::string_view{},style,menu_.driveInGarage?activeWorkshop_:nullptr);
     }
-    if (livePreview && previewWait_>.08f && (screen_==Screen::Garage || screen_==Screen::Title))
+    if (livePreview && previewWait_>.08f && (screen_==Screen::Garage || paintWorkshop || screen_==Screen::Title))
         ui_.previewPending(time_,screen_==Screen::Title);
     const bool driving=drivingView();
     if (driving || workshopRadio()) {

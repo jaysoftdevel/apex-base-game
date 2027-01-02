@@ -7,6 +7,9 @@
 #include "sdl_game.hpp"
 #include "loading_screen.hpp"
 #include "launch_splash.hpp"
+#ifdef __linux__
+#include "graphics_guard.hpp"
+#endif
 
 #include <algorithm>
 #include <charconv>
@@ -138,7 +141,7 @@ int runApexRelay(int argc,char** argv) {
         // Accept older shortcuts. All normal launches include the car selector.
         const bool legacyGarageFlag=mode=="--dev-garage" && argc==2;
         const bool tracePerformance=mode=="--diagnose-fps" && argc==3;
-        if (mode=="--gpu-info" && argc==2) {
+        if ((mode=="--gpu-info" || mode=="--graphics-check") && argc==2) {
             std::optional<rf::Platform> platform;
             try {
                 platform.emplace(true,320,180,false,title,std::filesystem::path{},desktopRendering);
@@ -149,6 +152,9 @@ int runApexRelay(int argc,char** argv) {
             const auto driver=platform->graphicsDriver();
             std::cout<<"Apex Relay GPU "<<driver.renderer<<'\n'<<graphicsApiName(driver)<<'\n'<<driver.version<<'\n';
             reportGraphicsSelection(std::cout,*platform,driver);
+#ifdef __linux__
+            if (mode=="--graphics-check" && !desktopGraphicsReady(driver,true,std::cerr)) return 30;
+#endif
             rf::gfx::Renderer renderer(*platform,rf::gfx::GraphicsSettings::minimal());
             reportGraphicsCapabilities(renderer.capabilities());
             reportGraphicsAdapters(&*platform);
@@ -237,7 +243,7 @@ int runApexRelay(int argc,char** argv) {
                 "       apex-relay --capture-car DIRECTORY [--model CAR | --size WIDTHxHEIGHT | --windowed]\n"
                 "       apex-relay --capture-career DIRECTORY [--windowed]\n"
                 "       apex-relay --capture-fleet DIRECTORY [--size WIDTHxHEIGHT | --windowed]\n"
-                "       apex-relay --gpu-info\n"
+                "       apex-relay --gpu-info | --graphics-check\n"
                 "       apex-relay --diagnose-fps DIRECTORY\n"
                 "       apex-relay --backend-info\n"
                 "       apex-relay --verify-renderer\n"
@@ -292,6 +298,27 @@ int runApexRelay(int argc,char** argv) {
                 driveConfig.scenario.model=benchmarkCar(directory,profilePrefs.savedModel,driveConfig.scenario.model);
             prefs.menu.model=driveConfig.scenario.model;
         }
+        const auto rendering=interactive || diagnosticWindow?desktopRendering:diagnosticRendering;
+        rf::Platform platform(!interactive&&!diagnosticWindow,width,height,driveFullscreen || (interactive&&prefs.menu.fullscreen),
+                              driveScreen?"Apex Relay  |  Glassport benchmark  |  Esc to stop":title,{},rendering);
+        if (driveScreen && !platform.window)
+            throw std::runtime_error("A desktop display is required for the on-screen benchmark");
+        const auto driver=platform.graphicsDriver();
+        const bool software=driver.isSoftware();
+        if ((rtxProfile || max30Profile) && (software || driver.path!=rf::GraphicsPath::Direct3D12))
+            throw std::runtime_error(std::string(mode)+" requires native Direct3D 12 on NVIDIA hardware with DXR 1.1. "
+                                     "Use --max-profile to measure native Max on this renderer.");
+        if (interactive || diagnosticWindow) {
+            std::clog<<"Apex Relay GPU "<<driver.renderer<<'\n'<<driver.version<<'\n';
+            reportGraphicsSelection(std::clog,platform,driver);
+        }
+#ifdef __linux__
+        // Includes benchmarks started in the menu and by the Python launcher.
+        // Keep explicit offscreen diagnostics usable on headless test hosts.
+        if ((interactive || driveScreen) && !desktopGraphicsReady(driver,false,std::cerr)) return 30;
+        if (driveOffscreen && software)
+            std::clog<<"Apex Relay: offscreen CPU diagnostic on "<<driver.renderer<<".\n";
+#endif
         const std::vector<std::filesystem::path> packages{
             install/"relay-world.pak",install/"relay-game.pak",install/"relay-vehicles.pak"};
         const auto assetRoot=install/"assets";
@@ -305,21 +332,7 @@ int runApexRelay(int argc,char** argv) {
                     throw std::runtime_error("Missing runtime package "+pack.filename().string());
             jsd::mountAssetPackages(assetRoot,packages,{'A','R','P','A','K','M','1',0});
         }
-        const auto rendering=interactive || diagnosticWindow?desktopRendering:diagnosticRendering;
-        rf::Platform platform(!interactive&&!diagnosticWindow,width,height,driveFullscreen || (interactive&&prefs.menu.fullscreen),
-                              driveScreen?"Apex Relay  |  Glassport benchmark  |  Esc to stop":title,{},rendering);
-        if (driveScreen && !platform.window)
-            throw std::runtime_error("A desktop display is required for the on-screen benchmark");
         setWindowIcon(platform.window);
-        const auto driver=platform.graphicsDriver();
-        const bool software=driver.isSoftware();
-        if ((rtxProfile || max30Profile) && (software || driver.path!=rf::GraphicsPath::Direct3D12))
-            throw std::runtime_error(std::string(mode)+" requires native Direct3D 12 on NVIDIA hardware with DXR 1.1. "
-                                     "Use --max-profile to measure native Max on this renderer.");
-        if (interactive || diagnosticWindow) {
-            std::clog<<"Apex Relay GPU "<<driver.renderer<<'\n'<<driver.version<<'\n';
-            reportGraphicsSelection(std::clog,platform,driver);
-        }
         if (prefs.adaptivePerformance && software)
             prefs.menu.graphics=relay::graphics(relay::GraphicsPreset::Performance,relay::PerformanceTier::Software);
         if (drive) {

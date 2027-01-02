@@ -66,7 +66,11 @@ public:
         // accumulate into a missed refresh. A late frame never queues a burst.
         if (!first_ && !force && (now<resume_ || now+std::chrono::microseconds(550)<due_ ||
             now-previous_<std::chrono::milliseconds(10))) return false;
-        delta=first_?0.f:std::clamp(std::chrono::duration<float>(now-previous_).count(),0.f,1.f/30.f);
+        // Keep six-second shots in real time through 10 fps. Match the lens
+        // step limit and resume gently after a long stall without catching up.
+        const auto gap=first_?Clock::duration::zero():now-previous_;
+        delta=gap>=std::chrono::milliseconds(250)?1.f/30.f:
+            std::clamp(std::chrono::duration<float>(gap).count(),0.f,.1f);
         elapsed+=delta;
         previous_=now;
         if (first_ || force || now>=due_+interval/3) due_=now;

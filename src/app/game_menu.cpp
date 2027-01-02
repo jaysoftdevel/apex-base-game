@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include "loading_screen.hpp"
-#include "paint_finishes.hpp"
+#include "body_catalog.hpp"
+#include "body_pack.hpp"
 #include <algorithm>
 #include <iostream>
 
@@ -22,7 +23,10 @@ void Game::show(Screen next) {
 
 void Game::openPaintShop(Screen returnTo) {
     paintReturn_=returnTo;
-    bodyCategory_=0;
+    bodyCategory_=bodyView_=0u;
+    bodyMaterial_=BodyMaterial::BodyColor;
+    compareBody_=false;
+    bodyPack_=bodyPackAvailable(menu_.model);
     paintSelection_=bodyPartsForCar().installed.paint;
     menu_.status.clear();
     show(Screen::PaintShop);
@@ -202,64 +206,95 @@ void Game::act(Choice choice) {
             tuning_={0,menu_.tune.parts.front()};
             menu_.status.clear();
             show(Screen::Tuning);
-        } else if (row==GaragePaint && !menu_.careerMode) openPaintShop(Screen::Garage);
+        } else if (row==GaragePaint && (!menu_.careerMode || !activeWorkshop_)) openPaintShop(Screen::Garage);
         else if (row==GarageBack) goBack();
         else savePrefs();
         break;
     case Screen::PaintShop: {
         auto& body=bodyPartsForCar();
-        if (row==PaintCategory && menu_.careerMode) {
-            bodyCategory_=cycle(bodyCategory_,choice.direction,1u+unsigned(bodyKitParts.size()));
-            paintSelection_=bodyCategory_?body.installed[bodyKitParts[bodyCategory_-1u]]:body.installed.paint;
+        if (row==PaintBack) { goBack(); break; }
+        if (bodyPack_!=bodyPackAvailable(menu_.model)) {
+            openPaintShop(paintReturn_);
+            break;
+        }
+        if (row==PaintCategory) {
+            bodyCategory_=cycle(bodyCategory_,choice.direction,body_shop::categoryCount(bodyPack_));
+            bodyMaterial_=body_shop::currentMaterial(body.installed,bodyCategory_,bodyPack_);
+            const auto part=body_shop::partAt(bodyCategory_,bodyPack_);
+            const auto installed=body_shop::current(body.installed,bodyCategory_,bodyPack_);
+            const bool kit=body_shop::complete(bodyCategory_,bodyPack_);
+            // Do not turn a mixed setup into a recipe until the driver confirms.
+            paintSelection_=(kit && installed==customBodyKit)?1u:installed;
+            if (!bodyPack_ && bodyCategory_ && paintSelection_>=bodyOptionCount) paintSelection_=0;
+            bodyView_=bodyCategory_?unsigned(bodyPartShot(part)):0u;
+            compareBody_=false;
             menu_.status.clear();
             break;
         }
-        const bool paint=bodyCategory_==0u || !menu_.careerMode;
-        const auto part=paint?BodyPart::Count:bodyKitParts[bodyCategory_-1u];
+        const bool paint=bodyCategory_==body_shop::paint;
+        const auto part=body_shop::partAt(bodyCategory_,bodyPack_);
+        const bool hood=bodyPack_ && part==BodyPart::Hood;
         if (row==PaintSelect) {
-            paintSelection_=paint?selectPaint(cycle(paintBase(paintSelection_),choice.direction,paintColorCount),
-                                                paintMode(paintSelection_)):
-                cycle(paintSelection_,choice.direction,bodyOptionCount);
+            if (paint) paintSelection_=selectPaint(cycle(paintBase(paintSelection_),choice.direction,paintColorCount),
+                                                paintMode(paintSelection_));
+            else {
+                const auto tier=cycle(bodyTierFor(part,paintSelection_),choice.direction,bodyOptionCount);
+                paintSelection_=tier+(hood && paintSelection_>3u && tier?3u:0u);
+            }
+            compareBody_=false;
             menu_.status.clear();
-        } else if (paint && row==PaintCoating) {
-            paintSelection_=selectPaint(paintBase(paintSelection_),
+        } else if (row==PaintCoating && (paint || (hood && paintSelection_))) {
+            if (paint) paintSelection_=selectPaint(paintBase(paintSelection_),
                 cycle(paintMode(paintSelection_),choice.direction,unsigned(paintModes.size())));
+            else paintSelection_=paintSelection_>3u?paintSelection_-3u:paintSelection_+3u;
+            compareBody_=false;
             menu_.status.clear();
-        } else if (row==PaintBack) goBack();
-        else if (row==PaintApply) {
-            auto& style=body.installed;
-            if (paintSelection_==(paint?style.paint:style[part])) break;
+        } else if (row==PaintMaterial && paintSelection_ && body_shop::materialAvailable(bodyCategory_,bodyPack_)) {
+            const bool mixed=body_shop::currentMaterial(body.installed,bodyCategory_,bodyPack_)==BodyMaterial::Mixed;
+            bodyMaterial_=BodyMaterial(cycle(unsigned(bodyMaterial_),choice.direction,mixed?3u:2u));
+            compareBody_=false;
+            menu_.status.clear();
+        } else if (row==PaintInspect) {
+            bodyView_=cycle(bodyView_,choice.direction,unsigned(BodyShot::Count));
+        } else if (row==PaintCompare) {
+            compareBody_=!compareBody_;
+        } else if (row==PaintApply && !compareBody_) {
+            const auto offer=body_shop::quote(body,bodyCategory_,paintSelection_,bodyPack_,bodyMaterial_);
+            if (!offer.valid || !offer.changed) break;
             const auto level=menu_.careerMode?career_.level():20u;
-            const auto kit=paint?paintQuote(paintSelection_):bodyKit(part,paintSelection_);
-            const auto access=workshopAccess(activeWorkshop_,menu_.careerMode);
-            const auto stage=paint?paintWorkshopStage(kit.level):UpgradeTier(paintSelection_);
-            if (!access.permits(level) || !access.stocks(stage)) {
-                menu_.status="Visit a higher-grade body workshop for this kit.";
+            const auto access=workshopAccess(menu_.driveInGarage?activeWorkshop_:nullptr,menu_.careerMode);
+            if (!offer.released(access,level)) {
+                menu_.status=access.stocks(offer.stage)?"Unlocks at level "+
+                    std::to_string(std::max(offer.item.level,access.enterLevel))+".":"Visit a higher-grade body shop.";
                 break;
             }
-            if (paint?level<kit.level:!body.canApply(part,paintSelection_,level)) {
-                menu_.status="Unlocks at level "+std::to_string(kit.level)+".";
+            const auto price=offer.item.price;
+            if (menu_.careerMode && career_.funds()<price) {
+                menu_.status="You need "+dollars(price)+" for this part.";
                 break;
             }
-            const auto price=!paint && body.has(part,paintSelection_)?0u:kit.price;
-            if (menu_.careerMode && !career_.spend(price)) {
-                menu_.status="You need "+dollars(price)+" for this finish.";
+            const auto previous=body;
+            const auto spend=menu_.shopSpend;
+            auto backup=menu_.careerMode?std::make_unique<Career>(career_):nullptr;
+            if (menu_.careerMode && !career_.spend(price)) break;
+            body=offer.proposed;
+            if (!menu_.careerMode) menu_.shopSpend+=price;
+            if (!(menu_.careerMode?saveCareer():savePrefs())) {
+                if (backup) career_=std::move(*backup);
+                else { body=previous; menu_.shopSpend=spend; }
+                menu_.status="Save failed. Nothing was fitted.";
                 break;
             }
-            if (paint) style.paint=static_cast<unsigned char>(paintSelection_);
-            else body.apply(part,paintSelection_,level);
             if (menu_.driveInGarage && race_ && race_->racers.front().vehicle.model==menu_.model)
-                race_->racers.front().vehicle.bodyStyle=style;
+                race_->racers.front().vehicle.bodyStyle=body.installed;
+            bodyMaterial_=body_shop::currentMaterial(body.installed,bodyCategory_,bodyPack_);
             if (price) menu_.status="Fitted for "+dollars(price);
             else if (paint && !paintSelection_) menu_.status="Default color restored";
             else if (paint && paintSelection_==blackPaintCode) menu_.status="Jet black applied";
             else if (paint || !paintSelection_) menu_.status="Factory finish restored";
+            else if (body_shop::materialAvailable(bodyCategory_,bodyPack_))
+                menu_.status=std::string(body_shop::materialName(bodyMaterial_))+" fitted";
             else menu_.status="Fitted from inventory";
-            if (menu_.careerMode) saveCareer();
-            else {
-                menu_.shopSpend+=price;
-                savePrefs();
-            }
         }
         break;
     }
@@ -286,16 +321,35 @@ void Game::act(Choice choice) {
                 menu_.status="You need "+dollars(price)+" for this upgrade.";
                 break;
             }
+            const auto previous=progress;
+            const auto before=menu_.tune;
+            const auto spend=menu_.shopSpend;
+            auto backup=menu_.careerMode?std::make_unique<Career>(career_):nullptr;
             if (progress.apply(menu_.model,menu_.tune,part,tier,level)) {
                 menu_.status=price?"Purchased for "+dollars(price):"Fitted from inventory";
                 if (menu_.careerMode) {
                     career_.spend(price);
                     career_.car().tune=menu_.tune;
-                    saveCareer();
+                    auto& bottle=career_.car().nitrous;
+                    bottle=std::min(bottle,setupFor(carSpec(menu_.model),menu_.tune).nitrousCapacity);
                 } else {
                     menu_.shopSpend+=price;
                     garageTuning_[unsigned(menu_.model)]=menu_.tune;
-                    savePrefs();
+                }
+                if (!(menu_.careerMode?saveCareer():savePrefs())) {
+                    menu_.tune=before;
+                    if (backup) career_=std::move(*backup);
+                    else {
+                        menu_.shopSpend=spend;
+                        garageTuning_[unsigned(menu_.model)]=before;
+                        progress=previous;
+                    }
+                    menu_.status="Save failed. Nothing was fitted.";
+                } else if (menu_.driveInGarage && race_ && race_->racers.front().vehicle.model==menu_.model) {
+                    activeTune_=menu_.tune;
+                    auto& player=race_->racers.front().vehicle;
+                    player.applyTune(activeTune_);
+                    player.nitrousKg=std::min(player.nitrousKg,player.setup.nitrousCapacity);
                 }
             }
         }

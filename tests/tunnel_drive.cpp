@@ -2,6 +2,7 @@
 #include "audio.hpp"
 #include "city/tunnels.hpp"
 #include "road_rules.hpp"
+#include "scene/navigation_art.hpp"
 #include "vehicle.hpp"
 #include "vehicle_audio.hpp"
 #include <array>
@@ -164,6 +165,28 @@ int main() try {
     const auto& bore=roads[entry->section];
     require(bore.stadiumBranch() && bore.connector() && roads[bore.sourceHighway].ring() &&
             entry->station==bore.portalStart && exitPin->station==bore.portalEnd,"Missing M45 northbound traverse");
+    // At the downhill portal a corner of a flat guide arrow can lie below
+    // the deck. It must still match the carriageway, even with a road above.
+    Navigation guide;
+    guide.select(city,route.stops[Route::TunnelEntry].position,route.stops[Route::TunnelExit]);
+    require(!guide.marks().empty(),"Missing M45 guide arrows");
+    for (const auto& mark:guide.marks()) {
+        const auto across=rf::cross(mark.heading,{0,1,0});
+        for (float end:{-.83f,.83f}) for (float side:{-.65f,.65f}) {
+            const auto corner=mark.position+mark.heading*end+across*side;
+            const auto deck=hw.contact(corner);
+            const float height=scene_detail::guideSurfaceHeight(hw,corner,[&](V3 p){ return city.elevation(p.x,p.z); });
+            require(deck && deck->section==entry->section && std::abs(deck->height-height)<.001f,
+                    "M45 guide corner projected away from the tunnel deck");
+        }
+    }
+    bool cityStraight=false,airportStraight=false;
+    for (const auto& frame:route.frames) {
+        if (frame.speed<=40.f) continue;
+        if (std::abs(frame.metres-route.ends[Route::Centre])<1000.f) cityStraight=true;
+        if (frame.metres>route.ends.back()-1000.f) airportStraight=true;
+    }
+    require(cityStraight && airportStraight,"Unexpected city or airport speed cap on the guided route");
     // The full-width collector uses 4 m lanes. At the throat the route
     // transitions to the narrower connector, then stays in its right lane.
     const auto& ring=roads[bore.sourceHighway];

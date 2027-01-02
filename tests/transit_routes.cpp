@@ -1,4 +1,6 @@
 #include "traffic.hpp"
+#include "city_layout.hpp"
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
@@ -8,6 +10,24 @@ int main() try {
     static_assert(AmbientTraffic::governedSpeed(22.f,17.f)==17.f);
     static_assert(AmbientTraffic::governedSpeed(0.f,17.f)==0.f);
     AmbientTraffic::prepareNetwork();
+    // Both traffic and guided driving must use the centre of each
+    // unmarked half of the carriageway, even where local roads widen.
+    bool checkedClover=false;
+    for (const auto& road:cityLayout().streets()) {
+        if (road.travelDirection()) {
+            if (road.laneCenter(road.travelDirection()>0,0)!=0.f)
+                throw std::runtime_error("One-way traffic shifted away from the lane axis");
+            continue;
+        }
+        if (road.kind!=StreetKind::Local) continue;
+        const float halfLane=road.halfWidth*.5f;
+        if (std::abs(road.laneCenter(true,0)-halfLane)>.001f ||
+            std::abs(road.laneCenter(false,0)+halfLane)>.001f)
+            throw std::runtime_error("Local traffic is not midway between the divider and the curb");
+        if (road.name=="Clover Close" && std::abs(road.halfWidth-5.5f)<.01f)
+            checkedClover=true;
+    }
+    if (!checkedClover) throw std::runtime_error("Missing Clover Close two-way test section");
     unsigned failures=0;
     for (unsigned i=0;i<carModelCount;++i) {
         const auto model=CarClass(i);

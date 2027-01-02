@@ -44,7 +44,7 @@ struct Lane {
     }
     std::array<unsigned,2> adjacent{noLane,noLane};
     unsigned previous=noLane, junction=noLane;
-    float stopLineAhead{};
+    float stopLineAhead{},openFrom{};
     // Signed lateral limits in the direction of travel. During a legal
     // change the driver can use the whole carriageway, never its other half.
     float inside=1.94f,outside=1.94f;
@@ -122,6 +122,32 @@ struct Lane {
             chosen=rf::mix(a->station,b->station,fraction);
         }
         return chosen;
+    }
+
+    // On a bend the current tangent can run straight through the opposite
+    // lane. Only reject a possible blockage when the neighbour is parallel
+    // to the actual path and its full width and overhang will stay clear.
+    bool clearAlongside(const drive_clearance::Envelope& other,float hint,float halfWidth) const {
+        const float s=project(other.center,hint);
+        const float reach=other.length*.5f;
+        if (s<=reach || s+reach>=length()) return false;
+        const auto axis=heading(s);
+        if (std::abs(rf::dot(other.forward,axis))<.96f) return false;
+        const auto across=rf::normalized(rf::cross(axis,up));
+        const float lateral=rf::dot(other.center-at(s),across);
+        const float drift=rf::dot(other.velocity,across);
+        const float room=halfWidth+other.radius(across)+.46f;
+        if (std::abs(drift)>.6f || std::abs(lateral)<=room+.8f*std::abs(drift)) return false;
+        // The middle may be clear while the chord of a long box crosses
+        // the stripe. Check both ends against the curving road too.
+        for (const float end:{-reach,reach}) {
+            const auto corner=other.center+other.forward*end;
+            const auto p=project(corner,s);
+            const auto side=rf::normalized(rf::cross(heading(p),up));
+            const float edge=rf::dot(corner-at(p),side);
+            if (edge*lateral<=0.f || std::abs(edge)<halfWidth+other.width*.5f+.46f) return false;
+        }
+        return true;
     }
 };
 
@@ -243,6 +269,7 @@ struct TrafficNetwork {
             // candidate positions. Cars still need 38 m of lane separation.
             const float stride=lane.travel==Travel::Highway?34.f:lane.street && lane.street->tunnel?13.f:20.f;
             for (float station=10.f+unit(i)*6.f;station<lane.length()-9.f;station+=stride) {
+                if (station<lane.openFrom) continue;
                 const auto p=lane.at(station);
                 spawns[cell(p)].push_back({i,station,p});
             }
@@ -356,12 +383,20 @@ struct TrafficNetwork {
                 const float offset=street.laneCenter(forward,track);
                 spec.inside=street.travelDirection()?street.halfWidth:std::abs(offset);
                 spec.outside=street.halfWidth-std::abs(offset);
-                sample(lane,start,end,2.1f,[&](float distance) {
+                sample(lane,start,end,street.curved()?1.05f:2.1f,[&](float distance) {
                     const float station=forward?distance:street.length-distance;
                     auto p=street.at(station,offset);
                     p.y=city.streetElevation(street,station,offset);
                     return p;
                 });
+                // The airport Y fork has only one running lane at its mouth.
+                // Keep spawns and passing out of the painted shoulder until
+                // the outer lanes have opened, including room for the tail.
+                if (track && forward && street.airportExpress && source.motorwayFork &&
+                    !airport::throughParkway(city,source)) {
+                    const float full=approachMarkings(city,id,true).start+140.f;
+                    spec.openFrom=spec.project(street.at(full,offset),full-start)+9.f;
+                }
                 if (!street.rampDirection) {
                     // Store the limit at lane samples. This also covers streets that cross the beltway boundary.
                     spec.limit=float(streetSpeedLimitKph(city,spec.points.front().position))/3.6f;
@@ -923,7 +958,7 @@ bool AmbientTraffic::passObstruction(jsd::PhysicsWorld& world,TrafficCar& car,co
         const auto size=freightClass(vehicle.model);
         if (size && other.choices(car.airportDelivery,size).empty()) continue;
         const float station=other.project(ground,car.station*other.length()/lane.length());
-        if (other.length()-station<22.f || (other.freightOnly && !car.airportDelivery)) continue;
+        if (station<other.openFrom || other.length()-station<22.f || (other.freightOnly && !car.airportDelivery)) continue;
         // A previous decision in this same planning pass has already claimed
         // the adjacent lane. It may still be physically in its old lane.
         if (std::ranges::any_of(cars_,[&](const auto& n) {
@@ -1439,7 +1474,11 @@ void guideLane(jsd::PhysicsWorld& world,Vehicle& car,const Lane& lane,float hint
     const auto centre=motion.position-heading*origin-V3{0,car.spec().ride+car.setup.rideOffset,0};
     const float s=lane.project(centre,hint-origin);
     const auto offset=centre-lane.at(s);
-    if (offset.x*offset.x+offset.z*offset.z>1.3f*1.3f || std::abs(offset.y)>.65f) return;
+    // Reacquire the centre from anywhere inside a wide local lane after
+    // a turn. A displaced vehicle in a neighbouring lane must steer back.
+    const float capture=lane.travel==Travel::Street && lane.street && !inService?
+        std::clamp(lane.street->laneWidth()*.5f,1.3f,2.25f):1.3f;
+    if (offset.x*offset.x+offset.z*offset.z>capture*capture || std::abs(offset.y)>.65f) return;
     const auto tangent=lane.heading(s);
     const auto across=rf::normalized(rf::cross(tangent,up));
     const float along=rf::dot(tangent,heading);
@@ -1454,7 +1493,7 @@ void guideLane(jsd::PhysicsWorld& world,Vehicle& car,const Lane& lane,float hint
     const float angle=std::atan2(error,along);
     const float yawLimit=std::min(.028f,.52f*advance/car.spec().wheelbase);
     const float yaw=std::clamp(angle-std::clamp(angle,-.004f,.004f),-yawLimit,yawLimit);
-    if (std::abs(yaw)<.00001f && std::abs(correction)<.0001f) return;
+    if (std::abs(yaw)<.00001f && std::abs(correction)<.00001f) return;
     if (correction!=0.f) {
         motion.position+=across*correction;
         const float lateral=rf::dot(motion.velocity,across);
@@ -1622,7 +1661,7 @@ void AmbientTraffic::finishTick(jsd::PhysicsWorld& world) {
         const auto& lane=graph.lanes[car.lane];
         // Preserve the swept gap that passObstruction reserved, and do
         // not steer through the response to a new or sustained collision.
-        if (car.laneChangeSeconds<=0.f && car.impactCooldown<=0.f &&
+        if ((car.laneChangeSeconds<=0.f || car.laneError<.35f) && car.impactCooldown<=0.f &&
             !std::ranges::any_of(contacts,[&](const auto& contact) {
                 return contact.separationMetres<=0.f &&
                     (contact.a==car.vehicle.body || contact.b==car.vehicle.body);
@@ -1930,19 +1969,29 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
             if (gap<0.f) return;
             headway=std::min(headway,trafficSpacing::followingSpeed(gap,oldSpeeds[i],leaderSpeed,gripBrake,wet));
         };
-        const auto checkCrossing=[&](V3 position,V3 velocity,float length) {
-            const auto delta=position-positions[i];
+        const auto checkCrossing=[&](const Vehicle& other,bool followingRoad) {
+            const auto delta=other.state.position-positions[i];
             const float lateral=rf::dot(delta,right),along=rf::dot(delta,forward);
             if (std::abs(delta.y)>2.1f || std::abs(lateral)>11.f || along<0.f || along>75.f) return;
-            const float clear=(length+carLength)*.53f;
+            const auto velocity=other.state.velocity;
+            const float clear=(other.spec().length+carLength)*.53f;
             const float lateralSpeed=rf::dot(velocity,right);
             const float leaderSpeed=rf::dot(velocity,forward);
-            if (std::abs(lateral)<2.05f && std::abs(lateral+lateralSpeed*.50f)<2.55f)
-                follow(std::max(0.f,along-clear),std::max(0.f,leaderSpeed));
-            if (std::abs(lateral)<1.9f || std::abs(lateralSpeed)<1.05f || lateral*lateralSpeed>=0.f) return;
-            const float enter=(std::abs(lateral)-1.4f)/std::abs(lateralSpeed);
+            const bool mayFollow=std::abs(lateral)<2.05f && std::abs(lateral+lateralSpeed*.50f)<2.55f;
             const float closing=oldSpeeds[i]-leaderSpeed;
-            if (enter>.80f || closing<2.8f) return;
+            const bool mayCross=std::abs(lateral)>=1.9f && std::abs(lateralSpeed)>=1.05f &&
+                lateral*lateralSpeed<0.f && closing>=2.8f &&
+                std::abs(lateral)-1.4f<=.80f*std::abs(lateralSpeed);
+            if (!mayFollow && !mayCross) return;
+            if (followingRoad && car.laneError<.35f && car.laneChangeSeconds<=0.f &&
+                (lane.travel==Travel::Street || lane.travel==Travel::Highway || lane.travel==Travel::Ramp)) {
+                const auto nose=rf::transformVector(other.pose(1.f),{0,0,1});
+                if (lane.clearAlongside(drive_clearance::envelope(other,nose),car.station+along,
+                        vehicle.spec().width*.5f+car.laneError)) return;
+            }
+            if (mayFollow) follow(std::max(0.f,along-clear),std::max(0.f,leaderSpeed));
+            if (!mayCross) return;
+            const float enter=(std::abs(lateral)-1.4f)/std::abs(lateralSpeed);
             const float gap=along-closing*enter-clear;
             if (gap>=-1.2f && gap<2.5f+oldSpeeds[i]*.50f) {
                 crossing=true;
@@ -1966,7 +2015,9 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
                 }
             } else {
                 const float before=headway;
-                checkCrossing(positions[j],other.vehicle.state.velocity,other.vehicle.spec().length);
+                const bool parallel=(lane.street && lane.street==graph.lanes[other.lane].street) ||
+                    lane.adjacent[0]==other.lane || lane.adjacent[1]==other.lane;
+                checkCrossing(other.vehicle,parallel && other.laneChangeSeconds<=0.f && other.laneError<.35f);
                 if (headway<before && headway<2.f && oldSpeeds[j]<1.f) queue=true;
             }
         }
@@ -2014,7 +2065,7 @@ void AmbientTraffic::plan(jsd::PhysicsWorld& world,const Vehicle& player,const W
         const bool stationaryNearby=playerStopped && rf::flatDistance(playerGround,positions[i])<15.f && car.laneError<1.6f;
         const bool turningPast=stationaryNearby && lane.travel==Travel::Junction && lane.turnSignal &&
             rf::dot(forward,playerForward)<-.65f && oldSpeeds[i]<1.f;
-        if (!turningPast) checkCrossing(observer,player.state.velocity,player.spec().length);
+        if (!turningPast) checkCrossing(player,playerStopped);
         if (crossing && !car.sawCrossing) car.requestHorn(false);
         car.sawCrossing=crossing;
 

@@ -69,10 +69,10 @@ void Scene::drawNavigation(const Navigation& navigation) {
         auto& mesh=navigationMeshData_;
         mesh.vertices.clear();
         const auto& city=cityLayout();
-        const auto height=[&](V3 p) {
-            if (const auto deck=city.highway().contact(p,.07f)) return deck->height;
+        const auto pavement=[&](V3 p) {
             return city_?city_->pavingGrid.elevation(city,p):city.elevation(p.x,p.z);
         };
+        const auto height=[&](V3 p) { return guideSurfaceHeight(city.highway(),p,pavement); };
         const auto fade=[](float distance) {
             return smooth(-1.2f,4.f,distance)*(1.f-smooth(116.f,Navigation::projectionRange,distance));
         };

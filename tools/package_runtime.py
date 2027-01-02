@@ -15,7 +15,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from build_versions import read_version
 from check_assets import (BUILDING_TEXTURES, CAREER_ACTORS, CAREER_ROSTER, FACADE_TEXTURES, STARTUP_ART,
-                          building_edge, check_cooked_size, check_game, check_vehicles, check_world)
+                          body_kit_inputs, building_edge, check_body_kit, check_cooked_size,
+                          check_game, check_vehicles, check_world)
 
 
 GAME = Path(__file__).resolve().parents[1]
@@ -195,6 +196,11 @@ def vehicle_payload(glb_cars):
         if checksum.hexdigest() != row["sha256"]:
             raise ValueError(f"Damaged generated vehicle {name}. Reconfigure the build to regenerate it.")
         files[name] = path
+    # These are already in the cooked car's coordinate space. Passing them
+    # through the vehicle cooker would generate a second roster entry.
+    for name, path in body_kit_inputs(VEHICLE_ASSETS/"vehicles/body", manifest).items():
+        check_body_kit(path)
+        files["vehicles/body/"+name] = path
     return files
 
 
@@ -202,6 +208,8 @@ def loose_vehicles(out, glb_cars):
     # The cooker publishes replacements with os.replace. Link only generated
     # GLBs, never editable audio or source models. Do not copy over old links.
     import errno
+    if (out/"vehicles/body").resolve() == (VEHICLE_ASSETS/"vehicles/body").resolve():
+        raise ValueError("Keep the staged vehicles separate from editable vehicle assets.")
     files = vehicle_payload(glb_cars)
     out.mkdir(parents=True, exist_ok=True)
     links = saved = 0
@@ -211,7 +219,9 @@ def loose_vehicles(out, glb_cars):
         for name, path in files.items():
             dest = staging/name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if name.startswith("vehicles/"):
+            # Only top-level GLBs come from the disposable cooker cache.
+            # Always copy the editable body packs under vehicles/body.
+            if Path(name).parent == Path("vehicles"):
                 try:
                     os.link(path, dest)
                 except OSError as exc:
@@ -236,6 +246,10 @@ def loose_vehicles(out, glb_cars):
             if dest.exists() and dest.samefile(staging/name):
                 continue
             os.replace(staging/name, dest)
+        # A standalone restage may reuse an output folder after a roster change.
+        for path in (out/"vehicles/body").glob("*.glb"):
+            if path.relative_to(out).as_posix() not in files:
+                path.unlink()
     print(f"relay-assets linked {links} cooked vehicles, avoided {saved:,} bytes "
           f"of copies, copied {needed:,} bytes.", flush=True)
 

@@ -42,6 +42,28 @@ void animationClock() {
     require(!clock.sample(start+3001ms) && clock.sample(start+3002ms,true),"Failed forced capture");
     require(!clock.sample(start+3003ms),"Catch-up burst after capture");
 }
+void slowAnimationClock() {
+    for (bool benchmark:{false,true}) {
+        relay::LoadingClock clock;
+        auto now=Clock::time_point{};
+        require(clock.sample(now),"Missing first preview frame");
+        for (int cycle=0;cycle<40;++cycle) {
+            for (auto period:{50ms,100ms}) {
+                clock.presented(now+period-16ms,benchmark);
+                now+=period;
+                require(clock.sample(now),"Missed a slow preview frame");
+            }
+        }
+        require(std::abs(clock.elapsed-relay::LoadingShot::interval)<.001f,
+                "Rendering below 30 fps stretched the loading shot");
+        now+=150ms;
+        require(clock.sample(now) && clock.delta<=.1f,"Slow preview exceeded the lens step");
+        now+=2s;
+        require(clock.sample(now) && clock.delta<=1.f/30.f,"Preview jumped after a pause");
+        require(!clock.sample(now+1ms) && clock.sample(now+50ms) &&
+                std::abs(clock.delta-.05f)<.001f,"Preview caught up after a pause");
+    }
+}
 void loadingBudget() {
     relay::LoadingClock clock;
     auto start=Clock::time_point{};
@@ -162,6 +184,7 @@ void previewJobs() {
 }
 int main() try {
     animationClock();
+    slowAnimationClock();
     loadingBudget();
     cacheIntegrity();
     previewJobs();

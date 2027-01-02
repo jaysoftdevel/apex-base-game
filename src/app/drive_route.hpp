@@ -155,12 +155,11 @@ struct Itinerary {
             const auto& prev=*(next-1);
             return rf::mix(prev.position,next->position,(s-prev.metres)/(next->metres-prev.metres));
         };
-        // Slow for bends, then enforce acceleration and braking constraints in
-        // both directions. Keep motorway speeds on the airport approach.
+        // The centre and airport approach use the normal open-road envelope.
+        // Leave the actual pace to curvature, braking, traffic and the car.
         for (auto& p:line) {
             const auto s=sectorAt(p.metres);
-            const bool local=s=="City centre" || s=="Southhaven" || p.metres>=ends.back()-1100.f;
-            const float top=local?37.f:s=="Hills" || s.starts_with("Stadium ")?50.f:76.f;
+            const float top=s=="Southhaven"?37.f:s=="Hills" || s.starts_with("Stadium ")?50.f:76.f;
             const auto bend=rf::length(pointAt(p.metres-10.f)+pointAt(p.metres+10.f)-p.position*2.f);
             p.limit=std::clamp(std::sqrt(1000.f/std::max(bend,.01f)),6.f,top);
         }

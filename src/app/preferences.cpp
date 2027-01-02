@@ -1,4 +1,5 @@
 #include "preferences.hpp"
+#include "car_expansions.hpp"
 #include "paint_finishes.hpp"
 #include "legacy_vehicle_limits.hpp"
 #include "sdl_game.hpp"
@@ -76,6 +77,18 @@ CarClass benchmarkCar(const std::filesystem::path& directory,std::optional<CarCl
     }
     // Migrate existing profiles. An absent/invalid save retains the old default.
     return savedModel && playableCar(*savedModel)?*savedModel:fallback;
+}
+
+static std::string sandboxExpansions(CarClass model,std::span<const Tune> tuning,
+    std::span<const WorkshopProgress> workshop,std::span<const BodyProgress> body) {
+    expansions::Report report(model);
+    const BodyProgress factory;
+    for (auto car:playableCars) {
+        const auto i=unsigned(car);
+        if (i<tuning.size() && i<workshop.size())
+            report.add(car,i<body.size()?body[i]:factory,tuning[i],workshop[i]);
+    }
+    return report.finish();
 }
 
 Preferences loadPreferences(const std::filesystem::path& path) {
@@ -195,8 +208,7 @@ Preferences loadPreferences(const std::filesystem::path& path) {
             for (unsigned car=0;car<savedCars;++car) {
                 for (unsigned part=0;part<(expandedBody?bodyPartCount:originalBodyPartCount);++part) {
                     unsigned installed=0,mask=0;
-                    if (!(in>>installed>>mask) || installed>=bodyOptionCount || mask>=(1u<<bodyOptionCount) ||
-                        !(mask&1u) || !(mask&(1u<<installed))) return {};
+                    if (!(in>>installed>>mask) || !expansions::validOption(BodyPart(part),installed,mask)) return {};
                     if (currentRoster && car<carCount) {
                         result.body[car].installed.options[part]=static_cast<unsigned char>(installed);
                         result.body[car].owned[part]=static_cast<unsigned char>(mask);
@@ -372,9 +384,13 @@ Preferences loadPreferences(const std::filesystem::path& path) {
         }
         result.workshop[i].includeInstalled(CarClass(i),result.tuning[i]);
     }
-    for (auto& car:result.body) car.retainPaint();
+    // Only the retired, non-indexed roster loses obsolete body IDs.
+    if (!currentRoster) for (auto& car:result.body) car.retainPaint();
     if (currentRoster && playableCar(CarClass(model))) result.savedModel=m.model;
     m.tune=result.tuning[unsigned(m.model)];
+    expansions::repair(path/"preferences.txt",[&] {
+        return sandboxExpansions(m.model,result.tuning,result.workshop,result.body);
+    },jsd::project::atomicWrite);
     return result;
 }
 
@@ -432,7 +448,7 @@ void writePreferences(const std::filesystem::path& file,const MenuState& m,
             }
         }
     }
-    jsd::project::atomicWrite(file,out.str());
+    expansions::commit(file,out.str(),sandboxExpansions(m.model,tuning,workshop,body),jsd::project::atomicWrite);
 }
 
 } // namespace relay::app

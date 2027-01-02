@@ -35,6 +35,14 @@ def vehicle_roots(folder):
     return (folder,)
 
 
+def is_body_asset(relative):
+    """Reserve vehicles/body for pre-fitted parts in loose and exported fleets."""
+    # ZIP exports may be rooted at the vehicles folder or its component.
+    # Compare directory names so a playable car called body.glb stays valid.
+    path = relative.as_posix().casefold().removeprefix('car-assets/').removeprefix('vehicle-zips/')
+    return path.startswith(('body/', 'assets/vehicles/body/'))
+
+
 def folder_role(name):
     return ROLE_FOLDERS.get(re.sub(r'[-_ ]+', '-', name.casefold()))
 
@@ -134,7 +142,7 @@ def scan(folder, output):
         if output in p.parents or not p.is_file() or p.name.startswith('._'):
             continue
         rel = p.relative_to(folder)
-        if '__MACOSX' in rel.parts or p.suffix.lower() not in ('.glb', '.json'):
+        if is_body_asset(rel) or '__MACOSX' in rel.parts or p.suffix.lower() not in ('.glb', '.json'):
             continue
         if p.is_symlink() or p.resolve() != p or any(c in rel.as_posix() for c in '\\:*?"<>|'):
             raise ValueError(f'Use regular files with portable names: {p}')

@@ -1,5 +1,5 @@
 """Discover loose and packaged vehicle sources without changing car-assets."""
-from zip_vehicles import JoinedZip, MARK, folder_role, vehicle_role, vehicle_roots
+from zip_vehicles import JoinedZip, MARK, folder_role, is_body_asset, vehicle_role, vehicle_roots
 from contextlib import contextmanager
 import io
 import re
@@ -107,7 +107,7 @@ def archived_models(path, folders=()):
                     or any(ord(c) < 32 for c in name) or name != info.filename
                     or stat.S_ISLNK(info.external_attr >> 16)):
                 raise ValueError(f'Unsafe vehicle ZIP entry {path}!/{name!r}')
-            if part.suffix.lower() not in ('.glb', '.json'):
+            if is_body_asset(part) or part.suffix.lower() not in ('.glb', '.json'):
                 continue
             if (info.flag_bits & 1 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                     or part.name.rstrip(' .') != part.name or reserved_filename(part.name)
@@ -142,7 +142,9 @@ def source_paths(folder, roots):
             continue
         for path in sorted(root.rglob('*')):
             rel = path.relative_to(root)
-            if rel.parts[0] == '_github' or '__MACOSX' in rel.parts or path.name.startswith('._'):
+            # Pre-fitted kits must not count as a local fleet. A checkout
+            # containing only body/ still restores its cars from the ZIPs.
+            if is_body_asset(rel) or rel.parts[0] == '_github' or '__MACOSX' in rel.parts or path.name.startswith('._'):
                 continue
             # Only ZIPs belong to the component export. Do not treat stray
             # unpacked copies or the component's other assets as new models.

@@ -146,36 +146,32 @@ struct FixtureOptics {
     static void filter(gfx::Light& light,float distance,float range,bool economy);
 };
 
-// Evaluate the whole cone so a strip just above the windscreen still
-// illuminates the road. A descending approach can see below eye level.
+// The ceiling diffusers are emissive meshes. Submit only the shared
+// downlights and the small sign projectors. No sprites at the virtual
+// pool centres or queries out to the full exterior bulb range.
 template<class Submit>
-void drawTunnelLights(const WorldArt& world,const FixtureOptics& optics,unsigned tier,bool showOptics,Submit submit,
+void drawTunnelLights(const WorldArt& world,const FixtureOptics& optics,unsigned tier,bool /*showOptics*/,Submit submit,
                       const RuntimeBudget& budget={}) {
     const auto& view=optics.view;
-    const float pool=lampPools(tier,budget).tunnel;
-    // Keep tiny sign projectors readable. Ceiling strips have a separate
-    // pool range and retain the original diffuse emitters above the road.
-    const float signs=streetPoolReach(tier);
-    queryLampCones(world.tunnelLightVisibility,view,showOptics?optics.reach:signs,[&](unsigned index,int planes) {
+    const float pool=std::clamp(lampPools(tier,budget).tunnel,134.f,400.f);
+    const float signs=std::min(streetPoolReach(tier),320.f);
+    queryLampCones(world.tunnelLightVisibility,view,std::max(pool,signs),[&](unsigned index,int) {
         const auto& source=world.tunnelLights[index];
-        // Keep the depth-tested diffuser glow independent of pool range
-        // and of the dusk sensor. Shielded sign lights have no visible bulb.
-        const bool strip=source.direction.y<-.9f;
-        if (showOptics && strip) optics.emit(source,1.f,.72f,planes);
-        const float reach=strip?pool:signs;
+        const bool downlight=source.direction.y<-.9f;
+        const float reach=downlight?pool:signs;
         const float squared=lightDistanceSquared(view.origin,source.position);
         if (squared>=reach*reach) return;
         const float d=std::sqrt(squared);
-        const float weight=lampPoolFade(d,reach);
+        // A broad fade spans at least eight pools, even on Minimal.
+        // Avoid a moving bright edge across the tunnel floor.
+        const float weight=downlight?1.f-smooth(.46f*reach,reach,d):lampPoolFade(d,reach);
         if (weight<=0.f) return;
         auto light=source;
         light.intensity*=weight;
         light.castShadow=false;
         light.contactShadowReach=0.f;
         light.stableDirectLighting=true;
-        const bool simple=strip && budget.active();
-        FixtureOptics::filter(light,d,simple?std::min(reach,budget.minimal()?72.f:108.f):reach,false);
-        if (simple) light.fogScattering=light.lensFlare=0.f;
+        if (!downlight) FixtureOptics::filter(light,d,reach,budget.active());
         submit(light);
     });
 }

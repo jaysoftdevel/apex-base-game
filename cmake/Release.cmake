@@ -40,7 +40,11 @@ function(relay_pack component assets)
     if(component STREQUAL "vehicle")
         file(GLOB_RECURSE inputs LIST_DIRECTORIES false CONFIGURE_DEPENDS
             "${assets}/audio/*.wav" "${assets}/audio/profile.txt")
-        list(APPEND inputs ${glb_runtime})
+        # The body pack inventory is independent of the vehicle source cooker.
+        # Rebuild the release pack after a panel change, addition or removal.
+        file(GLOB body_kits LIST_DIRECTORIES false CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/car-assets/assets/vehicles/body/*.glb")
+        list(APPEND inputs ${glb_runtime} ${body_kits})
     else()
         file(GLOB_RECURSE inputs LIST_DIRECTORIES false CONFIGURE_DEPENDS "${assets}/*")
     endif()

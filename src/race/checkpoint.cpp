@@ -12,6 +12,7 @@
 #include <numeric>
 #include <tuple>
 #include <utility>
+#include <vector>
 #include "race/timing.hpp"
 
 namespace relay {
@@ -97,6 +98,8 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
     if (!(in>>count>>countdown_>>elapsed_>>afterPlayer_>>waterRecoveries_) || count!=racers.size() ||
         !within(countdown_,0.f,3.65f) || !std::isfinite(elapsed_) || elapsed_<0 || elapsed_>1e8 ||
         !within(afterPlayer_,0.f,float(elapsed_))) invalid();
+    std::vector<bool> discardFitment;
+    discardFitment.reserve(racers.size());
     const float maxDistance=track.length()*float(laps_+2u)+100.f;
     for (auto& racer:racers) {
         auto& v=racer.vehicle;
@@ -117,6 +120,7 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         if (!trafficModel && model>=(previousRoster?sourceSlots:checkpointCarSlots(format))) invalid();
         const bool changedModel=!previousRoster && model!=unsigned(v.model);
         if (changedModel && !migrateFleet) invalid();
+        discardFitment.push_back(changedModel);
         const auto& spec=v.spec();
         const auto source=changedModel?(trafficModel?carSpec(CarClass(model)):checkpointVehicleSpec(CarClass(model))):spec;
         const bool legacyRival=rival && migrateFleet;
@@ -137,10 +141,10 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
             v.rpm=rf::clamp(v.rpm,source.idle,source.redline*1.10f);
             v.nitrousKg=std::min(v.nitrousKg,v.setup.nitrousCapacity);
         }
-        for (auto& option:v.bodyStyle.options) {
+        for (unsigned part=0;part<bodyPartCount;++part) {
             unsigned index{};
-            if (!(in>>index) || index>=bodyOptionCount) invalid();
-            option=static_cast<unsigned char>(index);
+            if (!(in>>index) || index>=bodyOptionsFor(BodyPart(part))) invalid();
+            v.bodyStyle.options[part]=static_cast<unsigned char>(index);
         }
         v.bodyStyle.paint=0;
         v.bodyStyle.finishes={};
@@ -224,8 +228,12 @@ void Race::readCheckpoint(std::istream& in,RaceCheckpoint format,bool migrateFle
         if (!(in>>tag) || tag!="PART_FINISHES") invalid();
         for (auto& racer:racers) if (!readPartFinishes(in,racer.vehicle.bodyStyle)) invalid();
     }
-    if (migrateFleet)
-        for (auto& racer:racers) racer.vehicle.bodyStyle.retainPaint();
+    // Resuming a current car is not a migration. Discard old parts only
+    // when the checkpoint predates stable IDs or a vehicle was replaced.
+    if (migrateFleet) {
+        for (unsigned i=0;i<racers.size();++i)
+            if (previousRoster || discardFitment[i]) racers[i].vehicle.bodyStyle.retainPaint();
+    }
 }
 
 } // namespace relay

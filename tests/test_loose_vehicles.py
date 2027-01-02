@@ -1,7 +1,9 @@
 """Regression cases for relay-assets, including Windows disk pressure."""
 from pathlib import Path
 import errno
+import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 import package_runtime as pack
+import check_assets
+import prebuild_cars
 import zip_vehicles as zips
 from vehicle_inputs import vehicle_inputs
 if __package__:
@@ -93,6 +97,110 @@ class VehicleSources(unittest.TestCase):
             (self.packed/name).rename(self.root/role/Path(name).name)
         self.assertEqual({v.member: v.role for v in vehicle_inputs(self.root)},
                          {'legacy.glb': 'npc', 'player/coach.glb': 'pt'})
+
+
+class BodyPacks(unittest.TestCase):
+    def setUp(self):
+        tree = tempfile.TemporaryDirectory()
+        self.addCleanup(tree.cleanup)
+        self.root = Path(tree.name)
+        self.assets = self.root/'car-assets/assets'
+        fleet = self.assets/'vehicles'
+        fleet.mkdir(parents=True)
+        fixture(fleet/'local.glb', 'local')
+        self.compiled = self.root/'build/glb-cars'
+        prebuild_cars.build(fleet, self.compiled, self.root/'slots.json')
+        self.source = fleet/'body/glb-local.glb'
+        self.source.parent.mkdir()
+        self.out = self.root/'staged'
+        self.dest = self.out/'vehicles/body/glb-local.glb'
+        source = patch.object(pack, 'VEHICLE_ASSETS', self.assets)
+        source.start()
+        self.addCleanup(source.stop)
+
+    def body(self, vehicle='glb-local', duplicate=False):
+        fixture(self.source, vehicle)
+        raw = self.source.read_bytes()
+        split = 20 + struct.unpack_from('<I', raw, 12)[0]
+        doc = json.loads(raw[20:split])
+        doc['asset']['extras'] = dict(bodyKitVersion=1, vehicle=vehicle)
+        names = [f'{part}_{i}' for part in ('front', 'rear', 'skirts', 'wing', 'hood', 'arches')
+                 for i in range(1, 7 if part == 'hood' else 4)]
+        if duplicate:
+            names[-1] = names[0]
+        doc['nodes'] = [dict(name=name, mesh=i) for i, name in enumerate(names)]
+        doc['meshes'] *= len(names)
+        doc['scenes'][0]['nodes'] = list(range(len(names)))
+        encoded = json.dumps(doc).encode()
+        encoded += b' '*(-len(encoded)%4)
+        self.source.write_bytes(struct.pack('<4sIII4s', b'glTF', 2, 20+len(encoded)+len(raw)-split,
+                                            len(encoded), b'JSON') + encoded + raw[split:])
+
+    def test_loose_and_packed_body_inventory(self):
+        self.body()
+        self.source.with_name('glb-removed.glb').write_bytes(b'not in this build')
+        self.assertEqual(check_assets.body_kit_inputs(self.source.parent, {'glb-local': {'role': 'npc'}}), {})
+        pack.loose_vehicles(self.out, self.compiled)
+        self.assertEqual(self.source.read_bytes(), self.dest.read_bytes())
+        self.assertFalse(self.dest.samefile(self.source))
+        check_assets.check_vehicles(self.out, runtime=True)
+        archive = self.root/'relay-vehicles.pak'
+        pack.pack_component('vehicle', archive, glb_cars=self.compiled)
+        data = archive.read_bytes()
+        _, _, count, offset = pack.HEADER.unpack_from(data)
+        ids = {row[0] for row in pack.ENTRY.iter_unpack(data[offset:])}
+        self.assertEqual(count, 2)
+        self.assertEqual(ids, {pack.identifier('vehicles/glb-local.glb'),
+                               pack.identifier('vehicles/body/glb-local.glb')})
+        self.source.unlink()
+        pack.loose_vehicles(self.out, self.compiled)
+        self.assertFalse(self.dest.exists())
+
+    def test_invalid_kit_preserves_previous_stage(self):
+        self.body()
+        pack.loose_vehicles(self.out, self.compiled)
+        old = self.dest.read_bytes()
+        self.body(vehicle='glb-wrong')
+        with self.assertRaisesRegex(ValueError, 'metadata'):
+            pack.loose_vehicles(self.out, self.compiled)
+        self.body(duplicate=True)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            pack.loose_vehicles(self.out, self.compiled)
+        self.assertEqual(self.dest.read_bytes(), old)
+
+    def test_kits_are_never_players_or_vehicle_exports(self):
+        self.body()
+        fleet = self.assets/'vehicles'
+        model = fleet/'local.glb'
+        with_stats(model)
+        self.assertEqual([v.path for v in vehicle_inputs(fleet)], [model])
+        self.assertEqual([v.path for v in vehicle_inputs(self.assets.parent)], [model])
+        export = self.assets.parent/'vehicle-zips/assets/vehicles'
+        zips.make_zips(fleet, export)
+        self.assertEqual(list(export.rglob('*.zip')), [export/'local.zip'])
+        # A ZIP-only checkout can still contain the editable body GLBs.
+        model.unlink()
+        self.assertEqual([v.path for v in vehicle_inputs(fleet)], [export/'local.zip'])
+        cars = prebuild_cars.build(fleet, self.compiled, self.root/'slots.json')
+        self.assertEqual(list(cars), ['glb-local'])
+        self.assertTrue(self.source.is_file())
+
+    def test_mixed_archive_ignores_body_subtree(self):
+        self.body()
+        fleet = self.assets/'vehicles'
+        model = fleet/'local.glb'
+        with zipfile.ZipFile(fleet/'fleet.zip', 'w') as archive:
+            archive.write(model, 'assets/vehicles/player/local.glb')
+            archive.write(self.source, 'assets/vehicles/body/glb-local.glb')
+        model.unlink()
+        self.assertEqual([v.member for v in vehicle_inputs(fleet)], ['assets/vehicles/player/local.glb'])
+
+    def test_loose_output_cannot_replace_the_source_tree(self):
+        self.body()
+        before = self.source.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'separate'):
+            pack.loose_vehicles(self.assets, self.compiled)
+        self.assertEqual(self.source.read_bytes(), before)
 
 
 class LooseVehicles(unittest.TestCase):

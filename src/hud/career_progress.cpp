@@ -51,7 +51,7 @@ Choice Interface::careerProgress(const Career& profile,const UiInput& input,int&
         label(stages[2],x+329.f,371.f,11.f,muted,Mono);
     };
     const auto row=[&](float x,unsigned index,std::string_view name,std::array<unsigned,3> levels) {
-        const float y=397.f+float(index)*31.f;
+        const float y=397.f+float(index)*22.5f;
         label(name,x+19.f,y,13.f,white);
         renderer_.line(x+236.f,y+9.f,x+346.f,y+9.f,locked,1.f);
         for (unsigned step=0;step<levels.size();++step) {
@@ -63,7 +63,7 @@ Choice Interface::careerProgress(const Career& profile,const UiInput& input,int&
         }
     };
     constexpr std::array<std::string_view,3> stages{"BASIC","PERF","RACE"};
-    constexpr std::array<std::string_view,3> bodyStages{"TRIM","SPORT","PRO"};
+    constexpr std::array<std::string_view,3> bodyStages{"STREET","SPORT","CIRCUIT"};
     struct BranchPart { UpgradePart part; std::string_view name; };
     constexpr std::array<BranchPart,4> powertrain{{{UpgradePart::Engine,"Engine"},{UpgradePart::Transmission,"Transmission"},
         {UpgradePart::Supercharger,"Supercharger"},{UpgradePart::Nitrous,"Nitrous"}}};

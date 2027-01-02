@@ -18,6 +18,7 @@
 #include "scene/windshield_weather.hpp"
 #include "surface_maps.hpp"
 #include "vehicle_art.hpp"
+#include "body_focus.hpp"
 #include "world_art.hpp"
 #include <future>
 
@@ -75,7 +76,7 @@ public:
                        const OrbitInput& input={},float dt=1.f/60.f,const BodyStyle& style={},float rideOffset=0.f,
                        CarClass model=productionCar,std::optional<Facility> showroom={},
                        std::optional<WorkshopRoom> workshop={},bool headlights=false,const Damage* wear=nullptr,
-                       const GarageSite* site=nullptr,bool livePreview=false);
+                       const GarageSite* site=nullptr,bool livePreview=false,BodyFocus inspection={});
     gfx::Camera race(const Race&,RaceEffects&,CameraView view,float alpha,float dt,const OrbitInput& orbit={},
                      const gfx::Camera* filmCamera=nullptr,bool frontView=false,const Navigation* navigation=nullptr,
                      std::optional<CareerCharacter> character=std::nullopt,bool preloadView=false,
@@ -286,6 +287,11 @@ private:
         float distance=1.f,x{},y{};
         void apply(const OrbitInput&,V3& eye,V3& target);
     } titleFraming_,garageFraming_;
+    struct {
+        BodyShot shot=BodyShot::Normal;
+        float turn{},tilt{},scale=1.f,x{},y{};
+        BodyStyle style;
+    } bodyCamera_;
     CameraOrbit orbit_,titleOrbit_;
     bool cut_=true,frontView_{},cockpitOrbit_{};
 };

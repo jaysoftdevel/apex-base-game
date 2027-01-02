@@ -204,7 +204,7 @@ Choice Interface::menu(Screen screen,const MenuState& m,const Championship& seri
         rows={{"Engine map",upper(power[m.tune.power]),true},
               {"Aero balance",upper(aero[m.tune.aero]),true},{"Efficiency",upper(economy[m.tune.efficiency]),true},
               {"Performance upgrades",site && m.careerMode?upper(access.grade):std::string{}},
-              {m.careerMode?"Body workshop":"Paint studio",site && m.careerMode?"USE A BODY SHOP":"",
+              {"Body workshop",site && m.careerMode?"USE A BODY SHOP":"",
                 false,!m.careerMode || !site},
               {m.driveInGarage?"Return to driving":"Back",""}};
         if (modelSelector) {

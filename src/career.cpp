@@ -1,4 +1,5 @@
 #include "career.hpp"
+#include "car_expansions.hpp"
 #include "paint_finishes.hpp"
 #include "legacy_vehicle_limits.hpp"
 #include <jsd/project.hpp>
@@ -349,6 +350,14 @@ void Career::write(std::ostream& out) const {
         writePartFinishes(out,entry.body.installed)<<'\n';
     }
 }
+static std::string careerExpansions(const Career& career) {
+    expansions::Report report(career.active(),careerProfile(career.character()).name,unsigned(career.character()));
+    for (auto model:playableCars)
+        if (const auto* owned=career.owned(model))
+            report.add(model,owned->body,owned->tune,owned->workshop);
+    return report.finish();
+}
+
 void Career::save(const std::filesystem::path& path) const {
     std::ostringstream out;
     out.precision(std::numeric_limits<float>::max_digits10);
@@ -368,7 +377,7 @@ void Career::save(const std::filesystem::path& path) const {
             }
         }
     }
-    jsd::project::atomicWrite(path,out.str());
+    expansions::commit(path,out.str(),careerExpansions(*this),jsd::project::atomicWrite);
 }
 std::optional<Career> Career::load(const std::filesystem::path& path) {
     if (!std::filesystem::exists(path)) return {};
@@ -376,6 +385,7 @@ std::optional<Career> Career::load(const std::filesystem::path& path) {
     auto game=read(in);
     std::string remainder;
     if (in>>remainder) throw std::runtime_error("Invalid career save contents");
+    expansions::repair(path,[&] { return careerExpansions(game); },jsd::project::atomicWrite);
     return game;
 }
 Career Career::read(std::istream& in) {
@@ -429,8 +439,7 @@ Career Career::read(std::istream& in) {
         if (!removed && playableCar(model)) car.workshop.includeInstalled(model,car.tune);
         for (unsigned part=0;part<(format>=3?bodyPartCount:originalBodyPartCount);++part) {
             unsigned installed{},owned{};
-            if (!(in>>installed>>owned) || installed>=bodyOptionCount || owned>=1u<<bodyOptionCount ||
-                !(owned&1u) || !(owned&(1u<<installed)))
+            if (!(in>>installed>>owned) || !expansions::validOption(BodyPart(part),installed,owned))
                 throw std::runtime_error("Invalid saved body parts");
             car.body.installed.options[part]=static_cast<unsigned char>(installed);
             car.body.owned[part]=static_cast<unsigned char>(owned);

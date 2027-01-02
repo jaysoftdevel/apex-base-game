@@ -135,7 +135,7 @@ private:
     void startCareerRace();
     void recordCareerCar(bool updatePosition=true);
     void refuel(const FuelSite&);
-    void saveCareer(bool periodic=false);
+    bool saveCareer(bool periodic=false);
     void checkCareerAutosave(bool flush=false);
     WorkshopProgress& performanceParts();
     BodyProgress& bodyPartsForCar();
@@ -162,7 +162,7 @@ private:
     void refreshSaveActions();
     bool saveSession(bool manual);
     void loadSession(bool manual);
-    void savePrefs() const;
+    bool savePrefs() const;
     void saveSeries();
     std::unique_ptr<CityBuild> joinCityPreload(const Race*,const LoadingProgress&,std::size_t& overlapped);
     void prepareCity(std::optional<V3> start={},Race* race=nullptr,float radius=CityBuild::entryRadius);
@@ -209,6 +209,9 @@ private:
     std::optional<RaceRules> activeRules_;
     Screen eventReturn_=Screen::Career,repairReturn_=Screen::Race,paintReturn_=Screen::Garage;
     unsigned paintSelection_{},bodyCategory_{};
+    unsigned bodyView_{};
+    BodyMaterial bodyMaterial_=BodyMaterial::BodyColor;
+    bool compareBody_{},bodyPack_{};
     const GarageSite* activeWorkshop_{};
     const GarageSite* activeRepair_{};
     std::optional<std::pair<V3,V3>> careerPosition_;

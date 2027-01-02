@@ -17,7 +17,7 @@ import package_runtime as packages
 
 
 def with_stats(glb):
-    stats = Path(__file__).resolve().parents[1]/'car-assets/assets/vehicles/player/11-Pico.stats.json'
+    stats = Path(__file__).resolve().parents[1]/'car-assets/assets/vehicles/player/01-Pico.stats.json'
     glb.with_suffix('.stats.json').write_bytes(stats.read_bytes())
 
 
@@ -268,6 +268,55 @@ class Cars(unittest.TestCase):
             reduced = reduce_mesh(p, uv, triangles, cell, frozen)
             np.testing.assert_array_equal(reduced, triangles)
             self.assertLess(len(reduce_mesh(p, uv, triangles, cell)), len(triangles))
+
+    def test_reflective_lods_preserve_normals_uvs_and_protected_samples(self):
+        import numpy as np
+        from glb_vehicle import reduce_mesh
+
+        # Three nearby samples of a panel, the return edge facing the other
+        # way and a separate UV island all land in the same three grid cells.
+        face = np.array([[0., 0., 0.], [.266, 0., 0.], [0., .266, 0.]])
+        p = np.vstack([face+[-.003, 0, 0], face, face+[.003, 0, 0],
+                       face+[0, 0, -.002], face+[0, 0, .001]])
+        uv = np.zeros((len(p), 2))
+        uv[12:] = .6
+        n = np.tile([0., 0., 1.], (len(p), 1))
+        n[9:12] *= -1
+        faces = np.tile(np.arange(len(p)).reshape(-1, 3), (40, 1))
+        original = faces.copy()
+        self.assertIs(reduce_mesh(p, uv, faces, 0, panel_normals=n), faces)
+        for cell in (.014, .038):
+            reduced = reduce_mesh(p, uv, faces, cell, deduplicate=True, panel_normals=n)
+            # Retain the central sample and orient both skins consistently.
+            np.testing.assert_array_equal(reduced, [[3, 4, 5], [11, 10, 9], [12, 13, 14]])
+            frozen = np.arange(len(p)) < 3
+            guarded = reduce_mesh(p, uv, faces, cell, frozen, panel_normals=n)
+            np.testing.assert_array_equal(guarded[0], [0, 1, 2])
+            self.assertTrue(np.all((n[guarded]*n[faces]).sum(axis=2) >= .9))
+        np.testing.assert_array_equal(faces, original)
+
+    def test_spar_factory_plate_atlas_is_removed_only_for_known_exports(self):
+        import spar_body
+
+        # Exercise the exact digest gate without bundling the 75 MB model.
+        class Export:
+            def __len__(self):
+                return 75074828
+
+        for digest in (*spar_body.STANDALONE, '0'*64):
+            pbr = {'baseColorTexture': {'index': 0}}
+            doc = dict(materials=[dict(pbrMetallicRoughness=pbr)],
+                       images=[{}], textures=[{}], bufferViews=[dict(byteOffset=4)],
+                       buffers=[dict(byteLength=8)])
+            with patch.object(spar_body.hashlib, 'sha256') as sha:
+                sha.return_value.hexdigest.return_value = digest
+                binary = spar_body.upgrade(doc, Export(), b'bodylogo')
+            known = digest in spar_body.STANDALONE
+            self.assertEqual(binary, b'body' if known else b'bodylogo')
+            self.assertEqual(doc['buffers'][0]['byteLength'], len(binary))
+            self.assertEqual('baseColorTexture' in pbr, not known)
+            for key in ('textures', 'images', 'bufferViews'):
+                self.assertEqual(bool(doc[key]), not known)
 
     def test_truck_panels_keep_both_skins_at_distance(self):
         import numpy as np

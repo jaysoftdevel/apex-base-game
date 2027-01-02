@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "body_aim.hpp"
 #include "driving_optics.hpp"
 #include "loading_cinema.hpp"
 #include "vehicle_contacts.hpp"
@@ -119,7 +120,8 @@ void Scene::applyLens(gfx::Camera& camera,Shot shot,float dt,float subjectDistan
 
 void Scene::drawGarageVehicle(WorldArt& room,const gfx::Camera& camera,gfx::Environment environment,V3 pivot,
                               CarClass model,const VehicleLook& look,float rideOffset,bool cinema,bool livePreview) {
-    const unsigned detail=cinema?3u:options_.geometry;
+    const unsigned detail=cinema?3u:bodyCamera_.shot==BodyShot::Normal?options_.geometry:
+        std::max(1u,unsigned(options_.geometry));
     environment.contactShadows=cinema && options_.geometry>0;
     // Never draw the old vehicle with the new selection's paint or stats.
     // The complete lower LOD is ready as soon as the worker publishes art.
@@ -197,13 +199,22 @@ void Scene::PreviewFraming::apply(const OrbitInput& input,V3& eye,V3& target) {
 
 gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& input,float dt,
                           const BodyStyle& style,float rideOffset,CarClass model,std::optional<Facility> showroom,
-                          std::optional<WorkshopRoom> workshop,bool headlights,const Damage* wear,const GarageSite* site,bool livePreview) {
+                          std::optional<WorkshopRoom> workshop,bool headlights,const Damage* wear,const GarageSite* site,bool livePreview,
+                          BodyFocus inspection) {
     constexpr V3 pivot{0,.74f,0};
     const auto role=workshop.value_or(WorkshopRoom::Performance);
     std::optional<WorkshopCameraBounds> bounds;
     if (site && site->workshopBranch()!=WorkshopBranch::Count) bounds=workshopCameraBounds(*site);
     else if (!site && !showroom && centered && !title) bounds=workshopCameraBounds(role);
-    if (centered && input.dragging) {
+    const bool inspecting=centered && inspection.shot!=BodyShot::Normal;
+    auto& view=bodyCamera_;
+    if (view.shot!=inspection.shot) {
+        view={};
+        view.shot=inspection.shot;
+        focusDistance_=0.f;
+        renderer_.resetHistory(false);
+    }
+    if (centered && !inspecting && input.dragging) {
         garageYaw_=std::remainder(garageYaw_+input.horizontal*.009f,2.f*rf::pi);
         garagePitch_=std::clamp(garagePitch_+input.vertical*.012f,garageCameraMinimum-2.03f,3.80f);
     }
@@ -227,13 +238,43 @@ gfx::Camera Scene::garage(float time,bool title,bool centered,const OrbitInput& 
             target=rf::mix(target,orbitTarget,titleOrbit_.amount());
         }
     }
-    if (title || centered) (title?titleFraming_:garageFraming_).apply(input,eye,target);
+    V3 subject=pivot;
+    float nominal=showroom?41.5f:centered?40.f:title?35.3f:33.8f;
+    if (inspecting) {
+        if (view.style!=style) {
+            // Coverage changes as pieces are tried on or compared to stock.
+            renderer_.resetHistory(false);
+            view.style=style;
+        }
+        const auto shot=inspection.shot;
+        const bool whole=shot==BodyShot::FullFront || shot==BodyShot::FullRear;
+        if (input.dragging) {
+            view.turn+=input.horizontal*.008f;
+            view.turn=whole?std::remainder(view.turn,2.f*rf::pi):std::clamp(view.turn,-.78f,.78f);
+            view.tilt=std::clamp(view.tilt+input.vertical*.006f,-.55f,.80f);
+        }
+        view.scale=std::clamp(view.scale*std::pow(.87f,std::clamp(input.zoom,-8.f,8.f)),.54f,1.8f);
+        view.x=std::clamp(view.x-input.panX*.0035f*view.scale,-1.2f,1.2f);
+        view.y=std::clamp(view.y+input.panY*.0035f*view.scale,-.55f,.85f);
+        const auto part=bodyShotPart(shot);
+        // Keep proposed bounds when comparing against the installed style.
+        const auto measured=part==BodyPart::Count || part==BodyPart::Rims || part==BodyPart::Tint?
+            std::optional<BodyPackBounds>{}:bodyPackBounds(model,part,inspection.option?inspection.option:1u);
+        auto aim=bodyAim(carSpec(model),shot,approach,rideOffset,measured);
+        if (bounds) aim=workshopAim(aim,aspect_,[&](V3 candidate,V3 focus) {
+            return keepWorkshopCameraClear(candidate,focus,*bounds,role,site);
+        });
+        const auto framed=inspectionView(aim,aspect_,view.turn,view.tilt,view.scale,view.x,view.y);
+        subject=aim.center;
+        target=framed.target;
+        eye=framed.eye;
+        nominal=framed.fov;
+    } else if (title || centered) (title?titleFraming_:garageFraming_).apply(input,eye,target);
     const float reach=bounds?keepWorkshopCameraClear(eye,target,*bounds,role,site):1.f;
     eye.y=std::max(eye.y,garageCameraMinimum);
-    const float nominal=showroom?41.5f:centered?40.f:title?35.3f:33.8f;
     const float framing=std::min(69.f,std::atan(std::tan(nominal*rf::pi/360.f)/std::max(.31f,reach))*360.f/rf::pi);
     gfx::Camera camera{eye,rf::normalized(target-eye),framing,.055f,std::nullopt};
-    applyLens(camera,Shot::Garage,dt,rf::dot(pivot-eye,camera.direction));
+    applyLens(camera,Shot::Garage,dt,rf::dot(subject-eye,camera.direction));
     WorldArt* room=&garage_;
     if (title) {
         if (!showcase_) showcase_=std::make_unique<WorldArt>(buildShowcase(renderer_));

@@ -1,10 +1,10 @@
-# Apex Base Game 0.2.10
+# Apex Base Game 0.2.20
 
 The full baseline initializer creates this collector and checks out all five components. The GitHub layout is available with `git clone --recurse-submodules https://github.com/jaysoftdevel/apex-base-game.git` after the repos are published. See `SUBMODULES.md` for links and Git workflows.
 
 | Folder | Owns | Build dependencies |
 |---|---|---|
-| `game-engine/` | JSD 0.5.178, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
+| `game-engine/` | JSD 0.5.180, rendering, lighting, shadows, collision and rigid-body physics | Bundled SDL2 and Jolt sources, platform SDK |
 | `apex-world/` | Glassport playfield, highways, tracks, terrain, navigation and scenery generation | `game-engine` |
 | `apex-car-models/` | Vehicle simulation, tires, drivetrain, damage, model loading and GLB catalog integration | `game-engine`, `apex-world` |
 | `game-assets/` | Level art, textures, fonts, sound effects and music | The engine’s material cooker |
@@ -12,6 +12,14 @@ The full baseline initializer creates this collector and checks out all five com
 | Workspace root | Game rules, traffic, UI, save/load, benchmarks and release assembly | All five components |
 
 Run the following commands from `apex-base-game`.
+
+## Body workshop
+
+Choose a car in **Garage → Car model**, then open **Body workshop**. Select **Full kit** in the **Part** row or pick a panel. Cycle the design and toggle **Intake** on a non-factory hood. The **Finish** row switches a selected design or full kit between **Body color** and **Carbon**. Both finishes come with the part. Body-colored pieces follow your respray. To combine finishes, fit the kit and then change the finish of the individual panels. The full kit shows **Mixed** when the panels have different finishes.
+
+Each kit has six clickable inspection views. Select **Arches** twice to inspect the rear axle. Scroll to zoom, drag with the middle mouse button to orbit and drag with the right button to pan. **Compare** shows the fitted parts. Confirm with **Fit kit** or **Fit part**. In career, visit a body shop with the required grade and level.
+
+Keep the supplied add-on GLBs in `car-assets/assets/vehicles/body/`. Each uses the stable vehicle stem associated with its matching HD player model. The build stages the parts for installed cars automatically. Run the normal game build after applying the update. The profile’s companion `.expansions.json` lists the installed kit, each selected part and its material, inventory, tuning and performance hardware per car. The game regenerates the JSON from the native save.
 
 ## Build and package the full game
 
@@ -25,13 +33,17 @@ A healthy environment is reused. Changing the requirements or Python version, mo
 
 ### Linux
 
+For a source checkout, run `./build.sh` and then `./run.sh`. Use `./run.sh --graphics-check` to print the session, available host driver information and the game's selected GPU without loading vehicle assets. On a hybrid system configured for NVIDIA PRIME, try `./run.sh --nvidia --graphics-check` and `./run.sh --nvidia`. This selection only affects that invocation. Look for **Rendering hardware accelerated**. When `nvidia-smi` reports a driver/library mismatch, save your work and restart Ubuntu. Then verify `nvidia-smi`, `glxinfo -B` and the game check again.
+
+On Linux, gameplay and on-screen drive benchmarks stop before scene loading if the driver selects a CPU renderer such as llvmpipe. For a deliberate software test use `./run.sh --allow-software` or set `APEX_ALLOW_SOFTWARE=1` for one launch. The graphics check still returns 30 for a software renderer. Explicit offscreen tests and `--gpu-info` remain available.
+
 Standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, a C++20 toolchain and desktop graphics development headers are required. The bundled engine’s `game-engine/install_deps.sh` installs the desktop build dependencies on supported distributions.
 
 ```bash
 ./build-release.sh --jobs 8
 ```
 
-The package is written to `build/release/release/Release/apex-relay-v0.2.10-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
+The package is written to `build/release/release/Release/apex-relay-v0.2.20-linux-x86_64.zip`. Extract it and run `./play.sh`. With `--headless`, the script creates a separately named EGL validation package for testing on systems without desktop headers.
 
 ### Windows
 
@@ -41,7 +53,7 @@ Use standard x64 CPython 3.10–3.15 with venv, CMake 3.21+, Visual Studio 2022 
 build-release.bat --jobs 8
 ```
 
-The package is written to `build\win\release\Release\apex-relay-v0.2.10-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
+The package is written to `build\win\release\Release\apex-relay-v0.2.20-windows-x64.zip`. Extract it and run `play.bat`. The engine uses Direct3D 12. The packager bundles the matching SDL2 DLL, available MSVC redistributable DLLs and the Agility runtime when configured.
 
 Both scripts compile the shared CMake dependency graph, cook the three runtime packs and assemble one archive with the executable, launcher, runtime assets and notices. A new archive replaces the output only after staging and compression succeed. `RACE_BUILD_DIR` can select an out-of-source build tree. Run `build.sh` or `build.bat` for a development build with loose assets.
 
@@ -53,12 +65,12 @@ Each standalone component build uses its own build directory. The four Apex modu
 
 ## Bring over changes from Apex Relay 0.100.31
 
-The 0.2.x patch series starts from Apex Relay 0.2.0. Apex Relay 0.2.10 uses JSD 0.5.178. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
+The 0.2.x patch series starts from Apex Relay 0.2.0. Apex Relay 0.2.20 uses JSD 0.5.180. Use a fresh build directory. Existing saves remain in the usual Apex Relay profile directory.
 
 - Project-level files, race rules, UI and orchestration are at the root. Merge your local changes into the supplied files.
 - Use `SOURCE-MAP.tsv` to locate every previous C++ file. Road marking calculations formerly inside `src/traffic.cpp` moved to `apex-world/src/city/road_markings.cpp`.
 - Move changes under old `assets/glassport/` and other non-vehicle `assets/` paths into the equivalent locations under `game-assets/assets/`.
 - Put all vehicle GLBs in `car-assets/assets/vehicles/`. Keep each player’s `.stats.json` beside its GLB. The game synthesizes engine audio at runtime.
-- To build against an existing JSD 0.5.178 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
+- To build against an existing JSD 0.5.180 checkout, pass its path to either release script as the first positional argument. The version check accepts the existing compatible engine source tree.
 
 The build imports GLB vehicles before compiling the game. The importer uses the same pip-managed interpreter on both platforms. See the [vehicle input guide](VEHICLES.md). Local Blender projects remain editable and outside the build inputs.

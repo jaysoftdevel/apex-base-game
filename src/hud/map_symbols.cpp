@@ -176,9 +176,12 @@ PlaceSign placeSign(const Waypoint& place) {
     case DestinationKind::MotorPark:
         return {PlaceIcon::Flag,circuitMapColor,"Motor racing circuit",
             "Turn right for P1 visitor parking. The gates lift on approach to the track."};
+    case DestinationKind::Salvage:
+        return {PlaceIcon::Salvage,{1.f,.62f,.24f,1},"Junkyard",
+            "Visitor parking is outside the gate. Follow the center aisle to the wrecks."};
     case DestinationKind::Stadium:
         return {PlaceIcon::Stadium,{.24f,.94f,.87f,1},"Glassport Stadium",
-            "Take M40 exit 68 for Glassport Stadium. Follow the illuminated parking signs on Stadium Way."};
+            "Follow M40 or M45 to the signed stadium lots. P1 is on Stadium Way near M40 exit 68."};
     case DestinationKind::Port:
         return {PlaceIcon::Port,{.38f,.84f,.93f,1},"Container port",
             "Take M6 exit 55 for the quay and the North and South Cargo Piers."};
@@ -210,6 +213,13 @@ void placeIcon(gfx::Renderer& renderer,PlaceIcon icon,float x,float y,float size
         renderer.rect(x+px*size,y+py*size,w*size,h*size,color);
     };
     switch (icon) {
+    case PlaceIcon::Salvage:
+        // A suspended car under a two-arm salvage hoist.
+        stroke({{0,-7},{0,-4},{-5,0}},1.4f);
+        stroke({{0,-4},{5,0}},1.4f);
+        stroke({{-6,4},{-6,1},{-3,0},{-2,-1},{2,-1},{3,0},{6,1},{6,4},{-6,4}},1.5f);
+        tile(-5,4,2.7f,2.4f); tile(2.3f,4,2.7f,2.4f);
+        break;
     case PlaceIcon::Stadium:
         stroke({{-7,-2},{-4,-4},{4,-4},{7,-2},{4,0},{-4,0},{-7,-2}},1.4f);
         stroke({{-7,-2},{-5.3f,4.2f},{0,5.6f},{5.3f,4.2f},{7,-2}},1.5f);

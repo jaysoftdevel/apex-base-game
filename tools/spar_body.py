@@ -9,7 +9,10 @@ from registration_plate import addplate
 ORIGINAL = 'ca9993ccf9c069331a4b44f175c440b9131c08021faf04e3f9a28c4d3253b2e0'
 
 
-STANDALONE = 'ec0460a4d98872e1de9ff122893962e73ab79b37fe270c88f7c666a7719ee7e8'
+STANDALONE = {
+    'ec0460a4d98872e1de9ff122893962e73ab79b37fe270c88f7c666a7719ee7e8',  # original standalone
+    'f9bf26e411bda04a3c339cc66fd1f78285266626ba74adb0a21444988c7d8e2b',  # refined panels
+}
 
 
 def _curve():
@@ -172,8 +175,8 @@ def _trim(g, b):
 
 
 def upgrade(g, data, raw):
-    """Handle only the two known exports. Never modify a source file."""
-    if len(data) == 75074828 and hashlib.sha256(data).hexdigest() == STANDALONE:
+    """Handle only known factory exports. Never modify a source file."""
+    if len(data) == 75074828 and hashlib.sha256(data).hexdigest() in STANDALONE:
         # The standalone model shows APG-689 in glTF viewers. Omit that atlas
         # on import as the renderer supplies the actual registration at runtime.
         del g['materials'][-1]['pbrMetallicRoughness']['baseColorTexture']

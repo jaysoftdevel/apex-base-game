@@ -96,6 +96,7 @@ void Game::leaveGarage() {
         saveCareer();
     }
     show(Screen::Race);
+    saveSession(false);
 }
 WorkshopProgress& Game::performanceParts() {
     return menu_.careerMode?career_.car().workshop:workshop_[unsigned(menu_.model)];
@@ -163,19 +164,22 @@ void Game::checkCareerAutosave(bool flush) {
         menu_.status="Career could not be saved. The previous save is still available.";
     }
 }
-void Game::saveCareer(bool periodic) {
-    if (!careerSaveReady_ || persistence_.empty() || careerSaveBlocked_) return;
+bool Game::saveCareer(bool periodic) {
+    if (persistence_.empty()) return true;
+    if (!careerSaveReady_ || careerSaveBlocked_) return false;
     try {
         if (periodic && careerAutosave_) {
             careerAutosave_->submit(career_);
-            return;
+            return true;
         }
         // The last write before a transition or quit must win.
         checkCareerAutosave(true);
         career_.save(persistence_/"career.txt");
+        return true;
     } catch (const std::exception& error) {
         std::cerr<<"Apex Relay could not save career.txt: "<<error.what()<<'\n';
         menu_.status="Career could not be saved. The previous save is still available.";
+        return false;
     }
 }
 void Game::chooseDifficulty(StartMode mode) {

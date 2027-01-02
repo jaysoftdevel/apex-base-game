@@ -672,7 +672,37 @@ def optics(scene, p, f, corner):
     return result, photometry, parts, assigned
 
 
-def reduce_mesh(p, uv, f, cell, protected=None, *, deduplicate=False):
+def panel_representatives(p, normal, ids, cell):
+    """Pick authored samples near each cell's centre without welding hard creases."""
+    result = np.arange(len(p))
+    active = result.copy()
+    while len(active):
+        groups = ids[active]
+        count = np.maximum(1, np.bincount(groups))
+
+        def distance(values):
+            samples = values[active]
+            mean = np.column_stack([np.bincount(groups, x) for x in samples.T])/count[:, None]
+            return np.sum((samples-mean[groups])**2, axis=1)
+
+        # A high normal error costs as much as moving the sample across
+        # the cell. Keep a real vertex so UVs, colour and normal stay paired.
+        score = distance(p)/(cell*cell) + .5*distance(normal)
+        best = np.full(len(count), np.inf)
+        np.minimum.at(best, groups, score)
+        winners = active[score == best[groups]]
+        sample = np.full(len(count), len(p))
+        np.minimum.at(sample, ids[winners], winners)
+        chosen = sample[groups]
+        # Squared chord length <= .2 gives dot >= .90 for unit normals.
+        # Only the other side of a crease needs another representative.
+        match = np.sum((normal[active]-normal[chosen])**2, axis=1) <= .2
+        result[active[match]] = chosen[match]
+        active = active[~match]
+    return result
+
+
+def reduce_mesh(p, uv, f, cell, protected=None, *, deduplicate=False, panel_normals=None):
     if not cell or len(f) < 160:
         return f
     # Reuse actual vertex samples and avoid collapsing across large UV discontinuities.
@@ -680,12 +710,21 @@ def reduce_mesh(p, uv, f, cell, protected=None, *, deduplicate=False):
     uv_grid = np.floor(uv/(.13 if cell < .02 else .26)).astype(np.int32)
     key = np.ascontiguousarray(np.column_stack((grid, uv_grid))).view('V20').ravel()
     _, first, ids = np.unique(key, return_index=True, return_inverse=True)
-    representatives = first[ids.ravel()]
+    representatives = (first[ids.ravel()] if panel_normals is None else
+                       panel_representatives(p, panel_normals, ids.ravel(), cell))
     if protected is not None:
         representatives[protected] = np.flatnonzero(protected)
     reduced = representatives[f]
     a, b, c = reduced.T
     reduced = reduced[(a != b) & (b != c) & (a != c)]
+    if panel_normals is not None and deduplicate and len(reduced):
+        # On two-sided paint and glazing a corner can land on or across
+        # the opposite edge. Keep winding consistent with the shading normal.
+        a, b, c = p[reduced.T]
+        cross = np.cross(b-a, c-a)
+        flip = np.einsum('ij,ij->i', cross, panel_normals[reduced].sum(axis=1)) < 0
+        reduced[flip] = reduced[flip, ::-1]
+        reduced = reduced[np.any(cross, axis=1)]
     if deduplicate and len(reduced):
         # A smaller detail can collapse to two copies of the same triangle
         # with opposite winding. On opaque two-sided surfaces these compete
@@ -1152,10 +1191,14 @@ def cook(path, target, *, npc=False, public_transport=False):
                     ids, local = np.unique(triangles.ravel(), return_inverse=True)
                     cell = body_cell*(1 if body else .58)
                     freeze = protected[ids] if body else None
-                    source = scene.g['materials'][mat] if truck and body and mat >= 0 else {}
-                    two_sided = source.get('doubleSided', False) and source.get('alphaMode', 'OPAQUE') == 'OPAQUE'
+                    source = scene.g['materials'][mat] if body and mat >= 0 else {}
+                    panel = body and not npc and (
+                        coatings.get(int(mat), '').startswith('Paint ') or
+                        re.search(r'\b(?:glass|glazing|windscreen|windshield|windows?)\b', source.get('name', ''), re.I))
+                    opaque_truck = truck and source.get('alphaMode', 'OPAQUE') == 'OPAQUE'
+                    two_sided = source.get('doubleSided', False) and (opaque_truck or (panel and not scene.spar_body))
                     tri = ids[reduce_mesh(p[ids], uv[ids], local.reshape(-1, 3), cell, freeze,
-                                          deduplicate=two_sided)]
+                                          deduplicate=two_sided, panel_normals=normal[ids] if panel else None)]
                 if not body:
                     parts[f'wheel{group}'].append((int(mat), 'Tyre', tri))
                     continue

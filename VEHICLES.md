@@ -1,10 +1,20 @@
 # Apex Relay vehicle inputs
 
+## Player body surfaces in 0.2.11
+
+The revised GLBs use locally fitted surface normals, tangent corrections and small geometry edits on painted panels. Their wheel anchors, panel topology, UVs and paint colors stay intact. Retain the supplied vertex normals when editing or exporting. The build preserves them at full detail. For lower levels of detail it selects representative samples using both position and normal direction on player paint and glass, separating samples that face different directions. Changes to the importer invalidate its conversion cache.
+
+The model updater checks original GLBs by content before applying the changes. It also checks the game's per-car ZIPs and split ZIPs. Keep every archived volume together. Existing engine, exhaust, suspension and color settings remain in the car's own JSON. A normal build refreshes the runtime data after installation.
+
 ## Python dependencies and textured paint
 
 Linux and Windows builds use `build/.venv`. The build installs NumPy, SciPy and Pillow with pip before the GLB batch starts. `tools/prebuild_cars.py`, `tools/zip_vehicles.py --cook` and car updates use the same setup. Listing vehicles and creating ZIPs alone require only standard Python.
 
 For **Vehicle paint dependency Pillow unavailable**, close the build and run `python3 tools/build_python.py --repair` on Linux or `py -3 tools/build_python.py --repair` on Windows. Check any pip index, proxy, certificate or DLL errors. The build checks both JPEG and PNG support. A separate **Cannot decode embedded paint texture** error identifies the image index in the GLB.
+
+## Body workshop packs
+
+Keep the 35 body packs under `car-assets/assets/vehicles/body/`. Each GLB contains the variants for one matching car. The vehicle importer and per-car ZIP exporter skip this directory. The game build stages matching packs in `assets/vehicles/body/` or stores them in `relay-vehicles.pak`. Keep the body packs with your checkout when sharing a fleet. Only the matching base models need player stats.
 
 ## Change the fleet
 
@@ -20,7 +30,7 @@ If the usual starter or default vehicle is missing, the game uses the first inst
 
 ## Restore a ZIP checkout
 
-Run `./build.sh` or `build.bat` as usual. The importer first checks `car-assets/assets/vehicles/` for a local fleet. If the folder is missing or contains no GLB, ZIP, split ZIP or legacy fleet, it restores these archives before converting the models. Empty subfolders and Git placeholders are fine.
+Run `./build.sh` or `build.bat` as usual. The importer first checks `car-assets/assets/vehicles/` for a local fleet. The importer ignores the body pack directory during this check. If no local fleet is present, it restores these archives before converting the models. Empty subfolders and Git placeholders are fine.
 
 | Archive directory under `car-assets/vehicle-zips/assets/vehicles/` | Restored files under `car-assets/assets/vehicles/` |
 | --- | --- |
